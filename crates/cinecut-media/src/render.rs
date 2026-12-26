@@ -1847,8 +1847,8 @@ pub fn render_parts_painted(
     let ahead = cache.is_some() && painting.goes_on();
     let mut prepared = Vec::new();
     if ahead {
-        for i in 0..parts.len() {
-            prepared.push(Some(prepare(i, &painting.jobs[i])?));
+        for (i, jobs) in painting.jobs.iter().enumerate() {
+            prepared.push(Some(prepare(i, jobs)?));
         }
     }
     // A job needs frames unless its part's picture or its own painted picture is cached.
