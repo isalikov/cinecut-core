@@ -681,12 +681,38 @@ shaders (differ between machines).
   clips, music, and such footage without effects across parts are still decoded from their start in
   every part (an overlay of 2 minutes of that clip over 4 parts of a preview: 8.4 s, against 5.1 s
   for the same overlay cut at the parts; music: under 0.1 s); see P13.1.
-- [ ] **P12.5c A seam that fails verification.** Found while testing P12.5b, older than it: a render
+- [x] **P12.5c A seam that fails verification.** Found while testing P12.5b, older than it: a render
   in parts can end with "frame rate 30.01 != expected 30". The edit list of one part says 666 ms
   where its header says 667, so the joined picture is 0.65 ms short. Seen without effects: V1 25 fps
   footage 0-1000 ms, then a clip of a variable rate 300-1300 ms; V2 a clip at 1.5x with 200 ms fades,
   scale 0.5, from 300 ms; parts of 20 frames. Accept: that film renders in parts with the exact rate
   and frame count, on FFmpeg 6.1 and 9.1.
+  Done (D50). The concat demuxer starts each part where the one before ended, by the length that
+  part's file states. FFmpeg 9.1 writes a part encoded at 24, 30 or 60 fps with a movie time scale
+  of milliseconds (at 23.976, 29.97 and 59.94 fps exact ones: 24000, 30000, 60000), and its edit
+  list starts at the first decode time plus the smallest composition offset of the frames decoded
+  before time 0, rounded down, with the length from there rounded up (`movenc.c`): for some orders
+  of B-frames at a part's start it is a millisecond short, and its demuxer cuts the stream to it.
+  Part 2 (20 frames, 666.67 ms) said 666 ms and lasted 10230 ticks of 1/15360 instead of 10240,
+  part 3 started 0.65 ms early, and the joined file really had a short frame (502 ticks): the check
+  was right. It was common: 17 of 37 three-part cuts of that film at 30 fps, 20 of 42 at 24 and
+  60 fps. Where parts of a frame or two had evened out the decode times, the rate even verified
+  while the frames after a seam were shown early. FFmpeg 6.1 (its source read, not run here) writes
+  every edit list in milliseconds but starts it at the first frame and only rounds up, which its
+  demuxer does not let lengthen a stream, so there the pictures joined right; its concat demuxer
+  reads `duration` with the same code as 9.1's. The concat lists now give every part its
+  planned length (`duration`, in microseconds rounded from the start of the whole), so each part
+  starts on its exact frame and sample whatever its file says; the same lists fixed the sound of
+  renders in more than about 30 parts (on 6.1 too), which slipped by a sample because a WAV's length
+  reached the demuxer rounded to a microsecond. Part runs, their arguments and cache keys did not
+  change: a part cache filled by the code before the change (a preview in 41 parts, the film in 3)
+  was joined by the new code from the cache alone, exactly. Joins that were right give the same
+  bytes (16 films at 24 to 60 fps compared); renders with an early seam or a slipped sound change.
+  Tested on the frames and sound packets read back from the files: the film (also joined from the
+  part cache), a sweep of six rates with parts of 1 to 50 frames (some films ending on a part of a
+  frame), forty parts of a frame of silence; every frame on its time, the last lasting a frame, the
+  picture its planned length, no slip in the sound; each test fails without the change. Each part's
+  sound is still rounded to whole samples on its own: P13.2.
 - [ ] **P12.6 Treating the picture.** Operations on layers, all parameters over time:
   `transform(scale, pos, rotate, opacity, crop)`, `mask(svg | round=)`, `blend(mode)`, `blur`,
   `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of colour channels. Accept: a picture in a
@@ -726,6 +752,17 @@ transparency from any tool still goes in through `place()`.
   a range inside such a clip. Changed speeds and variable rates stay as they are. Accept: frames
   equal to today's, bit by bit, for 24, 25, 29.97, 50 and 59.94 fps footage in films of 24, 25, 30
   and 60 fps, ranges and parts included.
+- [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
+  parts can have a sample more or less than planned per seam, because each part plan rounds its own
+  sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),
+  (1,2), (2,60) at 29.97 fps give 96097 samples for a planned 96096; (0,18), (18,36), (36,120) at
+  59.94 fps give 96095. Inaudible, and no check fails. Proposed: a part's samples are
+  F(to) - F(from), with F(k) the samples of the first k frames counted from the start of the whole,
+  and its segments placed the same way. That changes the sound arguments, the cache keys and the
+  bytes of parts at those rates only: where a frame is no whole number of samples (29.97 and
+  59.94 fps at 48 kHz; also 24 fps at 44.1 kHz, 1837.5 samples), and not for a part from frame 0.
+  Accept: the joined sound has exactly the planned samples at 23.976, 29.97 and 59.94 fps for any
+  cuts, and films at integer rates keep their bytes (at 48 kHz).
 
 ---
 

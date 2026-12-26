@@ -21,7 +21,7 @@ use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use cinecut_model::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
 use cinecut_model::project::{Curve, Ease, Key, PosKey};
-use cinecut_model::time::{Speed, Time};
+use cinecut_model::time::{Speed, Time, div_round};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
 use std::ffi::OsString;
@@ -1454,9 +1454,35 @@ fn preflight(backend: &Backend, plans: &[RenderPlan]) -> Result<String, MediaErr
     Ok(encoder)
 }
 
-/// A line of an FFmpeg concat list.
-fn concat_line(file: &Path) -> String {
-    format!("file '{}'\n", file.to_string_lossy().replace('\'', "'\\''"))
+/// An FFmpeg concat list of `files` that follow each other, with their lengths in units of which
+/// `num/den` make a second (frames or samples). The demuxer starts each file where the one before
+/// ended, by its `duration` here, else by the length the file states, which is rounded: FFmpeg 9.1
+/// writes the edit list of a part encoded at 24, 30 or 60 fps in milliseconds and rounds it down
+/// for some orders of B-frames (20 frames at 30 fps, 666.67 ms, said 666, and the next part
+/// started 0.65 ms early: D50), and a WAV's length reaches it rounded to a microsecond. The
+/// durations are the planned lengths in microseconds, rounded from the start of the whole, so
+/// each file starts within half a microsecond of its exact time, which the demuxer rounds to the
+/// file's time base.
+fn concat_list(files: &[(PathBuf, i64)], (num, den): (u32, u32)) -> String {
+    let micros = |n: i64| {
+        div_round(
+            i128::from(n) * i128::from(den) * 1_000_000,
+            i128::from(num.max(1)),
+        ) as i64
+    };
+    let mut list = String::new();
+    let mut start = 0;
+    for (file, length) in files {
+        let d = micros(start + length) - micros(start);
+        start += length;
+        list.push_str(&format!(
+            "file '{}'\nduration {}.{:06}\n",
+            file.to_string_lossy().replace('\'', "'\\''"),
+            d / 1_000_000,
+            d % 1_000_000
+        ));
+    }
+    list
 }
 
 /// Rendered part pictures and sounds kept between renders (previews), keyed by their FFmpeg
@@ -1703,10 +1729,10 @@ fn make_painted(
 /// `whole`, then move it into place. Picture and sound run separately: the picture of each part
 /// is encoded with the final settings (joined without re-encoding; every part starts on a key
 /// frame), its mix is written as f32 PCM by a graph without video (joined sample-exactly and
-/// encoded to AAC once, so no codec priming lands at a join). In one run with the picture,
-/// FFmpeg 6.1 lost the end of the sound after a dissolve and padded it with silence; the
-/// sound-only graph is also what the loudness measurement runs. On any failure the
-/// destination is left untouched.
+/// encoded to AAC once, so no codec priming lands at a join); each part is joined at its planned
+/// length (`concat_list`). In one run with the picture, FFmpeg 6.1 lost the end of the sound
+/// after a dissolve and padded it with silence; the sound-only graph is also what the loudness
+/// measurement runs. On any failure the destination is left untouched.
 pub fn render_parts(
     backend: &Backend,
     whole: &RenderPlan,
@@ -1752,15 +1778,16 @@ pub fn render_parts_painted(
     let looks = bake_looks(parts, look_dir.path())?;
     let size = output_size(whole, profile);
     let t0 = Instant::now();
-    let (mut pictures, mut sounds) = (String::new(), String::new());
     let mut reused = (0, 0);
     // With a cache: this render's finished part files, which the join still needs. The cache
     // is trimmed after every part and painted picture that wrote into it (a hit adds nothing),
     // so that a long preview holds at most its cap, these files and the painted pictures of
     // one part.
     let mut finished: Vec<PathBuf> = Vec::new();
-    // Each part's picture and its length in frames, for the join.
+    // Each part's picture and its length in frames, and its sound and length in samples, for
+    // the join.
     let mut picture_files: Vec<(PathBuf, i64)> = Vec::new();
+    let mut sound_files: Vec<(PathBuf, i64)> = Vec::new();
     let mut painting = painted::Painting::new(parts, size, &looks)?;
     // A part's runs, picture then sound: their arguments, the files they write and, with a cache,
     // where the same run left its result; and where each of its painted pictures goes.
@@ -1853,12 +1880,10 @@ pub fn render_parts_painted(
                             reused.1 += 1;
                         }
                         finished.push(hit.clone());
-                        let line = concat_line(&hit);
                         if n == 0 {
-                            pictures.push_str(&line);
                             picture_files.push((hit.clone(), part.total_frames));
                         } else {
-                            sounds.push_str(&line);
+                            sound_files.push((hit.clone(), part.total_samples));
                         }
                         continue;
                     }
@@ -1923,12 +1948,10 @@ pub fn render_parts_painted(
                     return Err(e);
                 }
             };
-            let line = concat_line(&written);
             if n == 0 {
-                pictures.push_str(&line);
                 picture_files.push((written.clone(), part.total_frames));
             } else {
-                sounds.push_str(&line);
+                sound_files.push((written.clone(), part.total_samples));
             }
             finished.push(written);
         }
@@ -1943,8 +1966,11 @@ pub fn render_parts_painted(
         dir.path().join("pictures.txt"),
         dir.path().join("sounds.txt"),
     );
-    std::fs::write(&vlist, pictures).map_err(|e| MediaError::Io(e.to_string()))?;
-    std::fs::write(&alist, sounds).map_err(|e| MediaError::Io(e.to_string()))?;
+    let (fps, sr) = ((whole.fps.num, whole.fps.den), (whole.sample_rate, 1));
+    std::fs::write(&vlist, concat_list(&picture_files, fps))
+        .map_err(|e| MediaError::Io(e.to_string()))?;
+    std::fs::write(&alist, concat_list(&sound_files, sr))
+        .map_err(|e| MediaError::Io(e.to_string()))?;
     let tmp = temp_sibling(out);
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
@@ -2762,5 +2788,43 @@ mod tests {
         assert_eq!(delay_probes(&[SHORT_PART - 1, SHORT_PART]), [0, 1]);
         // Only short parts: all of them.
         assert_eq!(delay_probes(&[1, 1, 1]), [0, 1, 2]);
+    }
+
+    #[test]
+    fn the_join_gives_each_part_its_planned_length() {
+        let files = |lengths: &[i64]| -> Vec<(PathBuf, i64)> {
+            (lengths.iter().enumerate())
+                .map(|(i, &n)| (PathBuf::from(format!("/p/part{i}.mp4")), n))
+                .collect()
+        };
+        let durations = |list: &str| -> Vec<String> {
+            (list.lines())
+                .filter_map(|l| l.strip_prefix("duration "))
+                .map(String::from)
+                .collect()
+        };
+        // 20 frames at 30 fps are 666666.67 us: each part starts at its frame's microsecond.
+        let list = concat_list(&files(&[20, 20, 20]), (30, 1));
+        assert!(list.starts_with("file '/p/part0.mp4'\nduration 0.666667\nfile '/p/part1.mp4'\n"));
+        assert_eq!(durations(&list), ["0.666667", "0.666666", "0.666667"]);
+        // A frame at 29.97 fps (33366.67 us); one at 59.94 fps after 10 minutes.
+        let list = concat_list(&files(&[1, 1, 1]), (30000, 1001));
+        assert_eq!(durations(&list), ["0.033367", "0.033366", "0.033367"]);
+        let list = concat_list(&files(&[35_964, 1]), (60000, 1001));
+        assert_eq!(durations(&list), ["599.999400", "0.016683"]);
+        // Samples: 1600 at 48 kHz are 33333.33 us, however many parts come before.
+        let list = concat_list(&files(&[1600; 40]), (48_000, 1));
+        let d = durations(&list);
+        assert_eq!(
+            (d[0].as_str(), d[1].as_str(), d[2].as_str()),
+            ("0.033333", "0.033334", "0.033333")
+        );
+        let total: i64 = (d.iter())
+            .map(|s| s.replace('.', "").parse::<i64>().unwrap())
+            .sum();
+        assert_eq!(total, 1_333_333);
+        // Quotes in a path stay inside the file name.
+        let list = concat_list(&[(PathBuf::from("/p/it's.mp4"), 1)], (25, 1));
+        assert_eq!(list, "file '/p/it'\\''s.mp4'\nduration 0.040000\n");
     }
 }
