@@ -1910,6 +1910,10 @@ impl Ev<'_> {
             other => {
                 let hint = if FUNCTIONS.contains(&other) {
                     format!(" ('{other}' is a function: call it as {other}(...))")
+                } else if crate::fx::is_layer_op(other) {
+                    format!(
+                        " ('{other}' works on the layers of an effect: effect name() {{ picture | {other}(...) }}, then x | name())"
+                    )
                 } else {
                     suggest(other, PIPE_OPS.iter().copied())
                 };

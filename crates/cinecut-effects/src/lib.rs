@@ -30,6 +30,7 @@ mod look;
 mod names;
 mod net;
 mod paint;
+mod treat;
 pub mod yuv;
 
 pub use compose::{Composer, FrameError, Picture};

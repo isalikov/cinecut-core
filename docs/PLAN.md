@@ -713,11 +713,16 @@ shaders (differ between machines).
   frame), forty parts of a frame of silence; every frame on its time, the last lasting a frame, the
   picture its planned length, no slip in the sound; each test fails without the change. Each part's
   sound is still rounded to whole samples on its own: P13.2.
-- [ ] **P12.6 Treating the picture.** Operations on layers, all parameters over time:
-  `transform(scale, pos, rotate, opacity, crop)`, `mask(svg | round=)`, `blend(mode)`, `blur`,
-  `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of colour channels. Accept: a picture in a
-  rounded frame over its own blurred copy; a glitch from shifted copies; a push-in on V1; each
-  operation tested on synthetic frames; speed measured against P12.1.
+- [x] **P12.6 Treating the picture.** Done; decisions in D51. Operations on layers, all parameters
+  over time, in the order written: `transform(scale, pos, rotate, opacity, crop)`,
+  `mask(svg | round=)`, `blend(mode)`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of
+  colour channels. Accept met: a picture in a rounded frame over its own blurred copy, a glitch from
+  shifted copies and a push-in on V1 are rendered and compared with references computed from the
+  plain frames (`cinecut-engine/tests/treated.rs`); each operation is tested on synthetic frames
+  (`cinecut-effects/tests/treat.rs`). Speed at 1080p on one thread: blur 9 to 24 ms per frame at any
+  radius (SVG's blur in P12.1: 27 ms, 36 fps; on a drawing redrawn every frame SVG's blur of σ 8
+  adds 20 ms, ours 12), the other operations 4 to 34 ms; an export of 8 s of 1080p with one of the
+  three effects takes 3.2 to 4.3 s, with an effect that only shows the picture 3.0 to 3.6 s.
 - [ ] **P12.7 Time.** `freeze(at=, dur=)` and speed ramps on clips. Separate from drawing, because
   speed takes part in every time mapping (anchors, transcripts, subtitles, ducking, beats). Accept:
   exact frame counts, words and subtitles follow, `split` identical, the sound rule documented.

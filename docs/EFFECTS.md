@@ -4,9 +4,9 @@ How to make titles, lower thirds, looks and simple motion graphics with Cinecut 
 
 ## What you can make, and what not yet
 
-A **drawing** is SVG made into a clip without sound: a title card, a lower third, a chart. An **effect** is a stack of layers, written in Cine-Pipe, that a clip shows instead of its picture: the picture with a grade or LUT, fills, drawings. Any value can change over time. Previews and exports show the same frames.
+A **drawing** is SVG made into a clip without sound: a title card, a lower third, a chart. An **effect** is a stack of layers, written in Cine-Pipe, that a clip shows instead of its picture: the picture graded, moved, scaled, turned, cropped, masked, blurred, sharpened, pixelated, with grain or colour channels apart, laid over the others in a blend mode; fills; drawings. Any value can change over time. Previews and exports show the same frames.
 
-Not possible yet: blurring, masking, moving or scaling the clip's picture inside an effect (SVG filters work on the drawing only); freezing a frame or ramping speed; two clips in one effect (split screen); effects as transitions. These are planned, not built.
+Not possible yet: freezing a frame or ramping speed; two clips in one effect (split screen); effects as transitions. These are planned, not built.
 
 ## The shortest drawing and effect
 
@@ -68,7 +68,7 @@ A parameter takes the kind of its default (number, text, `true`/`false`, list, `
 
 An effect that shows `picture` belongs to one clip: it lasts as long as the clip, ends at its cut and moves when the clip moves. A drawing, or an effect without `picture`, is a clip of its own with `dur=`, which `place()` puts on a track above, over any part of the film and across cuts. A lower third that should stay up when the picture cuts, and a watermark over the whole film, are therefore clips of their own; a look, or a frame that belongs to one shot, is an effect on that clip.
 
-## Four examples
+## Examples
 
 ### A lower third as a drawing
 
@@ -125,6 +125,52 @@ timeline(evening)
 
 `grade` takes the ranges of [Colour](LANGUAGE.md#colour); its values may change on every frame.
 
+### A picture in a rounded frame over its blurred copy
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect inset(size=0.8, corner=0.04) {
+  picture | blur(h * 0.03) | grade(exposure=-0.5)
+  picture | transform(scale=size) | mask(round=h * corner)
+}
+framed = talk | trim(0s, 4s) | inset()
+timeline(framed)
+```
+
+The first layer is the picture blurred and darker; the second is the same picture made smaller, its corners rounded. A picture that is not moved or masked keeps its edges when blurred: it does not darken towards the border of the frame. The operations of a layer apply in the order written: `mask(round=…) | transform(scale=0.5)` rounds the corners first and then makes them smaller with the rest.
+
+### A slow push-in
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect push_in(to=1.15) {
+  picture | transform(scale=lerp(1, to, ease(p)))
+}
+closer = talk | trim(2s, 6s) | push_in()
+timeline(closer)
+```
+
+`transform` inside an effect moves the picture within the clip's frame; it is never rounded to whole pixels, so a slow move does not judder, and a picture made smaller is filtered, not aliased. `pos=(x, y)` puts its middle, `rotate=` turns it in degrees, `crop=` cuts it first.
+
+### A glitch from shifted copies
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect glitch(amount=1) {
+  hit = if(random(floor(t * 6)) < 0.4, amount, 0)
+  band = h * random(floor(t * 6), 1)
+  picture | shift(r=(w * 0.006 * hit, 0), b=(-w * 0.006 * hit, 0))
+  picture | transform(pos=(0.5 + 0.02 * hit, 0.5)) | mask("""<svg viewBox="0 0 {w} {h}"><rect y="{band}" width="{w}" height="{h * 0.07}" fill="white"/></svg>""")
+}
+noisy = talk | trim(0s, 3s) | glitch()
+timeline(noisy)
+```
+
+Six times a second `random` decides whether the picture breaks: its red and blue move apart, and a band of it slides sideways. A mask is a drawing like `draw`'s, with the effect's values; the layer shows where it is opaque.
+
 ### A progress bar over the whole film
 
 ```python
@@ -146,17 +192,18 @@ bar = place(progress(dur=end(two)), at=0s, track="V3")
 
 ## A file of effects for several projects
 
-A pack is a `.cine` file of effect definitions and comments. [examples/effects.cine](../examples/effects.cine) holds the four examples as effects; copy it into a project as `packs/effects.cine`:
+A pack is a `.cine` file of effect definitions and comments. [examples/effects.cine](../examples/effects.cine) holds the examples as effects; copy it into a project as `packs/effects.cine`:
 
 ```python
 project(fps=25, size=(1280,720))
 talk = load("talk.mp4")
 import("packs/effects.cine")
 a = talk | trim(0s, 3s) | viewfinder(label="CAM 1")
-b = talk | trim(3s, 7s) | dusk(amount=0.8)
-timeline(a, b)
+b = talk | trim(3s, 6s) | dusk(amount=0.8) | push_in()
+c = talk | trim(6s, 8s) | inset(size=0.7) | glitch(amount=0.5)
+timeline(a, b, c)
 who = place(lower_third(name="Ann Lee", role="Director", dur=3s), at=1s, track="V2")
-bar = place(progress(dur=end(b)), at=0s, track="V3")
+bar = place(progress(dur=end(c)), at=0s, track="V3")
 ```
 
 To share a pack, keep it in a folder the server may read (`--read-root`) and import it by its path; paths inside it are relative to it. A project stores each definition's text, so a changed pack changes an edit only when its `import` runs again.
@@ -198,7 +245,7 @@ Lint warnings do not stop a run; `BAD_EFFECT` is an error:
 
 ## Cost
 
-Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Long clips cost in proportion to their length, also footage at another frame rate than the film's or at another speed: 5 minutes of 1080p at 59.94 fps under an effect in a 30 fps film export in about 92 s. Other clips cost what they did.
+Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Operations on a layer add little to that: at 1080p on one thread a blur takes 9 to 24 ms per frame at any radius, a transform 5 to 34 ms, the rest less, and the frames are computed on several threads (8 s of 1080p with a rounded frame over a blurred copy, a glitch or a push-in: 3.2 to 4.3 s). Long clips cost in proportion to their length, also footage at another frame rate than the film's or at another speed: 5 minutes of 1080p at 59.94 fps under an effect in a 30 fps film export in about 92 s. Other clips cost what they did.
 
 ## Details
 

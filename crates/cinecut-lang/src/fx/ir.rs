@@ -82,6 +82,33 @@ pub(crate) enum Op {
     /// exposure, contrast, saturation, temp, tint.
     Grade(Box<[Option<(Node, Pos)>; 5]>),
     Lut(Arc<LutFile>, Option<(Node, Pos)>),
+    /// An operation on the pixels of a layer: its values in the order of its parameters, and
+    /// the place of the call.
+    Treat(Treat, Vec<Option<(Node, Pos)>>, Pos),
+    Mask(Box<MaskDef>),
+}
+
+/// The operations of [`Op::Treat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Treat {
+    Transform,
+    Blend,
+    Blur,
+    Sharpen,
+    Pixelate,
+    Vignette,
+    Grain,
+    Shift,
+}
+
+/// `mask(svg, name=value…, invert=)` or `mask(round=, invert=)`.
+#[derive(Debug)]
+pub(crate) struct MaskDef {
+    /// The drawing, with its named values (set before the template runs).
+    pub tpl: Option<(Template, Vec<(u32, Node)>)>,
+    pub round: Option<(Node, Pos)>,
+    pub invert: Option<(Node, Pos)>,
+    pub pos: Pos,
 }
 
 /// The text of a template and where its bytes stand, for `Drawn::locate`.

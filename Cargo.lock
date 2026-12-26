@@ -106,6 +106,7 @@ dependencies = [
  "cinecut-lang",
  "cinecut-model",
  "cinecut-perception",
+ "libm",
  "log",
  "png",
  "resvg",

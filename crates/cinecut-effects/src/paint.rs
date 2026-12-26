@@ -5,8 +5,9 @@ use crate::facts::{Part, Shows, TextBox, TreeFacts};
 use crate::library::Library;
 use crate::limits;
 use crate::look::Baked;
+use crate::treat::{self, Affine, Quad, Shape};
 use crate::yuv::{Rect, Touched};
-use cinecut_lang::fx::{Bound, Drawn, FxError, Layer, LayerKind, LayerOp, Place};
+use cinecut_lang::fx::{Blend, Bound, Drawn, FxError, Layer, LayerKind, LayerOp, Mask, Place};
 use cinecut_model::look::{Grade, Look, Lut};
 use cinecut_model::time::Time;
 use resvg::tiny_skia::Transform;
@@ -79,20 +80,25 @@ pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> 
         {
             return Err(only_own_picture(&layer.place));
         }
-        for op in &layer.ops {
-            if let LayerOp::Lut(lut) = op
-                && library.cube(&lut.fingerprint).is_none()
-            {
-                return Err(lut_missing(lut, &layer.place));
-            }
-        }
-        if let LayerKind::Drawing(drawn) = &layer.kind {
+        let check_drawing = |drawn: &Drawn| {
             let job = Job {
                 svg: &drawn.svg,
                 library,
                 frame,
             };
-            draw::check(job).map_err(|f| error(f, drawn, &layer.place))?;
+            draw::check(job).map_err(|f| error(f, drawn, &layer.place))
+        };
+        for op in &layer.ops {
+            match op {
+                LayerOp::Lut(lut) if library.cube(&lut.fingerprint).is_none() => {
+                    return Err(lut_missing(lut, &layer.place));
+                }
+                LayerOp::Mask(Mask::Drawing { drawn, .. }) => check_drawing(drawn)?,
+                _ => {}
+            }
+        }
+        if let LayerKind::Drawing(drawn) = &layer.kind {
+            check_drawing(drawn)?;
         }
     }
     Ok(())
@@ -161,11 +167,17 @@ pub(crate) struct Stack {
     fit: Fit,
     cache: Mutex<Cache>,
     spare: Mutex<Vec<Vec<u8>>>,
+    /// Buffers of the operations on pixels (`treat`), one set per frame being drawn.
+    scratch: Mutex<Vec<treat::Scratch>>,
     /// For facts: from the frame's units to the frame's pixels, and where they can be seen.
     facts_at: (Transform, [f32; 4]),
-    /// Facts of the latest drawings, by their SVG text.
-    facts: Mutex<VecDeque<(Arc<str>, Arc<TreeFacts>)>>,
+    /// Facts of the latest drawings, by their SVG text and where they were put (the bits of the
+    /// transform to the frame's pixels).
+    facts: Mutex<VecDeque<KeptFacts>>,
 }
+
+/// Facts of a drawing, with its SVG text and the bits of the transform it was read at.
+type KeptFacts = (Arc<str>, [u32; 6], Arc<TreeFacts>);
 
 /// Facts of drawings kept per stack.
 const FACTS: usize = 16;
@@ -249,6 +261,7 @@ impl Stack {
                 entries: VecDeque::new(),
             }),
             spare: Mutex::new(Vec::new()),
+            scratch: Mutex::new(Vec::new()),
             facts_at: (
                 Transform::identity(),
                 [0.0, 0.0, frame.0 as f32, frame.1 as f32],
@@ -266,6 +279,12 @@ impl Stack {
 
     /// What its layers show, without drawing, and their visible texts. `picture`: `None` when
     /// there is no picture (a drawn source), else whether the picture shows anything.
+    ///
+    /// Operations on pixels count as follows: a layer moved or cut out of the visible area, or
+    /// kept only where a mask drawing that draws nothing is opaque, shows nothing; the texts of a
+    /// moved layer are where and as large as they end; the letters of a mask drawing (not
+    /// inverted) are texts of the layer, which shows through them; a picture that any of them
+    /// changes is no longer the picture unchanged.
     pub fn facts(
         &self,
         layers: &[Layer],
@@ -275,46 +294,65 @@ impl Stack {
         let mut draws = false;
         let mut changed = false;
         let mut shown = 0;
+        let mut below = false;
         let mut outside: Option<[f32; 4]> = None;
         let mut texts = Vec::new();
+        let (at, visible) = self.facts_at;
+        let seen_box = visible.map(f64::from);
+        let frame = (f64::from(self.frame.0), f64::from(self.frame.1));
+        let text_box = |t: &crate::facts::TreeText, drawn: &Drawn, place: &Place| TextBox {
+            rect: t.rect,
+            font_px: t.font_px,
+            text: t.text.clone(),
+            effect,
+            place: t.byte.map_or_else(|| place.clone(), |b| drawn.locate(b)),
+        };
         for layer in layers {
             if let LayerKind::Picture(i) = layer.kind
                 && i != 0
             {
                 return Err(only_own_picture(&layer.place));
             }
-            let mut opacity = 1.0;
-            let mut colours = false;
-            for op in &layer.ops {
-                match op {
-                    LayerOp::Opacity(k) => opacity *= k.clamp(0.0, 1.0),
-                    LayerOp::Grade(g) => colours |= !g.is_neutral(),
-                    LayerOp::Lut(l) => colours |= l.mix > 0.0,
-                }
-            }
-            if opacity <= 0.0 {
+            let ops = gather(&layer.ops);
+            if ops.opacity <= 0.0 {
                 continue;
             }
-            match &layer.kind {
-                LayerKind::Fill(rgba) => draws |= rgba[3] > 0,
+            let own = match layer.kind {
+                LayerKind::Picture(_) => Quad::of_box([0.0, 0.0, frame.0, frame.1]),
+                _ => Quad::of_box(seen_box),
+            };
+            let geo = geometry(&ops.steps, own, frame);
+            let mut hidden = geo.hidden || !geo.quad.meets(seen_box);
+            // Where its texts can be: the box around where it ends.
+            let [qx0, qy0, qx1, qy1] = geo.quad.bounds().map(|v| v as f32);
+            let inside = |r: [f32; 4]| {
+                !geo.moved || (r[0] < qx1 && r[0] + r[2] > qx0 && r[1] < qy1 && r[1] + r[3] > qy0)
+            };
+            let mut letters = Vec::new();
+            for (drawn, invert, map) in &geo.masks {
+                if *invert {
+                    continue;
+                }
+                let f = self.tree_facts(drawn, &layer.place, at.post_concat(skia(map)))?;
+                hidden |= !f.draws;
+                letters.extend(f.texts.iter().map(|t| text_box(t, drawn, &layer.place)));
+            }
+            let shows = match &layer.kind {
+                LayerKind::Fill(rgba) => rgba[3] > 0,
                 LayerKind::Drawing(drawn) => {
-                    let f = self.tree_facts(drawn, &layer.place)?;
-                    draws |= f.draws;
+                    let f = self.tree_facts(drawn, &layer.place, at.post_concat(skia(&geo.map)))?;
                     if let Some([x0, y0, x1, y1]) = f.outside {
                         let o = outside.get_or_insert([x0, y0, x1, y1]);
                         *o = [o[0].min(x0), o[1].min(y0), o[2].max(x1), o[3].max(y1)];
                     }
-                    texts.extend(f.texts.iter().map(|t| {
-                        TextBox {
-                            rect: t.rect,
-                            font_px: t.font_px,
-                            text: t.text.clone(),
-                            effect,
-                            place: t
-                                .byte
-                                .map_or_else(|| layer.place.clone(), |b| drawn.locate(b)),
-                        }
-                    }));
+                    if !hidden {
+                        texts.extend(
+                            (f.texts.iter())
+                                .filter(|t| inside(t.rect))
+                                .map(|t| text_box(t, drawn, &layer.place)),
+                        );
+                    }
+                    f.draws
                 }
                 LayerKind::Picture(_) => {
                     if picture.is_none() {
@@ -323,10 +361,24 @@ impl Stack {
                             "picture: this effect shows the clip's picture, and here there is none",
                         ));
                     }
-                    shown += 1;
-                    changed |= opacity < 1.0 || colours;
+                    picture == Some(true)
                 }
+            };
+            if hidden {
+                continue;
             }
+            match &layer.kind {
+                LayerKind::Picture(_) => {
+                    shown += 1;
+                    changed |=
+                        ops.opacity < 1.0 || geo.changes || (ops.blend != Blend::Normal && below);
+                }
+                _ => draws |= shows,
+            }
+            if shows {
+                texts.extend(letters);
+            }
+            below = true;
         }
         let shows = match picture {
             _ if draws => Shows::Something,
@@ -339,10 +391,18 @@ impl Stack {
         Ok((Part { shows, outside }, texts))
     }
 
-    /// Facts of one drawing, from the latest ones when its text came before.
-    fn tree_facts(&self, drawn: &Drawn, place: &Place) -> Result<Arc<TreeFacts>, FxError> {
+    /// Facts of one drawing put into the frame's pixels by `at`, from the latest ones when the
+    /// same text came before at the same place.
+    fn tree_facts(
+        &self,
+        drawn: &Drawn,
+        place: &Place,
+        at: Transform,
+    ) -> Result<Arc<TreeFacts>, FxError> {
+        let key = [at.sx, at.ky, at.kx, at.sy, at.tx, at.ty].map(f32::to_bits);
         if let Ok(cache) = self.facts.lock()
-            && let Some((_, f)) = cache.iter().find(|(svg, _)| **svg == *drawn.svg)
+            && let Some((_, _, f)) =
+                (cache.iter()).find(|(svg, k, _)| *k == key && **svg == *drawn.svg)
         {
             return Ok(f.clone());
         }
@@ -351,46 +411,61 @@ impl Stack {
             library: &self.library,
             frame: self.frame,
         };
-        let (at, visible) = self.facts_at;
+        let visible = self.facts_at.1;
         let f = Arc::new(draw::facts(job, at, visible).map_err(|e| error(e, drawn, place))?);
         if let Ok(mut cache) = self.facts.lock() {
             if cache.len() >= FACTS {
                 cache.pop_front();
             }
-            cache.push_back((Arc::from(drawn.svg.as_str()), f.clone()));
+            cache.push_back((Arc::from(drawn.svg.as_str()), key, f.clone()));
         }
         Ok(f)
     }
 
+    /// Where drawings and fills lie before their operations: the frame, or the clip of a
+    /// placed source.
+    fn own_rect(&self) -> Rect {
+        match self.fit {
+            Fit::Frame => Rect::full(self.size.0, self.size.1),
+            Fit::Placed { clip, .. } => clip,
+        }
+    }
+
     /// The layers bottom first into `out` (overwritten), over nothing. `picture`: what a
-    /// `picture` layer shows, at the output size. `touched` marks what the layers changed of
-    /// the picture: pixels under a drawing or fill with alpha above 0, and everything when the
-    /// picture is not shown as it is (an operation changes it at this frame, it is shown twice,
-    /// or not at all).
+    /// `picture` layer shows, at the output size, and the rect it covers (without bars).
+    /// `touched` marks what the layers changed of the picture: pixels under a drawing or fill
+    /// with alpha above 0, and everything when the picture is not shown as it is (an operation
+    /// changes it at this frame, it is shown twice, or not at all). Returns the rect the result
+    /// covers whole as far as filters of the next effect are concerned: the picture's when only
+    /// pictures that kept their rect are shown, else the frame (or a placed source's clip).
     pub fn compose(
         &self,
         layers: &[Layer],
-        picture: Option<&Canvas>,
+        picture: Option<(&Canvas, Rect)>,
         out: &mut Canvas,
         mut touched: Option<&mut Touched>,
         looks: &Looks,
-    ) -> Result<(), FxError> {
+    ) -> Result<Rect, FxError> {
         let n = self.size.0 as usize * self.size.1 as usize * 4;
         out.w = self.size.0;
         out.h = self.size.1;
         out.px.resize(n, 0);
+        let own = self.own_rect();
         let mut empty = true;
         let mut shown = false;
+        let mut covers: Option<Rect> = None;
+        let mut scratch: Option<treat::Scratch> = None;
         for layer in layers {
-            let mut opacity = 1.0;
+            let mut ops = gather(&layer.ops);
+            // Over nothing, every way of blending is laying over.
+            if empty {
+                ops.blend = Blend::Normal;
+            }
+            ops.treats |= ops.blend != Blend::Normal;
             let mut colours = Vec::new();
-            for op in &layer.ops {
-                match op {
-                    LayerOp::Opacity(k) => opacity *= k.clamp(0.0, 1.0),
-                    LayerOp::Grade(g) if g.is_neutral() => {}
-                    LayerOp::Grade(g) => colours.push(Colour::Grade(Box::new(GradeTable::new(g)))),
-                    LayerOp::Lut(lut) if lut.mix <= 0.0 => {}
-                    LayerOp::Lut(lut) => colours.push(Colour::Cube(looks.lut(lut, &layer.place)?)),
+            if !ops.treats {
+                for op in &ops.steps {
+                    colours.push(colour(op, looks, &layer.place)?);
                 }
             }
             if let LayerKind::Picture(i) = layer.kind
@@ -399,10 +474,32 @@ impl Stack {
                 return Err(only_own_picture(&layer.place));
             }
             // A layer that is not seen costs nothing.
-            if opacity <= 0.0 {
+            if ops.opacity <= 0.0 {
                 continue;
             }
-            let k = (opacity * 65_536.0).round() as u32;
+            let k = (ops.opacity * 65_536.0).round() as u32;
+            let is_picture = matches!(layer.kind, LayerKind::Picture(_));
+            if ops.treats {
+                let s = scratch.get_or_insert_with(|| self.scratch());
+                let (px, rect, changed) = self.treated(layer, &ops, picture, looks, s)?;
+                if let Some(t) = touched.as_deref_mut() {
+                    if !is_picture {
+                        t.cover_px(&px).map_err(fault)?;
+                    } else if changed || shown || k < 65_536 || ops.blend != Blend::Normal {
+                        t.everything();
+                    }
+                }
+                shown |= is_picture;
+                if ops.blend == Blend::Normal {
+                    over(&mut out.px, &px, k, empty);
+                } else {
+                    treat::blend(&mut out.px, &px, k, ops.blend, empty);
+                }
+                self.give_back(Pixels::Owned(px));
+                covers = Some(union(covers, rect.unwrap_or(Rect::full(out.w, out.h))));
+                empty = false;
+                continue;
+            }
             match &layer.kind {
                 LayerKind::Fill(rgba) => {
                     let mut c = premultiply(*rgba);
@@ -415,6 +512,7 @@ impl Stack {
                         t.everything();
                     }
                     fill(&mut out.px, c, k, empty);
+                    covers = Some(union(covers, own));
                 }
                 LayerKind::Drawing(drawn) => {
                     let mut pixels = self.drawing(drawn, &layer.place)?;
@@ -430,20 +528,10 @@ impl Stack {
                     }
                     over(&mut out.px, pixels.bytes(), k, empty);
                     self.give_back(pixels);
+                    covers = Some(union(covers, own));
                 }
                 LayerKind::Picture(_) => {
-                    let Some(p) = picture else {
-                        return Err(FxError::new(
-                            layer.place.clone(),
-                            "picture: this effect shows the clip's picture, and here there is none",
-                        ));
-                    };
-                    if (p.w, p.h) != self.size {
-                        return Err(fault(format!(
-                            "the picture is {}x{}, the frame {}x{}",
-                            p.w, p.h, self.size.0, self.size.1
-                        )));
-                    }
+                    let (p, rect) = self.picture(picture, &layer.place)?;
                     if let Some(t) = touched.as_deref_mut()
                         && (shown || k < 65_536 || !colours.is_empty())
                     {
@@ -462,9 +550,16 @@ impl Stack {
                         over(&mut out.px, &own, k, empty);
                         self.give_back(Pixels::Owned(own));
                     }
+                    covers = Some(union(covers, rect));
                 }
             }
             empty = false;
+        }
+        if let Some(s) = scratch
+            && let Ok(mut pool) = self.scratch.lock()
+            && pool.len() < SPARE
+        {
+            pool.push(s);
         }
         if empty {
             out.px.fill(0);
@@ -478,7 +573,139 @@ impl Stack {
         if let Fit::Placed { clip, .. } = self.fit {
             clear_outside(&mut out.px, self.size, clip);
         }
-        Ok(())
+        let covers = covers.unwrap_or_else(|| picture.map_or(own, |p| p.1));
+        Ok(intersect(covers, own))
+    }
+
+    /// The clip's picture for a `picture` layer, and its rect.
+    fn picture<'p>(
+        &self,
+        picture: Option<(&'p Canvas, Rect)>,
+        place: &Place,
+    ) -> Result<(&'p Canvas, Rect), FxError> {
+        let Some((p, rect)) = picture else {
+            return Err(FxError::new(
+                place.clone(),
+                "picture: this effect shows the clip's picture, and here there is none",
+            ));
+        };
+        if (p.w, p.h) != self.size {
+            return Err(fault(format!(
+                "the picture is {}x{}, the frame {}x{}",
+                p.w, p.h, self.size.0, self.size.1
+            )));
+        }
+        Ok((p, intersect(rect, Rect::full(p.w, p.h))))
+    }
+
+    fn scratch(&self) -> treat::Scratch {
+        (self.scratch.lock().ok())
+            .and_then(|mut s| s.pop())
+            .unwrap_or_default()
+    }
+
+    /// The pixels of a layer through its operations in the order written (opacity and blending
+    /// aside, which come when it is laid over the others), and the rect it still covers whole:
+    /// `None` once it is moved or masked.
+    fn treated(
+        &self,
+        layer: &Layer,
+        ops: &Ops,
+        picture: Option<(&Canvas, Rect)>,
+        looks: &Looks,
+        s: &mut treat::Scratch,
+    ) -> Result<(Vec<u8>, Option<Rect>, bool), FxError> {
+        let (w, h) = self.size;
+        let n = w as usize * h as usize * 4;
+        let (mut px, rect) = match &layer.kind {
+            LayerKind::Fill(rgba) => {
+                let c = premultiply(*rgba);
+                let mut b = self.buffer();
+                b.clear();
+                b.resize(n, 0);
+                for p in b.as_chunks_mut::<4>().0 {
+                    *p = c;
+                }
+                (b, self.own_rect())
+            }
+            LayerKind::Drawing(drawn) => (
+                self.drawing(drawn, &layer.place)?.into_owned(),
+                self.own_rect(),
+            ),
+            LayerKind::Picture(_) => {
+                let (p, rect) = self.picture(picture, &layer.place)?;
+                let mut b = self.buffer();
+                b.clear();
+                b.extend_from_slice(&p.px);
+                (b, rect)
+            }
+        };
+        // Lengths are the frame's pixels.
+        let size = (f64::from(w), f64::from(h));
+        let kx = size.0 / f64::from(self.frame.0);
+        let ky = size.1 / f64::from(self.frame.1);
+        let k = (kx + ky) / 2.0;
+        let mut shape = Shape::of(rect);
+        // Transforms one after the other are one resampling; a crop cuts after it.
+        let mut moving: Option<(Affine, bool)> = None;
+        let mut changed = false;
+        for op in &ops.steps {
+            if !matches!(op, LayerOp::Transform(_)) {
+                settle(&mut px, self.size, &mut moving, &shape, s);
+            }
+            let d = shape.domain(self.size);
+            match op {
+                LayerOp::Transform(m) => {
+                    let (cut, map) = treat::transform_map(m, &shape.quad, size);
+                    // One that leaves the layer where it is (`pos` at its middle) does nothing.
+                    if map == Affine::IDENTITY && m.crop == [0.0; 4] {
+                        continue;
+                    }
+                    let (all, cuts) = moving.get_or_insert((Affine::IDENTITY, false));
+                    *all = all.then(&map);
+                    *cuts |= m.crop != [0.0; 4];
+                    shape = Shape {
+                        quad: cut.mapped(&map),
+                        hard: None,
+                    };
+                }
+                LayerOp::Grade(_) | LayerOp::Lut(_) => {
+                    colour(op, looks, &layer.place)?.apply(&mut px)
+                }
+                LayerOp::Mask(Mask::Round { radius, invert }) => {
+                    treat::mask_quad(&mut px, self.size, &shape.quad, radius * k, *invert);
+                    shape.hard = None;
+                }
+                LayerOp::Mask(Mask::Drawing { drawn, invert }) => {
+                    let m = self.drawing(drawn, &layer.place)?;
+                    treat::mask_alpha(&mut px, m.bytes(), *invert);
+                    self.give_back(m);
+                    shape.hard = None;
+                }
+                LayerOp::Blur(r) => treat::blur(&mut px, self.size, r * k, d, &mut s.floats),
+                LayerOp::Sharpen { amount, radius } => {
+                    let (copy, f) = (&mut s.copy, &mut s.floats);
+                    treat::sharpen(&mut px, self.size, *amount, radius * k, d, copy, f);
+                }
+                LayerOp::Pixelate(side) => {
+                    treat::pixelate(&mut px, self.size, side * k, shape.quad.c, d);
+                }
+                LayerOp::Vignette { amount, size } => {
+                    treat::vignette(&mut px, self.size, *amount, *size, &shape.quad);
+                }
+                LayerOp::Grain { amount, size, seed } => {
+                    treat::grain(&mut px, self.size, *amount, *size, *seed, (kx, ky), d);
+                }
+                LayerOp::Shift(o) => {
+                    let o = o.map(|[x, y]| [x * kx, y * ky]);
+                    treat::shift(&mut px, self.size, o, d, &mut s.copy);
+                }
+                LayerOp::Opacity(_) | LayerOp::Blend(_) => continue,
+            }
+            changed = true;
+        }
+        settle(&mut px, self.size, &mut moving, &shape, s);
+        Ok((px, shape.hard, changed))
     }
 
     /// Marks the pixels a drawing covers. `Touched::cover` takes a canvas: an owned picture
@@ -562,6 +789,171 @@ fn clear_outside(px: &mut [u8], (w, h): (u32, u32), clip: Rect) {
             row[..x0 * 4].fill(0);
             row[x1 * 4..].fill(0);
         }
+    }
+}
+
+/// The operations of a layer gathered: how it is laid over the others, and what is done to its
+/// pixels, in the order written.
+struct Ops<'a> {
+    /// All its opacities (`transform`'s too) multiplied. They commute with every operation, so
+    /// they come when the layer is laid over the others, as they always did.
+    opacity: f64,
+    blend: Blend,
+    /// The operations that change its pixels at this frame, in order.
+    steps: Vec<&'a LayerOp>,
+    /// Some step is more than a colour: the layer's pixels go through [`Stack::treated`]. Without
+    /// (and blending normally, or over nothing), a layer takes the paths it took before P12.6
+    /// and gives the same bytes.
+    treats: bool,
+}
+
+fn gather(ops: &[LayerOp]) -> Ops<'_> {
+    let mut o = Ops {
+        opacity: 1.0,
+        blend: Blend::Normal,
+        steps: Vec::new(),
+        treats: false,
+    };
+    for op in ops {
+        match op {
+            LayerOp::Opacity(k) => o.opacity *= k.clamp(0.0, 1.0),
+            LayerOp::Transform(m) => {
+                o.opacity *= m.opacity.clamp(0.0, 1.0);
+                if m.moves() {
+                    o.steps.push(op);
+                    o.treats = true;
+                }
+            }
+            LayerOp::Blend(b) => o.blend = *b,
+            op if op.is_neutral() => {}
+            LayerOp::Grade(_) | LayerOp::Lut(_) => o.steps.push(op),
+            op => {
+                o.steps.push(op);
+                o.treats = true;
+            }
+        }
+    }
+    o
+}
+
+/// A colour step ready for pixels.
+fn colour(op: &LayerOp, looks: &Looks, place: &Place) -> Result<Colour, FxError> {
+    match op {
+        LayerOp::Grade(g) => Ok(Colour::Grade(Box::new(GradeTable::new(g)))),
+        LayerOp::Lut(lut) => Ok(Colour::Cube(looks.lut(lut, place)?)),
+        _ => Err(fault("an operation on pixels was taken for a colour")),
+    }
+}
+
+/// Resamples `px` by the transforms gathered in `moving`, then cuts it to `shape` when one of
+/// them cropped.
+fn settle(
+    px: &mut Vec<u8>,
+    size: (u32, u32),
+    moving: &mut Option<(Affine, bool)>,
+    shape: &Shape,
+    s: &mut treat::Scratch,
+) {
+    let Some((map, cuts)) = moving.take() else {
+        return;
+    };
+    if map != Affine::IDENTITY {
+        treat::resample(px, size, &map, s);
+    }
+    if cuts {
+        treat::mask_quad(px, size, &shape.quad, 0.0, false);
+    }
+}
+
+/// Where the operations of a layer put it, without drawing (for facts).
+struct Geometry<'a> {
+    /// Where its rect ends.
+    quad: Quad,
+    /// From where its pixels were to where they end.
+    map: Affine,
+    /// Its mask drawings: inverted or not, and from where they were drawn to where they end.
+    masks: Vec<(&'a Drawn, bool, Affine)>,
+    /// Moved, cut or masked.
+    moved: bool,
+    /// A mask hides all of it.
+    hidden: bool,
+    /// Some step changes its pixels (a transform that leaves it where it is does not).
+    changes: bool,
+}
+
+/// [`Geometry`] of the steps of a layer whose rect is `own`, in pixels of `size`.
+fn geometry<'a>(steps: &[&'a LayerOp], own: Quad, size: (f64, f64)) -> Geometry<'a> {
+    let mut g = Geometry {
+        quad: own,
+        map: Affine::IDENTITY,
+        masks: Vec::new(),
+        moved: false,
+        hidden: false,
+        changes: false,
+    };
+    for op in steps {
+        match op {
+            LayerOp::Transform(m) => {
+                let (cut, map) = treat::transform_map(m, &g.quad, size);
+                if map == Affine::IDENTITY && m.crop == [0.0; 4] {
+                    continue;
+                }
+                g.changes = true;
+                g.quad = cut.mapped(&map);
+                g.map = g.map.then(&map);
+                for mask in &mut g.masks {
+                    mask.2 = mask.2.then(&map);
+                }
+                g.moved = true;
+            }
+            LayerOp::Mask(Mask::Drawing { drawn, invert }) => {
+                g.masks.push((drawn, *invert, Affine::IDENTITY));
+                g.moved = true;
+            }
+            LayerOp::Mask(Mask::Round { radius, invert }) => {
+                // Inverted without a radius it keeps what lies outside the rect: nothing.
+                g.hidden |= *invert && *radius <= 0.0;
+                g.moved = true;
+            }
+            _ => {}
+        }
+        g.changes |= !matches!(op, LayerOp::Transform(_));
+    }
+    g
+}
+
+fn skia(m: &Affine) -> Transform {
+    Transform::from_row(
+        m.a as f32, m.c as f32, m.b as f32, m.d as f32, m.e as f32, m.f as f32,
+    )
+}
+
+/// The rect around both.
+fn union(a: Option<Rect>, b: Rect) -> Rect {
+    let Some(a) = a else { return b };
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    }
+}
+
+/// What two rects share (empty at the corner of `a` when nothing).
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w).max(x0);
+    let y1 = (a.y + a.h).min(b.y + b.h).max(y0);
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
     }
 }
 
@@ -665,7 +1057,9 @@ impl Painter {
     pub fn paint(&self, at: Time, out: &mut Canvas) -> Result<(), FxError> {
         sizes(self.stack.frame, self.stack.size).map_err(fault)?;
         let layers = self.bound.frame(at, &*self.stack.library)?;
-        self.stack.compose(&layers, None, out, None, &self.looks)
+        (self.stack)
+            .compose(&layers, None, out, None, &self.looks)
+            .map(|_| ())
     }
 }
 

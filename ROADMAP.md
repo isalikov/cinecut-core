@@ -51,7 +51,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Revision-aware incremental render planning
 - ✅ Effects made by agents in Cine-Pipe: drawings (`draw()`, SVG over time), effect definitions with parameters, layers with opacity, grade and LUT, files of effects (`import()`), `watch` without a render, lint of drawn text, empty effects and flashing; no built-in collection ([docs/EFFECTS.md](docs/EFFECTS.md))
 - ✅ Long clips under an effect decoded once instead of once per part (docs/PLAN.md, P12.5b)
-- ⬜ Picture operations in effects: transform, mask, blend, blur, sharpen, vignette, grain, channel shift (P12.6)
+- ✅ Picture operations in effects: transform, mask, blend, blur, sharpen, pixelate, vignette, grain, channel shift, all over time (P12.6)
 - ⬜ Freeze frames and speed ramps (P12.7); clips as effect parameters (split screen) and effects as transitions (P12.8)
 
 ## Milestone 4 — Professional workflow ⬜

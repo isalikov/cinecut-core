@@ -67,7 +67,7 @@ effect tag(label="LIVE") {
 live = a | trim(2s, 6s) | tag(label="ON AIR")
 ```
 
-Draw in `w`, `h` units (the frame), text at least `h * 0.035`. No blur, masks, freeze or split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
+Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take `transform`, `mask`, `blend`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain` and `shift`. No freeze or split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
 
 ## Rules that save turns
 

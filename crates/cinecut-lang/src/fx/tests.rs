@@ -885,12 +885,12 @@ fn definitions_are_checked_with_places() {
             "line 2:3: this line is not a layer: a line in an effect is picture, draw(…) or fill(…), each with | operations, or name = value",
         ),
         (
-            "effect e() {\n  picture | blur(3)\n}",
-            "line 2:13: unknown operation 'blur' on a layer; layers take opacity, grade, lut",
+            "effect e() {\n  picture | glow(3)\n}",
+            "line 2:13: unknown operation 'glow' on a layer; layers take opacity, grade, lut, transform, mask, blend, blur, sharpen, pixelate, vignette, grain, shift",
         ),
         (
             "effect e() {\n  picture | opacty(1)\n}",
-            "line 2:13: unknown operation 'opacty' on a layer (did you mean 'opacity'?); layers take opacity, grade, lut",
+            "line 2:13: unknown operation 'opacty' on a layer (did you mean 'opacity'?); layers take opacity, grade, lut, transform, mask, blend, blur, sharpen, pixelate, vignette, grain, shift",
         ),
         (
             "effect e() {\n  picture | grade(saturaton=0)\n}",
@@ -1654,5 +1654,328 @@ fn a_bound_effect_lists_its_files() {
             vec![img("a.png"), img("b.png"), img("c.png"), img("d.png")],
             vec![font(0), font(3)]
         )
+    );
+}
+
+#[test]
+fn operations_on_pixels() {
+    let fx = compile(
+        "effect e() {\n  picture | transform(scale=1 + 0.1 * p, pos=(0.5, 0.4), rotate=-10, crop=(0.1, 0, 0.1, 0), opacity=0.5) | blur(h * 0.01) | sharpen(0.5) | pixelate(8)\n  picture | vignette() | grain(0.2, size=2) | shift(r=(2, 0), b=(-2, 1)) | blend(\"screen\") | mask(round=20, invert=true)\n  picture | transform(scale=(1, -1)) | transform()\n}",
+    );
+    let b = bind(&fx);
+    let l = b.frame(Time::ZERO, &Mono).unwrap();
+    assert_eq!(
+        l[0].ops,
+        vec![
+            LayerOp::Transform(Move {
+                scale: [1.0, 1.0],
+                pos: Some([0.5, 0.4]),
+                rotate: -10.0,
+                crop: [0.1, 0.0, 0.1, 0.0],
+                opacity: 0.5
+            }),
+            LayerOp::Blur(10.8),
+            LayerOp::Sharpen {
+                amount: 0.5,
+                radius: 1.0
+            },
+            LayerOp::Pixelate(8.0),
+        ]
+    );
+    assert_eq!(
+        l[1].ops,
+        vec![
+            LayerOp::Vignette {
+                amount: 0.5,
+                size: 0.5
+            },
+            LayerOp::Grain {
+                amount: 0.2,
+                size: 2.0,
+                seed: 0.0
+            },
+            LayerOp::Shift([[2.0, 0.0], [0.0, 0.0], [-2.0, 1.0]]),
+            LayerOp::Blend(Blend::Screen),
+            LayerOp::Mask(Mask::Round {
+                radius: 20.0,
+                invert: true
+            }),
+        ]
+    );
+    let mirror = Move {
+        scale: [1.0, -1.0],
+        ..Move::default()
+    };
+    assert!(mirror.moves() && !mirror.is_identity());
+    assert_eq!(
+        l[2].ops,
+        vec![
+            LayerOp::Transform(mirror),
+            LayerOp::Transform(Move::default())
+        ]
+    );
+    assert!(l[2].ops[1].is_neutral());
+    // Values over time; the grain is new on every frame: its seed is the effect's frame.
+    let l = b.frame(secs(2.0), &Mono).unwrap();
+    let LayerOp::Transform(m) = &l[0].ops[0] else {
+        panic!("{:?}", l[0].ops)
+    };
+    assert!((m.scale[0] - 1.1).abs() < 1e-12, "{m:?}");
+    assert_eq!(
+        l[1].ops[1],
+        LayerOp::Grain {
+            amount: 0.2,
+            size: 2.0,
+            seed: 50.0
+        }
+    );
+    // A seed that does not change stands still.
+    let fx = compile("effect e() { picture | grain(0.3, seed=floor(frame / 2)) }");
+    let b = bind(&fx);
+    let seed = |s: f64| match &b.frame(secs(s), &Mono).unwrap()[0].ops[0] {
+        LayerOp::Grain { seed, .. } => *seed,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((seed(0.0), seed(0.04), seed(0.08)), (0.0, 0.0, 1.0));
+
+    // Masks: a drawing (a template like draw's) or round corners.
+    let fx = compile(
+        "effect e(label=\"GO\") {\n  picture | mask(\"\"\"<svg><text>{label}</text></svg>\"\"\")\n  fill(\"black\") | mask(svg=\"\"\"<svg><rect width='{w}' height='{v}'/></svg>\"\"\", v=h / 2, invert=true)\n}",
+    );
+    let l = bind(&fx).frame(Time::ZERO, &Mono).unwrap();
+    let LayerOp::Mask(Mask::Drawing {
+        drawn,
+        invert: false,
+    }) = &l[0].ops[0]
+    else {
+        panic!("{:?}", l[0].ops)
+    };
+    assert_eq!(drawn.svg, "<svg><text>GO</text></svg>");
+    assert_eq!(drawn.locate(10).span, Span::new(2, 31));
+    let LayerOp::Mask(Mask::Drawing {
+        drawn,
+        invert: true,
+    }) = &l[1].ops[0]
+    else {
+        panic!("{:?}", l[1].ops)
+    };
+    assert_eq!(drawn.svg, "<svg><rect width='1920' height='540'/></svg>");
+}
+
+#[test]
+fn operations_on_pixels_are_checked_with_places() {
+    // When the definition is read.
+    for (src, want) in [
+        (
+            "effect e() { picture | blur() }",
+            "line 1:24: blur() needs the argument 'radius'",
+        ),
+        (
+            "effect e() { picture | blur(\"a\") }",
+            "line 1:29: blur: radius must be a number, got a text",
+        ),
+        (
+            "effect e() { picture | blur(size=3) }",
+            "line 1:29: blur() has no argument 'size'; it takes radius",
+        ),
+        (
+            "effect e() { picture | transform(crop=0.1) }",
+            "line 1:34: transform: crop must be (left, top, right, bottom), got a number",
+        ),
+        (
+            "effect e() { picture | transform(pos=0.5) }",
+            "line 1:34: transform: pos must be (x, y), got a number",
+        ),
+        (
+            "effect e() { picture | blend(\"screen\") | blur(2) | blend(\"add\") }",
+            "line 1:52: blend() is given twice on this layer (first at line 1:24): a layer meets the ones below in one way",
+        ),
+        (
+            "effect e() { picture | shift() }",
+            "line 1:24: shift() moves nothing: give r=, g= or b=, each (x, y) in pixels, e.g. shift(r=(w * 0.01, 0))",
+        ),
+        (
+            "effect e() { picture | shift(r=3) }",
+            "line 1:30: shift: r must be (x, y), got a number",
+        ),
+        (
+            "effect e() { picture | mask(3) }",
+            "line 1:29: mask() takes a drawing (inline SVG that starts with '<', or the path of an SVG file) and then named values, or round=: mask(\"\"\"<svg viewBox=\"0 0 {w} {h}\"><circle cx=\"{w / 2}\" cy=\"{h / 2}\" r=\"{h / 3}\"/></svg>\"\"\") or mask(round=h * 0.04)",
+        ),
+        (
+            "effect e() { picture | mask(round=3, invert=1) }",
+            "line 1:38: mask: invert must be true or false, got a number",
+        ),
+        (
+            "effect e() { picture | mask(round=3, x=1) }",
+            "line 1:38: mask(round=) draws nothing, so it takes no value 'x'; it takes round and invert",
+        ),
+        (
+            "effect e() { picture | mask(\"<svg/>\", round=3) }",
+            "line 1:39: mask() takes a drawing or round=, not both",
+        ),
+        (
+            "effect e() { picture | mask(\"<svg/>\", invert=true, invert=false) }",
+            "line 1:52: mask(): 'invert' is given twice",
+        ),
+        (
+            "effect e() { picture | mask(\"<svg>{x}</svg>\") }",
+            "line 1:36: unknown name 'x'",
+        ),
+        (
+            "effect e() { picture | mask(\"m.svg\") }",
+            "line 1:29: the drawing file 'm.svg' is not loaded",
+        ),
+        (
+            "effect e() { picture | vignette(0.5, 0.5, 0.5) }",
+            "line 1:43: vignette() takes at most 2 arguments, got 3",
+        ),
+    ] {
+        assert_eq!(compile_err(src), want, "{src}");
+    }
+    // At a frame: ranges, with the limit and what it is.
+    for (src, want) in [
+        (
+            "effect e() { picture | blur(h * p) }",
+            "line 1:29: blur: radius 1080 is outside 0..480 (0.25 of the frame's larger side)",
+        ),
+        (
+            "effect e() { picture | blur(-p) }",
+            "line 1:29: blur: radius -1 is outside 0..480 (0.25 of the frame's larger side)",
+        ),
+        (
+            "effect e() { picture | transform(crop=(0, 0, p)) }",
+            "line 1:34: transform: crop must be (left, top, right, bottom), got a list of 3",
+        ),
+        (
+            "effect e() { picture | transform(scale=(1, \"a\" + p)) }",
+            "line 1:34: transform: scale must be a number or (x, y), got a list with a text",
+        ),
+        (
+            "effect e() { picture | transform(scale=1000 * p) }",
+            "line 1:34: transform: scale 1000 is outside -100..100",
+        ),
+        (
+            "effect e() { picture | transform(opacity=2 * p) }",
+            "line 1:34: transform: opacity 2 is outside 0..1",
+        ),
+        (
+            "effect e(m=\"scren\") { picture | blend(m) }",
+            "line 1:39: blend: unknown mode 'scren' (did you mean 'screen'?); modes: normal, multiply, screen, overlay, darken, lighten, add, soft_light, hard_light, difference, exclusion, color_dodge, color_burn",
+        ),
+        (
+            "effect e() { picture | shift(r=(5000 * p, 0)) }",
+            "line 1:30: shift: r 5000 is outside -1920..1920 (the frame's width)",
+        ),
+        (
+            "effect e() { picture | sharpen(20 * p) }",
+            "line 1:32: sharpen: amount 20 is outside 0..10",
+        ),
+        (
+            "effect e() { picture | pixelate(5000 * p) }",
+            "line 1:33: pixelate: size 5000 is outside 0..1920 (the frame's larger side)",
+        ),
+        (
+            "effect e() { picture | vignette(amount=2 * p) }",
+            "line 1:33: vignette: amount 2 is outside 0..1",
+        ),
+        (
+            "effect e() { picture | grain(2 * p) }",
+            "line 1:30: grain: amount 2 is outside 0..1",
+        ),
+        (
+            "effect e() { picture | grain(0.1, size=1 - p) }",
+            "line 1:35: grain: size 0 is outside 1..1920 (the frame's larger side)",
+        ),
+        (
+            "effect e() { picture | mask(round=-p) }",
+            "line 1:29: mask: round -1 is outside 0..1920 (the frame's larger side)",
+        ),
+    ] {
+        let fx = compile(src);
+        let e = bind(&fx).frame(secs(2.0), &Mono).unwrap_err();
+        assert_eq!(e.to_string(), want, "{src}");
+    }
+}
+
+#[test]
+fn the_work_of_a_frame_is_bounded() {
+    let ops = vec!["blur(1) | opacity(1)"; 17].join(" | ");
+    assert_eq!(
+        compile_err(&format!("effect e() {{ picture | {ops} }}")),
+        "line 1:392: a layer takes at most 16 operations on pixels (all but opacity, grade and lut)"
+    );
+    let heavy = ["picture | blur(1) | blur(2) | blur(3)"; 11].join("\n  ");
+    assert_eq!(
+        compile_err(&format!("effect e() {{\n  {heavy}\n}}")),
+        "line 12:33: an effect has at most 32 operations on pixels (all but opacity, grade and lut), each may cost a pass over the frame"
+    );
+    // Layers and colours do not count: definitions written before stay as they were.
+    let light = vec!["picture | grade(exposure=1) | opacity(0.5)"; 100].join("\n  ");
+    compile(&format!("effect e() {{\n  {light}\n}}"));
+}
+
+#[test]
+fn files_in_masks_are_found_and_listed() {
+    let src = r#"effect e() {
+  picture | mask("masks/m.svg", logo=image("a.png"))
+  fill("white") | mask("""<svg>{image("b.png")}{font("y.ttf")}</svg>""", invert=true)
+  picture | mask(round=8)
+}"#;
+    let refs = files_of(src).unwrap();
+    assert_eq!(refs.drawings, BTreeSet::from(["masks/m.svg".to_string()]));
+    assert_eq!(
+        refs.images,
+        BTreeSet::from(["a.png".to_string(), "b.png".to_string()])
+    );
+    assert_eq!(
+        refs.fonts.keys().cloned().collect::<Vec<_>>(),
+        vec!["y.ttf"]
+    );
+    let img = |name: &str| ImageFile {
+        path: format!("/p/{name}"),
+        fingerprint: name.into(),
+        width: 2,
+        height: 2,
+    };
+    let font = FontFile {
+        path: "/p/y.ttf".into(),
+        fingerprint: "fy".into(),
+        face: 0,
+        name: "Y".into(),
+    };
+    let drawings = BTreeMap::from([(
+        "masks/m.svg".to_string(),
+        "<svg><image href=\"{logo}\"/>\n{image(\"c.png\")}</svg>".to_string(),
+    )]);
+    // The image the file names is found when the file is read.
+    let inside = files_of_drawing(&drawings["masks/m.svg"], Some("masks/m.svg")).unwrap();
+    assert_eq!(inside.images, BTreeSet::from(["c.png".to_string()]));
+    let images = BTreeMap::from(["a.png", "b.png", "c.png"].map(|n| (n.to_string(), img(n))));
+    let fonts = BTreeMap::from([("y.ttf".to_string(), font.clone())]);
+    let luts = BTreeMap::new();
+    let files = files_with(&drawings, &images, &fonts, &luts);
+    let fx = Effect::compile(src, &files).unwrap();
+    let b = fx.bind(&BTreeMap::new(), stage()).unwrap();
+    assert_eq!(
+        b.files(),
+        (vec![img("a.png"), img("c.png"), img("b.png")], vec![font])
+    );
+    let l = b.frame(Time::ZERO, &Mono).unwrap();
+    let LayerOp::Mask(Mask::Drawing { drawn, .. }) = &l[0].ops[0] else {
+        panic!("{:?}", l[0].ops)
+    };
+    assert_eq!(
+        drawn.svg,
+        "<svg><image href=\"image:a.png\"/>\nimage:c.png</svg>"
+    );
+    assert_eq!(drawn.locate(40).file.as_deref(), Some("masks/m.svg"));
+    // A missing file in a mask is named with its place.
+    let none = BTreeMap::new();
+    let files = files_with(&drawings, &none, &fonts, &luts);
+    let src = "effect e() { picture | mask(\"masks/m.svg\", logo=image(\"a.png\")) }";
+    assert_eq!(
+        Effect::compile(src, &files).unwrap_err().to_string(),
+        "line 1:55: the image 'a.png' is not loaded"
     );
 }

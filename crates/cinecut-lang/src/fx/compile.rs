@@ -2,12 +2,14 @@
 //! frame: names, functions and their arguments, layers, files, unused parameters and locals.
 
 use super::funcs::{self, Func, SPECIAL, Sig};
-use super::ir::{Inner, Item, K, LayerDef, Node, Op, Pos, Source, Src, TNode, Template};
+use super::ir::{
+    Inner, Item, K, LayerDef, MaskDef, Node, Op, Pos, Source, Src, TNode, Template, Treat,
+};
 use super::template::{self, Piece};
 use super::text::{TextMap, literal_map};
 use super::value::{MAX_LIST, V};
-use super::{Files, FontRef, Kind, Param};
-use crate::ast::{BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
+use super::{Files, FontRef, Kind, Param, limits};
+use crate::ast::{Arg, BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::eval::parse_clock;
 use cinecut_model::fx::{ImageFile, LutFile};
@@ -55,7 +57,6 @@ const WORDS: &[&str] = &[
     "true", "false", "and", "or", "not", "picture", "for", "in", "if", "else", "end",
 ];
 
-/// Operations on layers: name and parameters. P12.6 adds more.
 /// Whether `name` is a word, a name, a function, a layer or an operation of the language of
 /// effects (and so cannot name an effect).
 pub(crate) fn is_reserved(name: &str) -> bool {
@@ -63,32 +64,88 @@ pub(crate) fn is_reserved(name: &str) -> bool {
         || WORDS.contains(&name)
         || matches!(name, "effect" | "draw" | "fill")
         || funcs::names().any(|f| f == name)
-        || OPS.iter().any(|s| s.name == name)
+        || is_layer_op(name)
 }
 
+/// Whether `name` is an operation on layers.
+pub(crate) fn is_layer_op(name: &str) -> bool {
+    OPS.iter().any(|s| s.name == name)
+}
+
+const fn op(name: &'static str, params: &'static [&'static str], required: usize) -> Sig {
+    Sig {
+        name,
+        params,
+        required,
+        many: false,
+        result: None,
+    }
+}
+
+/// Operations on layers: name and parameters. `mask` also takes the named values of its drawing.
 pub(crate) const OPS: &[Sig] = &[
-    Sig {
-        name: "opacity",
-        params: &["value"],
-        required: 1,
-        many: false,
-        result: None,
-    },
-    Sig {
-        name: "grade",
-        params: &["exposure", "contrast", "saturation", "temp", "tint"],
-        required: 0,
-        many: false,
-        result: None,
-    },
-    Sig {
-        name: "lut",
-        params: &["file", "mix"],
-        required: 1,
-        many: false,
-        result: None,
-    },
+    op("opacity", &["value"], 1),
+    op(
+        "grade",
+        &["exposure", "contrast", "saturation", "temp", "tint"],
+        0,
+    ),
+    op("lut", &["file", "mix"], 1),
+    op(
+        "transform",
+        &["scale", "pos", "rotate", "crop", "opacity"],
+        0,
+    ),
+    op("mask", &["svg", "invert", "round"], 0),
+    op("blend", &["mode"], 1),
+    op("blur", &["radius"], 1),
+    op("sharpen", &["amount", "radius"], 1),
+    op("pixelate", &["size"], 1),
+    op("vignette", &["amount", "size"], 0),
+    op("grain", &["amount", "size", "seed"], 1),
+    op("shift", &["r", "g", "b"], 0),
 ];
+
+/// The kinds the values of an operation take, in the order of its parameters.
+fn treat_of(name: &str) -> Option<(Treat, &'static [Want])> {
+    use Want::{List2, List4, Num, NumOrList2, Text};
+    Some(match name {
+        "transform" => (Treat::Transform, &[NumOrList2, List2, Num, List4, Num]),
+        "blend" => (Treat::Blend, &[Text]),
+        "blur" => (Treat::Blur, &[Num]),
+        "sharpen" => (Treat::Sharpen, &[Num, Num]),
+        "pixelate" => (Treat::Pixelate, &[Num]),
+        "vignette" => (Treat::Vignette, &[Num, Num]),
+        "grain" => (Treat::Grain, &[Num, Num, Num]),
+        "shift" => (Treat::Shift, &[List2, List2, List2]),
+        _ => return None,
+    })
+}
+
+/// What a value of an operation must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Num,
+    Text,
+    /// `(x, y)`.
+    List2,
+    /// `(left, top, right, bottom)`.
+    List4,
+    /// A number, or `(x, y)`.
+    NumOrList2,
+}
+
+impl Want {
+    fn form(self) -> &'static str {
+        match self {
+            Want::Num => "a number",
+            Want::Text => "a text",
+            Want::List2 => "(x, y)",
+            Want::List4 => "(left, top, right, bottom)",
+            Want::NumOrList2 => "a number or (x, y)",
+        }
+    }
+}
 
 const FILL: Sig = Sig {
     name: "fill",
@@ -243,6 +300,7 @@ impl<'a> Compiler<'a> {
                 ),
             );
         }
+        work(&items)?;
         self.unused()?;
         Ok(Inner {
             name: def.name.clone(),
@@ -398,8 +456,32 @@ impl<'a> Compiler<'a> {
                 );
             }
         };
+        // Operations on pixels: opacity, grade and lut were never limited, and cost no pass of
+        // their own (`fx::limits`).
+        let colour = |name: &str| matches!(name, "opacity" | "grade" | "lut");
+        if let Some(op) = (ops.iter().filter(|op| !colour(&op.name))).nth(limits::OPS_PER_LAYER) {
+            return fail(
+                self.pos(op.span),
+                format!(
+                    "a layer takes at most {} operations on pixels (all but opacity, grade and lut)",
+                    limits::OPS_PER_LAYER
+                ),
+            );
+        }
         let mut out = Vec::new();
+        let mut blend: Option<Span> = None;
         for op in ops {
+            if op.name == "blend" {
+                if let Some(first) = blend {
+                    return fail(
+                        self.pos(op.span),
+                        format!(
+                            "blend() is given twice on this layer (first at line {first}): a layer meets the ones below in one way"
+                        ),
+                    );
+                }
+                blend = Some(op.span);
+            }
             out.push(self.op(op)?);
         }
         Ok(LayerDef { src, ops: out, pos })
@@ -419,6 +501,25 @@ impl<'a> Compiler<'a> {
                 ),
             );
         };
+        if sig.name == "mask" {
+            return self.mask(c);
+        }
+        if let Some((treat, wants)) = treat_of(sig.name) {
+            let given = self.given(c, sig)?;
+            let mut args = Vec::with_capacity(given.len());
+            for ((e, name), want) in given.into_iter().zip(sig.params).zip(wants) {
+                let v = self.arg_at(c, e)?;
+                self.wanted(&v, sig.name, name, *want)?;
+                args.push(v);
+            }
+            if treat == Treat::Shift && args.iter().all(Option::is_none) {
+                return fail(
+                    pos,
+                    "shift() moves nothing: give r=, g= or b=, each (x, y) in pixels, e.g. shift(r=(w * 0.01, 0))",
+                );
+            }
+            return Ok(Op::Treat(treat, args, pos));
+        }
         if sig.name == "lut" {
             let given = self.given(c, sig)?;
             let file = literal(given[0], "lut()", "the .cube file", pos)?;
@@ -494,18 +595,135 @@ impl<'a> Compiler<'a> {
         let Some(first) = c.args.first().filter(|a| a.name.is_none()) else {
             return fail(pos, form);
         };
+        let mut named = Vec::new();
+        for a in &c.args[1..] {
+            if a.name.is_none() {
+                return fail(self.pos(a.span), form);
+            }
+            named.push(a);
+        }
+        let (tpl, names) = self.template_of("draw()", first, &named, form)?;
+        Ok(Src::Draw { tpl, names })
+    }
+
+    /// `mask(svg, name=value…, invert=)` or `mask(round=, invert=)`.
+    fn mask(&mut self, c: &Call) -> R<Op> {
+        let pos = self.pos(c.span);
+        let form = "mask() takes a drawing (inline SVG that starts with '<', or the path of an SVG file) and then named values, or round=: mask(\"\"\"<svg viewBox=\"0 0 {w} {h}\"><circle cx=\"{w / 2}\" cy=\"{h / 2}\" r=\"{h / 3}\"/></svg>\"\"\") or mask(round=h * 0.04)";
+        let mut svg: Option<&Arg> = None;
+        let (mut invert, mut round): (Option<&Arg>, Option<&Arg>) = (None, None);
+        let mut named = Vec::new();
+        for (i, a) in c.args.iter().enumerate() {
+            let apos = self.pos(a.span);
+            let slot = match a.name.as_deref() {
+                None if i == 0 => &mut svg,
+                None => return fail(apos, form),
+                Some("svg") => &mut svg,
+                Some("invert") => &mut invert,
+                Some("round") => &mut round,
+                Some(_) => {
+                    named.push(a);
+                    continue;
+                }
+            };
+            if slot.is_some() {
+                let what = a.name.as_deref().unwrap_or("svg");
+                return fail(apos, format!("mask(): '{what}' is given twice"));
+            }
+            *slot = Some(a);
+        }
+        let tpl = match (svg, round) {
+            (Some(_), Some(r)) => {
+                return fail(
+                    self.pos(r.span),
+                    "mask() takes a drawing or round=, not both",
+                );
+            }
+            (None, None) => return fail(pos, form),
+            (None, Some(_)) => {
+                if let Some(a) = named.first() {
+                    return fail(
+                        self.pos(a.span),
+                        format!(
+                            "mask(round=) draws nothing, so it takes no value '{}'; it takes round and invert",
+                            a.name.as_deref().unwrap_or_default()
+                        ),
+                    );
+                }
+                None
+            }
+            (Some(first), None) => Some(self.template_of("mask()", first, &named, form)?),
+        };
+        let round = self.arg_at(c, round.map(|a| &a.value))?;
+        self.wanted(&round, "mask", "round", Want::Num)?;
+        let invert = self.arg_at(c, invert.map(|a| &a.value))?;
+        if let Some((n, at)) = &invert
+            && let Some(kind) = self.kind(n)
+            && kind != Kind::Bool
+        {
+            return fail(
+                *at,
+                format!(
+                    "mask: invert must be true or false, got {}",
+                    super::value::a(kind)
+                ),
+            );
+        }
+        Ok(Op::Mask(Box::new(MaskDef {
+            tpl,
+            round,
+            invert,
+            pos,
+        })))
+    }
+
+    /// A value of an operation that is known to be of another kind is an error now, not at a
+    /// frame.
+    fn wanted(&self, v: &Option<(Node, Pos)>, op: &str, name: &str, want: Want) -> R<()> {
+        let Some((n, at)) = v else { return Ok(()) };
+        let Some(kind) = self.kind(n) else {
+            return Ok(());
+        };
+        let ok = match want {
+            Want::Num => matches!(kind, Kind::Number | Kind::Bool),
+            Want::Text => kind == Kind::Text,
+            Want::List2 | Want::List4 => kind == Kind::List,
+            Want::NumOrList2 => matches!(kind, Kind::Number | Kind::Bool | Kind::List),
+        };
+        if ok {
+            return Ok(());
+        }
+        fail(
+            *at,
+            format!(
+                "{op}: {name} must be {}, got {}",
+                want.form(),
+                super::value::a(kind)
+            ),
+        )
+    }
+
+    /// The drawing of `draw()` or `mask()`: `first` holds its text or path, `named` the values
+    /// its template sees.
+    fn template_of(
+        &mut self,
+        call: &str,
+        first: &Arg,
+        named: &[&Arg],
+        form: &str,
+    ) -> R<(Template, Vec<(u32, Node)>)> {
         let ExprKind::Str(text) = &first.value.kind else {
             return fail(self.pos(first.span), form);
         };
         let mut names = Vec::new();
-        for a in &c.args[1..] {
+        for a in named {
             let apos = self.pos(a.span);
             let Some(name) = &a.name else {
                 return fail(apos, form);
             };
             self.check_name(name, apos, "value")?;
             if names.iter().any(|(n, _, _)| n == name) {
-                return fail(apos, format!("draw(): '{name}' is given twice"));
+                return fail(apos, format!("{call}: '{name}' is given twice"));
             }
             let n = self.expr(&a.value)?;
             names.push((name.clone(), apos, n));
@@ -565,7 +783,7 @@ impl<'a> Compiler<'a> {
                 return fail(s.pos, format!("the drawing does not use '{}'", s.name));
             }
         }
-        Ok(Src::Draw { tpl, names: slots })
+        Ok((tpl, slots))
     }
 
     fn template(&mut self, source: Source, file: u16) -> R<Template> {
@@ -946,6 +1164,32 @@ impl<'a> Compiler<'a> {
                 .and_then(|(s, _)| s.result),
         }
     }
+}
+
+/// The work of one frame: its operations on pixels within their limit.
+fn work(items: &[Item]) -> R<()> {
+    let mut treated = 0;
+    for item in items {
+        let Item::Layer(l) = item else { continue };
+        for op in &l.ops {
+            let pos = match op {
+                Op::Treat(_, _, pos) => *pos,
+                Op::Mask(m) => m.pos,
+                Op::Opacity(_) | Op::Grade(_) | Op::Lut(..) => continue,
+            };
+            treated += 1;
+            if treated > limits::TREATMENTS {
+                return fail(
+                    pos,
+                    format!(
+                        "an effect has at most {} operations on pixels (all but opacity, grade and lut), each may cost a pass over the frame",
+                        limits::TREATMENTS
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// "Did you mean", only for candidates that keep more than half of the word (no `h` for `b`, no

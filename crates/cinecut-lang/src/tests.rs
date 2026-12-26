@@ -1,6 +1,6 @@
 use super::*;
 use crate::fx::{Bound, FxError, LayerKind, TextMeasure};
-use cinecut_model::effect::{DrawingSource, EffectPart};
+use cinecut_model::effect::{DrawingSource, EffectDef, EffectPart};
 use cinecut_model::fx::{FxValue, ImageFile};
 use cinecut_model::project::{
     Asset, AudioInfo, Item, MediaInfo, PlacedKind, Scalar, TrackKind, TransitionKind, VideoInfo,
@@ -2173,11 +2173,11 @@ fn effect_errors_say_what_to_do() {
         ),
         (
             "effect blink() { picture }".to_string(),
-            "line 1:8: 'blink' is a word, a name or a function of the language of effects; give the effect another name",
+            "line 1:8: 'blink' is a word, a name, a function or an operation of the language of effects; give the effect another name",
         ),
         (
             "effect w() { picture }".to_string(),
-            "line 1:8: 'w' is a word, a name or a function of the language of effects; give the effect another name",
+            "line 1:8: 'w' is a word, a name, a function or an operation of the language of effects; give the effect another name",
         ),
         (
             "effect import() { picture }".to_string(),
@@ -2403,4 +2403,36 @@ fn names_a_script_may_assign() {
         first_err("trim = load(\"talk.mp4\")"),
         "line 1:1: 'trim' is a built-in name and cannot be assigned"
     );
+}
+
+#[test]
+fn effects_named_like_operations_on_pixels_still_work() {
+    // Projects of 0.6.0 may hold effects named like operations added later.
+    let mut base = Project::new("t");
+    base.effects.insert(
+        "blur".into(),
+        EffectDef::new("effect blur(k=0.5) {\n  picture | opacity(k)\n}"),
+    );
+    let src = "project(fps=25, size=(1920,1080))\ntalk = load(\"talk.mp4\")\nx = talk | trim(0s, 2s) | blur(k=0.25)\neffect soft() {\n  picture | blur(3)\n}\ny = talk | trim(0s, 2s) | soft()\ntimeline(x, y)\n";
+    let p = run_on(&base, src).unwrap().project;
+    assert_eq!(p.clips["x"].fx[0].effect, "blur");
+    assert_eq!(p.clips["y"].fx[0].effect, "soft");
+    assert_eq!(p.effects["blur"].source, base.effects["blur"].source);
+    // A new definition cannot take such a name, and on a clip the operation says where it goes.
+    for (src, want) in [
+        (
+            "effect blur() { picture }",
+            "line 1:8: 'blur' is a word, a name, a function or an operation of the language of effects; give the effect another name",
+        ),
+        (
+            "effect mask() { picture }",
+            "line 1:8: 'mask' is a word, a name, a function or an operation of the language of effects; give the effect another name",
+        ),
+        (
+            "talk = load(\"talk.mp4\")\nx = talk | vignette()",
+            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, trim_in, trim_out, grade, lut, remove_effects",
+        ),
+    ] {
+        assert_eq!(first_err(src), want, "{src}");
+    }
 }

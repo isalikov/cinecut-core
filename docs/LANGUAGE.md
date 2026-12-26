@@ -409,12 +409,38 @@ blue = blue | remove_effects("viewfinder")          # remove_effects() takes all
   - `picture`: the clip's picture, with its grade, LUT and crop and the effects before this one (it may appear several times);
   - `draw(svg, name=value…)`: a drawing as a layer; it sees the effect's parameters and locals, and the values given to it hide those of the same name;
   - `fill(color)`: the whole frame in one colour (`"#rrggbb"`, `"#rrggbbaa"` or white/black/yellow/red/green/blue/gray).
-- Layers are drawn bottom first, each over the ones before. Each takes operations: `| opacity(0..1)`, `| grade(exposure=, contrast=, saturation=, temp=, tint=)` (the ranges of [Colour](#colour)), `| lut("file.cube", mix=)`. Where no layer covers the frame the result is transparent: black on V1, the tracks below on V2..V9.
+- Layers are drawn bottom first, each over the ones before. A layer is a picture and the rectangle it covers: `picture` its own (without the bars of a letterboxed clip), `fill` and `draw` the frame. Its operations (below) apply in the order written, then it is laid over the layers below. Where no layer covers the frame the result is transparent: black on V1, the tracks below on V2..V9.
+Operations on a layer (every value may change over time; lengths are pixels of the project's frame, so previews show the same composition smaller):
+
+| operation | what it does |
+|---|---|
+| `opacity(k)` | 0..1 |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=)`, `lut("file.cube", mix=1)` | colour, with the ranges of [Colour](#colour) |
+| `transform(scale=1, pos=(0.5, 0.5), rotate=0, crop=(0, 0, 0, 0), opacity=1)` | `crop` cuts fractions (left, top, right, bottom) of the layer's rectangle; the rest is made `scale` times larger about its middle (a number or `(x, y)`, up to 100; negative mirrors), turned `rotate` degrees clockwise, and its middle put at `pos` (fractions of the frame). Not rounded to pixels, so a slow move is smooth; a picture made smaller is filtered, not aliased |
+| `mask(svg, name=value…, invert=false)`, `mask(round=r, invert=false)` | keeps the layer where a drawing is opaque (a template like `draw`'s, in the frame's units, with the effect's values), or inside its rectangle with corners rounded by `r`; `invert` keeps the rest |
+| `blend(mode)` | how the layer meets those below: `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `add`, `soft_light`, `hard_light`, `difference`, `exclusion`, `color_dodge`, `color_burn` (the formulas of CSS); once per layer |
+| `blur(r)` | Gaussian of standard deviation `r`, at most a quarter of the frame's larger side |
+| `sharpen(amount, radius=1)` | the layer plus `amount` (0..10) times its difference from a blur of `radius` |
+| `pixelate(size)` | squares of `size`, one centred on the layer's middle |
+| `vignette(amount=0.5, size=0.5)` | darker towards the corners: by `amount` (0..1) there, from `size` (0..1) of the way out |
+| `grain(amount, size=1, seed=frame)` | noise in brightness, `amount` 0..1, grains of `size`; new on every frame unless `seed` is fixed |
+| `shift(r=(x, y), g=(x, y), b=(x, y))` | moves the red, green and blue apart |
+
+```python
+effect inset(size=0.8) {
+  picture | blur(h * 0.03) | grade(exposure=-0.5)        # the picture, blurred and darker
+  picture | transform(scale=size) | mask(round=h * 0.04)  # over it, smaller, corners rounded
+}
+framed = talk | trim(2s, 4s) | inset()
+```
+
+- A blurred, sharpened, pixelated or shifted layer that is not moved or masked keeps its edges: beyond them its edge goes on, so it stays opaque to its border and the bars of a letterboxed clip stay black. Once moved or masked, its edges are soft like a shape's.
+- Lint reads a layer where its operations put it: a text made smaller is judged at the size it shows, one moved out of the frame is not judged, a layer moved out or masked away shows nothing, and the letters of a mask (not inverted) are texts.
 - Parameters: one with a default takes values of the default's kind (number, text, `true`/`false`, list, `image(…)`, `font(…)`; a time is a number of seconds); one without a default is required. Every parameter and local must be used. Defaults are computed once, so they cannot use `t`, `p`, `frame` or measure text.
 - `clip | NAME(args)` is for effects that show `picture`; values go by position, in the order of the parameters, or by name; up to 8 effects per clip, applied in the order written to the clip's picture after its `grade`, `lut` and `transform(crop=)`; the rest of `transform` (scale, position, opacity) and fades come after. Not on a sequence (put it on its clips) or on sound. `NAME(args, dur=)` makes a clip of an effect without `picture`. `clip | remove_effects()` takes them all off, `remove_effects("NAME")` one.
 - The clock is the clip's: `t` runs from its start. `split` keeps it running over both parts; `trim`, `trim_in`, `trim_out`, `speed`, `slip` and `roll` start it again.
 - A second `effect NAME` replaces the first everywhere; a use that no longer fits stops the run with an error at the definition. The text of a definition and of its drawings is stored in the project, so a changed or lost file never changes an old edit; pictures, fonts and LUTs stay files with fingerprints.
-- A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name or function of the language inside effects (`t`, `frame`, `lower`, `opacity`, …). Effects and clips have separate names.
+- A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name, function or operation of the language inside effects (`t`, `frame`, `lower`, `opacity`, `blur`, …); an effect a project already has under the name of a newer operation keeps working there. Effects and clips have separate names.
 - `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
 - `watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it: 3 s with its defaults, over a neutral picture of grey squares when it shows `picture`, otherwise on grey. A parameter without a default is an error there that names it.
 - `watch target=<clip>` of a clip with effects shows it alone with them, without a render: on V1 fitted into the frame, on V2..V9 cropped, with transparency on grey. The timeline's scale, position, opacity and fades are not in it; `watch target="timeline"` shows them. Its times run from the clip's first frame, and the captions also give the source time for `trim()`.
@@ -486,7 +512,7 @@ effect bars(values=[3, 5, 2], color="#f5c400") {
 chart = bars(values=[4, 7, 5, 9], dur=3s)
 ```
 
-Limits: 200,000 evaluation steps per frame, lists of 2,000 items, texts of 64 KiB, 8 effects per clip, 500 definitions per project.
+Limits: 200,000 evaluation steps per frame, lists of 2,000 items, texts of 64 KiB, 8 effects per clip, 500 definitions per project, 16 operations on pixels per layer and 32 per effect (all but `opacity`, `grade` and `lut`: each may cost a pass over the frame).
 
 ### Checks and errors
 
@@ -520,6 +546,13 @@ effect both() {
   picture | tint()
 }
 ERR line 2:13: 'tint' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | both() | tint()
+effect soft() {
+  picture | blur(w)
+}
+s = talk | trim(0s, 2s) | soft()
+ERR line 4:27: soft on clip 's', frame 0: line 2:18: blur: radius 1280 is outside 0..320 (0.25 of the frame's larger side)
+x = talk | blur(5)
+ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, trim_in, trim_out, grade, lut, remove_effects
 ```
 
 Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).

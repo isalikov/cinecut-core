@@ -139,11 +139,26 @@ effect NAME(param=default, ...) { lines }, one per line:
 - picture   the clip's picture, after its grade, lut, crop and the effects before this one
 - draw(svg, name=value...)   a drawing as a layer; it sees the parameters and locals
 - fill(color)   the whole frame: "#rrggbb", "#rrggbbaa", white black yellow red green blue gray
-Layers are drawn bottom first and take | opacity(0..1) | grade(exposure=, contrast=, saturation=, temp=, tint=) | lut("x.cube", mix=). Where none covers, transparent: black on V1.
+Layers are drawn bottom first: each takes operations in the order written, then lies over those below; where none covers, transparent (black on V1). Lengths are pixels of the frame (w, h); every value may follow time.
+- | opacity(0..1) | grade(exposure=, contrast=, saturation=, temp=, tint=) | lut("x.cube", mix=)
+- | transform(scale=1, pos=(0.5, 0.5), rotate=0, crop=(l, t, r, b), opacity=1): crop cuts fractions of the layer first; scale (a number or (x, y); negative mirrors) about its middle, rotate in degrees clockwise, pos puts its middle (fractions of the frame); smooth, never rounded to pixels
+- | mask("""<svg ...>""", name=value..., invert=false): keeps the layer where the drawing is opaque; | mask(round=r): inside its rect, corners rounded by r
+- | blend("multiply"): normal multiply screen overlay darken lighten add soft_light hard_light difference exclusion color_dodge color_burn; once per layer
+- | blur(r): Gaussian, r up to a quarter of the frame's larger side | sharpen(amount, radius=1) | pixelate(size) | vignette(amount=0.5, size=0.5) | grain(amount, size=1, seed=frame): new every frame unless seed is fixed | shift(r=(x, y), g=, b=): moves the colour channels
+- A picture neither moved nor masked keeps sharp, opaque edges when blurred. At most 16 operations on pixels per layer, 32 per effect (opacity, grade, lut not counted).
 - clip | NAME(args): only for effects with picture; args by position or name; up to 8 per clip, in order, after the clip's grade, lut and crop; its scale, pos, opacity and fades come after. NAME(args, dur=3s): an effect without picture as a clip. clip | remove_effects() / remove_effects("NAME"). Not on sequences (put it on their clips).
 - A parameter with a default takes that kind (number, text, true/false, list, image(), font()); without one it is required. Every parameter and local must be used. Defaults cannot use t, p, frame.
 - t: seconds since the clip's start; dur: its length; p: 0 at the first frame, 1 at the last; frame; fps; w, h: the project's frame (draw in these units). Times are seconds: 2s = 2, 500ms = 0.5, 10f = 10 frames.
-- split keeps the clock over both parts; trim, trim_in, trim_out, speed, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, not a name or function below; effects and clips have separate names.
+- split keeps the clock over both parts; trim, trim_in, trim_out, speed, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, nor a name, function or layer operation of effects; effects and clips have separate names.
+A picture in a rounded frame over its blurred copy, and a push-in:
+  effect inset(size=0.8) {
+    picture | blur(h * 0.03) | grade(exposure=-0.5)
+    picture | transform(scale=size) | mask(round=h * 0.04)
+  }
+  effect push(to=1.2) {
+    picture | transform(scale=lerp(1, to, ease(p)))
+  }
+  framed = talk | trim(6s, 8s) | inset() | push()
 Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b), mod(a, b) (no %), lists [...].
 Functions: min max abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame (text_width of a text with line breaks is its widest line: text_width(join(wrap(…), "\n"), size) is the width of a wrapped text); mix(color, color, k).
 Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces.

@@ -25,8 +25,8 @@ use cinecut_model::fx::{FxValue, ImageFile, LutFile};
 use cinecut_model::look::{Grade, Lut};
 use cinecut_model::text::{FaceChoice, FontFile};
 use cinecut_model::time::{Rate, Time};
-pub(crate) use compile::is_reserved;
 use compile::{Compiler, Fail, collect};
+pub(crate) use compile::{is_layer_op, is_reserved};
 use ir::Inner;
 use run::Cx;
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +95,28 @@ impl FontRef {
 /// The longest definition, with its drawings.
 pub const MAX_SOURCE: usize = crate::lexer::MAX_SOURCE_BYTES;
 
+/// What the layers of one effect may ask for, so that a frame takes a bounded time whatever the
+/// definition. Every message that meets a limit gives its value.
+///
+/// Only operations on pixels (all but `opacity`, `grade` and `lut`) are counted: definitions
+/// written before them stay as they were, with any number of layers and colours, which cost what
+/// they always did.
+pub mod limits {
+    /// Operations on pixels of one layer.
+    pub const OPS_PER_LAYER: usize = 16;
+    /// Operations on pixels in one effect: each may cost a pass over the whole frame.
+    pub const TREATMENTS: usize = 32;
+    /// Radius of `blur` and `sharpen`, as a fraction of the frame's larger side (as for the
+    /// blurs of drawings).
+    pub const RADIUS_OF_FRAME: f64 = 0.25;
+    /// `transform(scale=)`, either way and in each direction.
+    pub const SCALE: f64 = 100.0;
+    /// `transform(pos=)`, in frames from the frame's corner.
+    pub const POS: f64 = 100.0;
+    /// `sharpen(amount=)`.
+    pub const SHARPEN: f64 = 10.0;
+}
+
 /// The files that the definition `source` names: drawing files, and the images, fonts and LUTs
 /// of the definition and of its inline drawings. Images and fonts inside drawing files come from
 /// [`files_of_drawing`] once their texts are read.
@@ -118,26 +140,18 @@ pub fn files_of(source: &str) -> Result<FileRefs, FxError> {
             {
                 refs.luts.insert(path);
             }
-            for a in &op.args {
-                collect(&a.value, &mut refs).map_err(lang)?;
+            if op.name == "mask" {
+                template_refs(source, op, &mut refs).map_err(lang)?;
+            } else {
+                for a in &op.args {
+                    collect(&a.value, &mut refs).map_err(lang)?;
+                }
             }
             base = b;
         }
         match &base.kind {
             ExprKind::Call(c) if c.name == "draw" => {
-                for (k, a) in c.args.iter().enumerate() {
-                    match &a.value.kind {
-                        ExprKind::Str(text) if k == 0 && a.name.is_none() => {
-                            if text.trim_start().starts_with('<') {
-                                let map = literal_map(source, a.value.span, text);
-                                drawing_refs(text, &map, &mut refs).map_err(lang)?;
-                            } else {
-                                refs.drawings.insert(text.clone());
-                            }
-                        }
-                        _ => collect(&a.value, &mut refs).map_err(lang)?,
-                    }
-                }
+                template_refs(source, c, &mut refs).map_err(lang)?;
             }
             _ => collect(base, &mut refs).map_err(lang)?,
         }
@@ -145,8 +159,35 @@ pub fn files_of(source: &str) -> Result<FileRefs, FxError> {
     Ok(refs)
 }
 
+/// The files of `draw(…)` or `mask(…)`: the drawing (its first value, or `svg=`), and those its
+/// other values name.
+fn template_refs(
+    source: &str,
+    c: &crate::ast::Call,
+    refs: &mut FileRefs,
+) -> Result<(), crate::error::LangError> {
+    for (k, a) in c.args.iter().enumerate() {
+        let drawing =
+            (k == 0 && a.name.is_none()) || (c.name == "mask" && a.name.as_deref() == Some("svg"));
+        match &a.value.kind {
+            ExprKind::Str(text) if drawing => {
+                if text.trim_start().starts_with('<') {
+                    let map = literal_map(source, a.value.span, text);
+                    drawing_refs(text, &map, refs)?;
+                } else {
+                    refs.drawings.insert(text.clone());
+                }
+            }
+            _ => collect(&a.value, refs)?,
+        }
+    }
+    Ok(())
+}
+
 /// The names a definition uses as layers, operations or functions, with their places in its
-/// text (for the error about effects used inside a definition).
+/// text (for the error about effects used inside a definition). Operations on layers are left
+/// out: in a definition `| blur(…)` is always the operation, also in a project that has an
+/// effect of that name from before the operation existed.
 pub(crate) fn calls_in(def: &EffectDecl) -> Vec<(String, Span)> {
     fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
         match &e.kind {
@@ -162,7 +203,9 @@ pub(crate) fn calls_in(def: &EffectDecl) -> Vec<(String, Span)> {
                     ExprKind::Ident(name) => out.push((name.clone(), base.span)),
                     _ => walk(base, out),
                 }
-                out.push((op.name.clone(), op.span));
+                if !compile::is_layer_op(&op.name) {
+                    out.push((op.name.clone(), op.span));
+                }
                 for a in &op.args {
                     walk(&a.value, out);
                 }
@@ -575,13 +618,176 @@ pub enum LayerKind {
     Fill([u8; 4]),
 }
 
-/// An operation on a layer, with its values at this frame.
+/// An operation on a layer, with its values at this frame. Lengths are pixels of the project's
+/// frame (`w` x `h`); a smaller render scales them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayerOp {
     /// 0 (invisible) .. 1.
     Opacity(f64),
     Grade(Grade),
     Lut(Lut),
+    /// Crop, then scale and rotation about the centre, then the centre moved.
+    Transform(Move),
+    /// Keeps the layer where a drawing is opaque, or inside its rect with round corners.
+    Mask(Mask),
+    /// How the layer meets the layers below it.
+    Blend(Blend),
+    /// Gaussian blur; the standard deviation.
+    Blur(f64),
+    /// Unsharp mask: `amount` times the difference from a blur of `radius`.
+    Sharpen {
+        amount: f64,
+        radius: f64,
+    },
+    /// The mean of square blocks of this side.
+    Pixelate(f64),
+    /// Darker towards the corners of the layer's rect: `amount` at the corners, nothing inside
+    /// `size` (a fraction of the way from the centre to a corner).
+    Vignette {
+        amount: f64,
+        size: f64,
+    },
+    /// Luminance noise of cells of side `size`, from a hash of `seed` and the cell.
+    Grain {
+        amount: f64,
+        size: f64,
+        seed: f64,
+    },
+    /// Red, green and blue moved apart: (x, y) of each.
+    Shift([[f64; 2]; 3]),
+}
+
+impl LayerOp {
+    /// True when it changes nothing at this frame.
+    pub fn is_neutral(&self) -> bool {
+        match self {
+            LayerOp::Opacity(k) => *k >= 1.0,
+            LayerOp::Grade(g) => g.is_neutral(),
+            LayerOp::Lut(l) => l.mix <= 0.0,
+            LayerOp::Transform(m) => m.is_identity(),
+            LayerOp::Mask(_) => false,
+            LayerOp::Blend(b) => *b == Blend::Normal,
+            LayerOp::Blur(r) => *r <= 0.0,
+            LayerOp::Sharpen { amount, radius } => *amount <= 0.0 || *radius <= 0.0,
+            LayerOp::Pixelate(size) => *size <= 1.0,
+            LayerOp::Vignette { amount, .. } => *amount <= 0.0,
+            LayerOp::Grain { amount, .. } => *amount <= 0.0,
+            LayerOp::Shift(s) => s.iter().all(|d| *d == [0.0, 0.0]),
+        }
+    }
+}
+
+/// `transform(…)` at one frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Move {
+    /// Across and down; a negative value mirrors.
+    pub scale: [f64; 2],
+    /// Where the centre of the (cropped) layer goes, in fractions of the frame; `None`: where it
+    /// is.
+    pub pos: Option<[f64; 2]>,
+    /// Degrees, clockwise.
+    pub rotate: f64,
+    /// Fractions of the layer's rect cut away: left, top, right, bottom.
+    pub crop: [f64; 4],
+    /// 0..1, as `opacity()`.
+    pub opacity: f64,
+}
+
+impl Default for Move {
+    fn default() -> Move {
+        Move {
+            scale: [1.0, 1.0],
+            pos: None,
+            rotate: 0.0,
+            crop: [0.0; 4],
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Move {
+    /// True when it moves, cuts and fades nothing (a `pos` given may still move the layer; that
+    /// depends on where it is).
+    pub fn is_identity(&self) -> bool {
+        !self.moves() && self.opacity >= 1.0
+    }
+
+    /// True when it scales, turns, moves or cuts the layer (its opacity aside).
+    pub fn moves(&self) -> bool {
+        self.scale != [1.0, 1.0]
+            || self.pos.is_some()
+            || self.rotate.rem_euclid(360.0) != 0.0
+            || self.crop != [0.0; 4]
+    }
+}
+
+/// `mask(…)` at one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mask {
+    /// Keeps the layer where the drawing is opaque (its alpha); `invert`: where it is not.
+    Drawing { drawn: Drawn, invert: bool },
+    /// Keeps the layer inside its rect with corners rounded by `radius`; `invert`: outside it.
+    Round { radius: f64, invert: bool },
+}
+
+/// How a layer meets the layers below it: the separable blend modes of the W3C's Compositing and
+/// Blending (with `add`, the sum, at most 1), on encoded values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Blend {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    Add,
+    SoftLight,
+    HardLight,
+    Difference,
+    Exclusion,
+    ColorDodge,
+    ColorBurn,
+}
+
+impl Blend {
+    pub const ALL: [Blend; 13] = [
+        Blend::Normal,
+        Blend::Multiply,
+        Blend::Screen,
+        Blend::Overlay,
+        Blend::Darken,
+        Blend::Lighten,
+        Blend::Add,
+        Blend::SoftLight,
+        Blend::HardLight,
+        Blend::Difference,
+        Blend::Exclusion,
+        Blend::ColorDodge,
+        Blend::ColorBurn,
+    ];
+
+    /// The name a definition writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Blend::Normal => "normal",
+            Blend::Multiply => "multiply",
+            Blend::Screen => "screen",
+            Blend::Overlay => "overlay",
+            Blend::Darken => "darken",
+            Blend::Lighten => "lighten",
+            Blend::Add => "add",
+            Blend::SoftLight => "soft_light",
+            Blend::HardLight => "hard_light",
+            Blend::Difference => "difference",
+            Blend::Exclusion => "exclusion",
+            Blend::ColorDodge => "color_dodge",
+            Blend::ColorBurn => "color_burn",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Blend> {
+        Blend::ALL.into_iter().find(|b| b.name() == name)
+    }
 }
 
 /// The SVG of a frame, and the files its references stand for.

@@ -4,9 +4,11 @@
 
 use super::compile::{Fail, R, fail};
 use super::funcs::{self, apply, frames_secs};
-use super::ir::{Inner, Item, K, LayerDef, Node, Op, Pos, Src, TNode, Template};
-use super::value::{MAX_TEXT, V, a, push_escaped};
-use super::{Drawn, Layer, LayerKind, LayerOp, Place, Seg, SourceMap, TextMeasure};
+use super::ir::{Inner, Item, K, LayerDef, MaskDef, Node, Op, Pos, Src, TNode, Template, Treat};
+use super::value::{MAX_TEXT, V, a, num_text, push_escaped};
+use super::{
+    Blend, Drawn, Layer, LayerKind, LayerOp, Mask, Move, Place, Seg, SourceMap, TextMeasure, limits,
+};
 use crate::ast::BinOp;
 use crate::eval::parse_color;
 use cinecut_model::fx::ImageFile;
@@ -214,6 +216,8 @@ impl Cx<'_> {
 
     fn op(&mut self, op: &Op) -> R<LayerOp> {
         Ok(match op {
+            Op::Treat(treat, args, _) => self.treat(*treat, args)?,
+            Op::Mask(m) => self.mask(m)?,
             Op::Opacity(v) => LayerOp::Opacity(self.unit(v, "opacity")?),
             Op::Grade(values) => {
                 let mut g = Grade::default();
@@ -259,6 +263,275 @@ impl Cx<'_> {
                 })
             }
         })
+    }
+
+    /// An operation on pixels at this frame, every value checked.
+    fn treat(&mut self, treat: Treat, args: &[Option<(Node, Pos)>]) -> R<LayerOp> {
+        let arg = |i: usize| args.get(i).and_then(Option::as_ref);
+        let side = self.w.max(self.h);
+        let radius = limits::RADIUS_OF_FRAME * side;
+        let quarter = format!(
+            " ({} of the frame's larger side)",
+            num_text(limits::RADIUS_OF_FRAME)
+        );
+        Ok(match treat {
+            Treat::Transform => {
+                let op = "transform";
+                let mut m = Move::default();
+                if let Some(v) = arg(0) {
+                    m.scale = self.numbers(v, op, "scale", "a number or (x, y)", true)?;
+                    for s in m.scale {
+                        self.check(v, op, "scale", s, -limits::SCALE, limits::SCALE, "")?;
+                    }
+                }
+                if let Some(v) = arg(1) {
+                    let p: [f64; 2] = self.numbers(v, op, "pos", "(x, y)", false)?;
+                    for x in p {
+                        self.check(v, op, "pos", x, -limits::POS, limits::POS, "")?;
+                    }
+                    m.pos = Some(p);
+                }
+                if let Some(v) = arg(2) {
+                    m.rotate = self.number(v, op, "rotate")?;
+                }
+                if let Some(v) = arg(3) {
+                    m.crop = self.numbers(v, op, "crop", "(left, top, right, bottom)", false)?;
+                    for c in &mut m.crop {
+                        *c = self.check(v, op, "crop", *c, 0.0, 1.0, "")?;
+                    }
+                }
+                if let Some(v) = arg(4) {
+                    let x = self.number(v, op, "opacity")?;
+                    m.opacity = self.check(v, op, "opacity", x, 0.0, 1.0, "")?;
+                }
+                LayerOp::Transform(m)
+            }
+            Treat::Blend => {
+                let Some((n, at)) = arg(0) else {
+                    return fail(Pos::default(), "blend() needs the argument 'mode'");
+                };
+                match self.eval(n)? {
+                    V::Text(s) => match Blend::parse(&s) {
+                        Some(b) => LayerOp::Blend(b),
+                        None => {
+                            let names = Blend::ALL.map(Blend::name);
+                            return fail(
+                                *at,
+                                format!(
+                                    "blend: unknown mode '{s}'{}; modes: {}",
+                                    super::compile::hint(&s, names.iter().copied()),
+                                    names.join(", ")
+                                ),
+                            );
+                        }
+                    },
+                    other => {
+                        return fail(
+                            *at,
+                            format!(
+                                "blend: mode must be a text such as \"screen\", got {}",
+                                a(other.kind())
+                            ),
+                        );
+                    }
+                }
+            }
+            Treat::Blur => LayerOp::Blur(match arg(0) {
+                Some(v) => self.ranged(v, "blur", "radius", 0.0, radius, &quarter)?,
+                None => 0.0,
+            }),
+            Treat::Sharpen => {
+                let amount = match arg(0) {
+                    Some(v) => self.ranged(v, "sharpen", "amount", 0.0, limits::SHARPEN, "")?,
+                    None => 0.0,
+                };
+                let radius = match arg(1) {
+                    Some(v) => self.ranged(v, "sharpen", "radius", 0.0, radius, &quarter)?,
+                    None => 1.0,
+                };
+                LayerOp::Sharpen { amount, radius }
+            }
+            Treat::Pixelate => LayerOp::Pixelate(match arg(0) {
+                Some(v) => self.ranged(
+                    v,
+                    "pixelate",
+                    "size",
+                    0.0,
+                    side,
+                    " (the frame's larger side)",
+                )?,
+                None => 0.0,
+            }),
+            Treat::Vignette => {
+                let amount = match arg(0) {
+                    Some(v) => self.ranged(v, "vignette", "amount", 0.0, 1.0, "")?,
+                    None => 0.5,
+                };
+                let size = match arg(1) {
+                    Some(v) => self.ranged(v, "vignette", "size", 0.0, 1.0, "")?,
+                    None => 0.5,
+                };
+                LayerOp::Vignette { amount, size }
+            }
+            Treat::Grain => {
+                let amount = match arg(0) {
+                    Some(v) => self.ranged(v, "grain", "amount", 0.0, 1.0, "")?,
+                    None => 0.0,
+                };
+                let size = match arg(1) {
+                    Some(v) => {
+                        self.ranged(v, "grain", "size", 1.0, side, " (the frame's larger side)")?
+                    }
+                    None => 1.0,
+                };
+                // New grain on every frame unless a seed says otherwise.
+                let seed = match arg(2) {
+                    Some(v) => self.number(v, "grain", "seed")?,
+                    None => self.frame,
+                };
+                LayerOp::Grain { amount, size, seed }
+            }
+            Treat::Shift => {
+                let mut out = [[0.0; 2]; 3];
+                for (i, name) in ["r", "g", "b"].into_iter().enumerate() {
+                    if let Some(v) = arg(i) {
+                        let [x, y] = self.numbers(v, "shift", name, "(x, y)", false)?;
+                        let what = |side: &str| format!(" (the frame's {side})");
+                        out[i] = [
+                            self.check(v, "shift", name, x, -self.w, self.w, &what("width"))?,
+                            self.check(v, "shift", name, y, -self.h, self.h, &what("height"))?,
+                        ];
+                    }
+                }
+                LayerOp::Shift(out)
+            }
+        })
+    }
+
+    /// `mask(…)` at this frame.
+    fn mask(&mut self, m: &MaskDef) -> R<LayerOp> {
+        let invert = match &m.invert {
+            Some((n, at)) => match self.eval(n)? {
+                V::Bool(b) => b,
+                other => {
+                    return fail(
+                        *at,
+                        format!(
+                            "mask: invert must be true or false, got {}",
+                            a(other.kind())
+                        ),
+                    );
+                }
+            },
+            None => false,
+        };
+        let mask = match (&m.tpl, &m.round) {
+            (Some((tpl, names)), _) => {
+                for (slot, n) in names {
+                    let v = self.eval(n)?;
+                    self.slots[*slot as usize] = v;
+                }
+                Mask::Drawing {
+                    drawn: self.drawing(tpl)?,
+                    invert,
+                }
+            }
+            (None, Some(v)) => {
+                let side = self.w.max(self.h);
+                Mask::Round {
+                    radius: self.ranged(
+                        v,
+                        "mask",
+                        "round",
+                        0.0,
+                        side,
+                        " (the frame's larger side)",
+                    )?,
+                    invert,
+                }
+            }
+            (None, None) => return fail(m.pos, "mask() needs a drawing or round="),
+        };
+        Ok(LayerOp::Mask(mask))
+    }
+
+    /// A number given to an operation.
+    fn number(&mut self, (n, at): &(Node, Pos), op: &str, name: &str) -> R<f64> {
+        match self.eval(n)? {
+            V::Num(x) => Ok(x),
+            V::Bool(b) => Ok(f64::from(u8::from(b))),
+            other => fail(
+                *at,
+                format!("{op}: {name} must be a number, got {}", a(other.kind())),
+            ),
+        }
+    }
+
+    /// A number given to an operation, in `lo..=hi`.
+    fn ranged(
+        &mut self,
+        v: &(Node, Pos),
+        op: &str,
+        name: &str,
+        lo: f64,
+        hi: f64,
+        why: &str,
+    ) -> R<f64> {
+        let x = self.number(v, op, name)?;
+        self.check(v, op, name, x, lo, hi, why)
+    }
+
+    /// `x` in `lo..=hi`; rounding error just outside it is clamped. `why`: what the limit is.
+    #[allow(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        (_, at): &(Node, Pos),
+        op: &str,
+        name: &str,
+        x: f64,
+        lo: f64,
+        hi: f64,
+        why: &str,
+    ) -> R<f64> {
+        if x.is_finite() && x >= lo - 1e-9 && x <= hi + 1e-9 {
+            return Ok(x.clamp(lo, hi));
+        }
+        fail(
+            *at,
+            format!(
+                "{op}: {name} {} is outside {}..{}{why}",
+                num_text(x),
+                num_text(lo),
+                num_text(hi)
+            ),
+        )
+    }
+
+    /// `N` numbers from a list of `N`; `one`: or one number for all of them.
+    fn numbers<const N: usize>(
+        &mut self,
+        (n, at): &(Node, Pos),
+        op: &str,
+        name: &str,
+        form: &str,
+        one: bool,
+    ) -> R<[f64; N]> {
+        let wrong = |got: String| Fail::at(*at, format!("{op}: {name} must be {form}, got {got}"));
+        match self.eval(n)? {
+            V::Num(x) if one => Ok([x; N]),
+            V::List(items) if items.len() == N => {
+                let mut out = [0.0; N];
+                for (o, item) in out.iter_mut().zip(items.iter()) {
+                    *o = match item {
+                        V::Num(x) => *x,
+                        other => return Err(wrong(format!("a list with {}", a(other.kind())))),
+                    };
+                }
+                Ok(out)
+            }
+            V::List(items) => Err(wrong(format!("a list of {}", items.len()))),
+            other => Err(wrong(a(other.kind()).to_string())),
+        }
     }
 
     /// A number in 0..1 (rounding error just outside it is clamped).

@@ -482,10 +482,12 @@ impl Composer {
     ) -> Result<(), (Option<usize>, FxError)> {
         s.touched.clear();
         let mut layers = all.iter();
+        // Where the picture of the next effect lies whole (see `Stack::compose`).
+        let mut rect = Rect::full(self.size.0, self.size.1);
         match (&self.source, base) {
             (Some(src), _) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
-                (src.stack)
+                rect = (src.stack)
                     .compose(first, None, &mut s.a, None, &self.looks)
                     .map_err(|e| (None, e))?;
                 if let Some(look) = &src.look {
@@ -497,6 +499,7 @@ impl Composer {
             }
             (None, Base::Footage(p)) => {
                 yuv::to_rgba(&p.planes, p.inside, &mut s.a).map_err(|e| (None, fault(e)))?;
+                rect = p.inside;
             }
             (None, Base::Grey) => {
                 let (w, h) = self.size;
@@ -512,8 +515,8 @@ impl Composer {
         }
         for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
             let touched = if touch { Some(&mut s.touched) } else { None };
-            (step.stack)
-                .compose(layers, Some(&s.a), &mut s.b, touched, &self.looks)
+            rect = (step.stack)
+                .compose(layers, Some((&s.a, rect)), &mut s.b, touched, &self.looks)
                 .map_err(|e| (Some(i), e))?;
             std::mem::swap(&mut s.a, &mut s.b);
         }

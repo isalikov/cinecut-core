@@ -39,3 +39,22 @@ effect progress(color="#f5c400") {
     <rect y="{h * 0.975}" width="{w * p}" height="{h * 0.025}" fill="{color}"/>
   </svg>""")
 }
+
+# Inset: the picture smaller, its corners rounded, over itself blurred and darker. On a clip: clip | inset(size=0.7).
+effect inset(size=0.8, corner=0.04) {
+  picture | blur(h * 0.03) | grade(exposure=-0.5)
+  picture | transform(scale=size) | mask(round=h * corner)
+}
+
+# Push-in: the picture grows slowly over the clip, from its middle. On a clip: clip | push_in(to=1.2).
+effect push_in(to=1.15) {
+  picture | transform(scale=lerp(1, to, ease(p)))
+}
+
+# Glitch: now and then the colours split and a band of the picture slides sideways. On a clip: clip | glitch(amount=2).
+effect glitch(amount=1) {
+  hit = if(random(floor(t * 6)) < 0.4, amount, 0)
+  band = h * random(floor(t * 6), 1)
+  picture | shift(r=(w * 0.006 * hit, 0), b=(-w * 0.006 * hit, 0))
+  picture | transform(pos=(0.5 + 0.02 * hit, 0.5)) | mask("""<svg viewBox="0 0 {w} {h}"><rect y="{band}" width="{w}" height="{h * 0.07}" fill="white"/></svg>""")
+}

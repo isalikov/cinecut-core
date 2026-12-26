@@ -152,7 +152,7 @@ impl Ev<'_> {
             return Err(self.file_place(
                 &o,
                 d.name_span,
-                format!("'{name}' is a word, a name or a function of the language of effects; give the effect another name"),
+                format!("'{name}' is a word, a name, a function or an operation of the language of effects; give the effect another name"),
             ));
         }
         for (n, sp) in fx::calls_in(d) {
