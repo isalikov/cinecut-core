@@ -182,7 +182,7 @@ impl Cx<'_> {
     fn layer(&mut self, l: &LayerDef, fx: &Inner) -> R<Layer> {
         self.tick(l.pos)?;
         let kind = match &l.src {
-            Src::Picture => LayerKind::Picture(0),
+            Src::Picture(i) => LayerKind::Picture(*i),
             Src::Fill(n) => match self.eval(n)? {
                 V::Text(s) => match parse_color(&s) {
                     Ok(c) => LayerKind::Fill(c),

@@ -83,6 +83,8 @@ fn eval_at(expr: &str, t: f64) -> Result<String, String> {
         items: Vec::new(),
         slots: 0,
         uses_picture: false,
+        inputs: Vec::new(),
+        transition: false,
         files: vec![None],
         images: Vec::new(),
         fonts: Vec::new(),
@@ -1978,4 +1980,94 @@ fn files_in_masks_are_found_and_listed() {
         Effect::compile(src, &files).unwrap_err().to_string(),
         "line 1:55: the image 'a.png' is not loaded"
     );
+}
+
+#[test]
+fn clips_shown_as_layers_are_parameters_of_their_own_kind() {
+    // A parameter written as a layer takes a clip; its layer shows it, numbered after `picture`.
+    let fx = compile(
+        "effect side(right, gap=0.01) {\n  fill(\"#111111\")\n  picture | transform(scale=0.5 - gap, pos=(0.25, 0.5))\n  right | transform(scale=0.5 - gap, pos=(0.75, 0.5))\n}",
+    );
+    assert!(fx.uses_picture());
+    assert!(!fx.is_transition());
+    assert_eq!(fx.inputs(), ["right"]);
+    let right = fx.params().iter().find(|p| p.name == "right").unwrap();
+    assert_eq!(
+        (right.default.as_deref(), right.kind),
+        (None, Some(Kind::Clip))
+    );
+    let args = BTreeMap::from([("right".to_string(), FxValue::Clip("cam2".into()))]);
+    let layers = fx
+        .bind(&args, stage())
+        .unwrap()
+        .frame(secs(0.0), &Mono)
+        .unwrap();
+    let kinds: Vec<String> = layers.iter().map(|l| format!("{:?}", l.kind)).collect();
+    assert_eq!(kinds[1..], ["Picture(0)", "Picture(1)"], "{kinds:?}");
+    // An effect without `picture` that shows clips draws a clip by itself.
+    let two = compile("effect two(a, b) {\n  a | transform(scale=0.5, pos=(0.25, 0.5))\n  b\n}");
+    assert!(!two.uses_picture());
+    assert_eq!(two.inputs(), ["a", "b"]);
+    // A wrong kind of value at the call says what is expected.
+    let err = |fx: &Effect, k: &str, v: FxValue| {
+        let args = BTreeMap::from([(k.to_string(), v)]);
+        fx.bind(&args, stage()).unwrap_err().to_string()
+    };
+    let e = err(&fx, "right", FxValue::Number(2.0));
+    assert!(
+        e.contains("right takes a clip (a named clip, or asset | trim(…))"),
+        "{e}"
+    );
+    let args = BTreeMap::from([
+        ("right".to_string(), FxValue::Clip("cam2".into())),
+        ("gap".to_string(), FxValue::Clip("cam3".into())),
+    ]);
+    let e = fx.bind(&args, stage()).unwrap_err().to_string();
+    assert!(e.contains("gap takes a number, got clip 'cam3'"), "{e}");
+    let e = fx.bind(&BTreeMap::new(), stage()).unwrap_err().to_string();
+    assert!(e.contains("right"), "a clip is required: {e}");
+}
+
+#[test]
+fn a_clip_parameter_is_used_one_way() {
+    let e = compile_err("effect e(c=1) {\n  c\n}");
+    assert!(e.contains("a clip has no default"), "{e}");
+    let e =
+        compile_err("effect e(c) {\n  c\n  draw(\"\"\"<svg><rect width=\"{c}\"/></svg>\"\"\")\n}");
+    assert!(
+        e.contains("'c' is shown as a layer, so it is a clip, not a value"),
+        "{e}"
+    );
+    let e = compile_err("effect e(n=2) {\n  k = n\n  k\n}");
+    assert!(e.contains("'k' is a value, not a clip"), "{e}");
+    let e = compile_err("effect e() {\n  other\n}");
+    assert!(e.contains("'other' is not a parameter"), "{e}");
+    let e = compile_err("effect e(a, b, c, d, f) {\n  a\n  b\n  c\n  d\n  f\n}");
+    assert!(e.contains("at most 4 clips besides picture"), "{e}");
+}
+
+#[test]
+fn an_effect_that_shows_from_or_to_is_a_transition() {
+    let fx = compile(
+        "effect reveal(color=\"white\") {\n  from\n  to | mask(\"\"\"<svg viewBox=\"0 0 {w} {h}\"><rect width=\"{w * p}\" height=\"{h}\" fill=\"{color}\"/></svg>\"\"\")\n}",
+    );
+    assert!(fx.is_transition());
+    assert!(!fx.uses_picture());
+    assert_eq!(fx.inputs(), ["from", "to"]);
+    // `p` runs over the transition.
+    let stage = Stage {
+        frames: 10,
+        ..stage()
+    };
+    let b = fx.bind(&BTreeMap::new(), stage).unwrap();
+    let layers = b.frame(secs(0.2), &Mono).unwrap();
+    assert_eq!(layers.len(), 2);
+    let e = compile_err("effect e() {\n  picture\n  to\n}");
+    assert!(
+        e.contains("a transition, which has no picture of its own"),
+        "{e}"
+    );
+    // A parameter or a name of its own called `from` is a value, as before.
+    let fx = compile("effect e(from=0) {\n  picture | opacity(from)\n}");
+    assert!(!fx.is_transition());
 }

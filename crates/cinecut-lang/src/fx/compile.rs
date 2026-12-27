@@ -12,9 +12,10 @@ use super::{Files, FontRef, Kind, Param, limits};
 use crate::ast::{Arg, BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::eval::parse_clock;
+use cinecut_model::effect::MAX_EFFECT_INPUTS;
 use cinecut_model::fx::{ImageFile, LutFile};
 use cinecut_model::text::{FaceChoice, FontFile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A failure while compiling or running, at a place of the effect.
@@ -185,6 +186,14 @@ pub(crate) struct Compiler<'a> {
     /// Locals of the body, set later than the line being compiled.
     later: BTreeMap<String, Span>,
     uses_picture: bool,
+    /// Where `picture` is first shown.
+    picture_at: Option<Pos>,
+    /// The names shown as layers besides `picture`: clip parameters, `from` and `to`.
+    clips: BTreeSet<String>,
+    /// [`Inner::inputs`] so far.
+    inputs: Vec<String>,
+    /// It shows `from` or `to`.
+    transition: bool,
     /// The pictures and fonts resolved so far, each once.
     images: Vec<ImageFile>,
     fonts: Vec<FontFile>,
@@ -203,6 +212,10 @@ impl<'a> Compiler<'a> {
             default_of: None,
             later: BTreeMap::new(),
             uses_picture: false,
+            picture_at: None,
+            clips: BTreeSet::new(),
+            inputs: Vec::new(),
+            transition: false,
             images: Vec::new(),
             fonts: Vec::new(),
             luts: Vec::new(),
@@ -230,11 +243,46 @@ impl<'a> Compiler<'a> {
                 self.later.entry(name.clone()).or_insert(s.span);
             }
         }
+        // A parameter written as a layer is a clip; so are `from` and `to`, the two clips of a
+        // transition, unless a parameter or a local has that name.
+        for s in &def.body {
+            if let StmtKind::Expr(e) = &s.kind
+                && let Some(n) = shown_name(e)
+            {
+                if def.params.iter().any(|p| p.name == n) {
+                    self.clips.insert(n.to_string());
+                } else if matches!(n, "from" | "to") && !self.later.contains_key(n) {
+                    self.clips.insert(n.to_string());
+                    self.transition = true;
+                }
+            }
+        }
         for p in &def.params {
             let pos = self.pos(p.span);
             self.check_name(&p.name, pos, "parameter")?;
             if self.scope.contains_key(&p.name) {
                 return fail(pos, format!("parameter '{}' is given twice", p.name));
+            }
+            if self.clips.contains(&p.name) {
+                if p.default.is_some() {
+                    return fail(
+                        pos,
+                        format!(
+                            "'{}' is shown as a layer, so it takes a clip, and a clip has no default: each call gives one",
+                            p.name
+                        ),
+                    );
+                }
+                let slot = self.bind(&p.name, pos, What::Param, Some(Kind::Clip));
+                self.slots[slot as usize].used = true;
+                params.push(Param {
+                    name: p.name.clone(),
+                    default: None,
+                    kind: Some(Kind::Clip),
+                });
+                defaults.push(None);
+                kinds.push(Some(Kind::Clip));
+                continue;
             }
             let (default, kind) = match &p.default {
                 Some((e, _)) => {
@@ -260,7 +308,9 @@ impl<'a> Compiler<'a> {
             let pos = self.pos(s.span);
             match &s.kind {
                 StmtKind::Assign { name, expr } => {
-                    if layer_head(expr).is_some() {
+                    if layer_head(expr).is_some()
+                        || shown_name(expr).is_some_and(|n| self.clips.contains(n))
+                    {
                         return fail(
                             pos,
                             "a layer cannot be given a name: write picture, draw(…) or fill(…) on a line of its own",
@@ -300,6 +350,14 @@ impl<'a> Compiler<'a> {
                 ),
             );
         }
+        if self.transition
+            && let Some(at) = self.picture_at
+        {
+            return fail(
+                at,
+                "an effect that shows from or to is a transition, which has no picture of its own: it shows from and to",
+            );
+        }
         work(&items)?;
         self.unused()?;
         Ok(Inner {
@@ -310,6 +368,8 @@ impl<'a> Compiler<'a> {
             items,
             slots: self.slots.len(),
             uses_picture: self.uses_picture,
+            inputs: std::mem::take(&mut self.inputs),
+            transition: self.transition,
             files: self.names.clone(),
             images: std::mem::take(&mut self.images),
             fonts: std::mem::take(&mut self.fonts),
@@ -371,6 +431,8 @@ impl<'a> Compiler<'a> {
             items: vec![Item::Layer(layer)],
             slots: self.slots.len(),
             uses_picture: false,
+            inputs: Vec::new(),
+            transition: false,
             files: self.names.clone(),
             images: std::mem::take(&mut self.images),
             fonts: std::mem::take(&mut self.fonts),
@@ -436,7 +498,42 @@ impl<'a> Compiler<'a> {
         let src = match &base.kind {
             ExprKind::Ident(n) if n == "picture" => {
                 self.uses_picture = true;
-                Src::Picture
+                self.picture_at.get_or_insert(pos);
+                Src::Picture(0)
+            }
+            ExprKind::Ident(n) if self.clips.contains(n) => {
+                let i = match self.inputs.iter().position(|x| x == n) {
+                    Some(i) => i,
+                    None => {
+                        if self.inputs.len() >= MAX_EFFECT_INPUTS {
+                            return fail(
+                                pos,
+                                format!(
+                                    "an effect shows at most {MAX_EFFECT_INPUTS} clips besides picture (from and to count): each is decoded while it is drawn"
+                                ),
+                            );
+                        }
+                        self.inputs.push(n.clone());
+                        self.inputs.len() - 1
+                    }
+                };
+                Src::Picture(i + 1)
+            }
+            ExprKind::Ident(n) if self.later.contains_key(n) || self.scope.contains_key(n) => {
+                return fail(
+                    pos,
+                    format!(
+                        "'{n}' is a value, not a clip: a layer shows picture, a clip parameter, from, to, draw(…) or fill(…)"
+                    ),
+                );
+            }
+            ExprKind::Ident(n) if !BUILTIN.contains(&n.as_str()) => {
+                return fail(
+                    pos,
+                    format!(
+                        "'{n}' is not a parameter: an effect shows another clip through a parameter written as a layer, effect e({n}) {{ {n} }}"
+                    ),
+                );
             }
             ExprKind::Call(c) if c.name == "picture" => {
                 return fail(self.pos(c.span), "picture takes no arguments");
@@ -908,6 +1005,17 @@ impl<'a> Compiler<'a> {
                 );
             }
         }
+        if self.clips.contains(name)
+            && (self.scope.get(name))
+                .is_none_or(|&s| self.slots[s as usize].kind == Some(Kind::Clip))
+        {
+            return fail(
+                pos,
+                format!(
+                    "'{name}' is shown as a layer, so it is a clip, not a value: a parameter is either"
+                ),
+            );
+        }
         match name {
             "t" => return Ok(K::T),
             "dur" => return Ok(K::Dur),
@@ -1200,6 +1308,16 @@ pub(crate) fn hint<'c>(word: &str, candidates: impl IntoIterator<Item = &'c str>
         .filter(|c| 2 * crate::error::edit_distance(word, c) < word.chars().count())
         .collect();
     suggest(word, list)
+}
+
+/// The name a line shows as a layer (`picture`, a clip parameter, `from`, `to`), maybe with
+/// operations; `None` for other lines.
+pub(crate) fn shown_name(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Pipe { base, .. } => shown_name(base),
+        ExprKind::Ident(n) if n != "picture" => Some(n),
+        _ => None,
+    }
 }
 
 /// Whether `e` is a layer: `picture`, `draw(…)` or `fill(…)`, maybe with operations.

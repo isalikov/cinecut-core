@@ -22,6 +22,9 @@ pub struct TextBox {
     pub effect: Option<usize>,
     /// The `<text>` in the template, or the layer when it cannot be found there.
     pub place: Place,
+    /// `Some(id)`: a text of clip `id`, which an effect shows (at any depth); `effect` and
+    /// `place` are then that clip's.
+    pub clip: Option<String>,
 }
 
 /// Characters of a text kept for messages.
@@ -46,6 +49,9 @@ pub struct Part {
     /// The box (frame pixels) around what it draws wholly outside the frame (for a drawn source
     /// with effects: outside its fitted picture), if anything.
     pub outside: Option<[f32; 4]>,
+    /// The clips it shows that can be seen, by the names it shows them by (`from`, `to` of a
+    /// transition).
+    pub inputs: Vec<String>,
 }
 
 /// Facts of one frame of a paint.

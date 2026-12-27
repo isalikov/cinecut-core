@@ -66,7 +66,8 @@ pub(crate) struct LayerDef {
 
 #[derive(Debug)]
 pub(crate) enum Src {
-    Picture,
+    /// A picture: 0 the clip's own, `i` the clip `Inner::inputs[i - 1]`.
+    Picture(usize),
     Draw {
         tpl: Template,
         /// The named values of `draw(…)`, set before the template runs.
@@ -159,6 +160,11 @@ pub(crate) struct Inner {
     /// Slots for parameters (first), locals, named values and loop variables.
     pub slots: usize,
     pub uses_picture: bool,
+    /// The clips it shows besides its own picture (clip parameters, `from`, `to`), in order of
+    /// first use as a layer.
+    pub inputs: Vec<String>,
+    /// It shows `from` or `to`: a transition.
+    pub transition: bool,
     /// File names by [`Pos::file`]; `None`: the definition itself.
     pub files: Vec<Option<String>>,
     /// The pictures and fonts its `image()` and `font()` name, each once.

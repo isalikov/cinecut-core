@@ -27,6 +27,10 @@
 //! before the render and the renderer reads instead of the source. Every segment says which clip
 //! frame it starts at (`clip_frame`; overlays: `head`), so the painted frames of a range or part
 //! are the frames of the whole. Plans of projects without drawings and effects have no paint.
+//!
+//! An effect may show other clips (`Paint::clips`), and a transition may be drawn by an effect:
+//! its overlap is then a painted picture of its own (`Segment::overlap`), shown between the two
+//! segments instead of their mix; the sound still crossfades as over a dissolve.
 
 use crate::effect::{self, Drawing, EffectDef, EffectUse};
 use crate::fx::{FxValue, ImageFile, LutFile};
@@ -41,7 +45,7 @@ use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderPlan {
@@ -116,6 +120,10 @@ pub struct Segment {
     /// The picture to show instead of the source's (a drawing or effects); the sound still
     /// comes from `source`.
     pub paint: Option<Box<Paint>>,
+    /// With `dissolve_in`: the picture of the overlap when an effect draws the transition, shown
+    /// for those frames between the previous segment and this one (both are cut there) instead of
+    /// their mix. Its clip frames are the overlap's, from 0.
+    pub overlap: Option<Box<Paint>>,
 }
 
 /// A picture Cinecut computes before the render: a drawn source, effects on a clip, or both. The
@@ -169,6 +177,37 @@ pub struct Paint {
     /// media for footage, by the painter for a drawing; the overlay's transform then has none).
     /// Zeros without effects (the crop stays in the transform) and on V1.
     pub crop: [f64; 4],
+    /// The clips its effects (or the effect that draws it) show besides its own picture.
+    pub clips: Vec<PaintClip>,
+}
+
+/// A clip that an effect of a paint shows besides the paint's own picture: a clip parameter, or
+/// `from` and `to` of a transition. Its picture is the clip as it would look alone at the frame's
+/// size: its footage at its speed or along its time map, fitted, graded and cropped (by media, a
+/// drawn source by the painter), through its own effects. Its transform on a track, fades and
+/// sound play no part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintClip {
+    /// The parameter it is given to (`from`, `to` for a transition).
+    pub name: String,
+    /// The effect that shows it: `Some(i)` = the paint's `fx[i]`, `None` = the one that draws the
+    /// paint's source (an effect clip, a transition).
+    pub of: Option<usize>,
+    /// Its frame shown at the paint's clip frame 0: frame n shows `start + n`, and its last frame
+    /// after its end.
+    pub start: i64,
+    /// Its picture (`look` and `crop` always apply; a V1 clip of a transition has no crop).
+    pub paint: Box<Paint>,
+}
+
+/// Footage a paint reads for a clip it shows (`Paint::shown_footage`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShownFootage<'a> {
+    /// The shown clip's picture; its footage is `paint.inputs[0]`.
+    pub paint: &'a Paint,
+    /// At the outer paint's clip frame n the clip shows its frame `min(start + n, last)`.
+    pub start: i64,
+    pub last: i64,
 }
 
 /// Footage an effect reads as `picture`: decoded from `src_in` at `speed`, resampled to the
@@ -233,6 +272,12 @@ impl Paint {
             def.fonts.values().for_each(|f| out.font(f));
             def.luts.values().for_each(|f| out.lut(f));
         }
+        for c in &self.clips {
+            let inner = c.paint.files();
+            inner.images.iter().for_each(|f| out.image(f));
+            inner.fonts.iter().for_each(|f| out.font(f));
+            inner.luts.iter().for_each(|f| out.lut(f));
+        }
         out
     }
 
@@ -271,11 +316,73 @@ impl Paint {
         if !self.effects.is_empty() {
             v["effects"] = json!(self.effects);
         }
+        if !self.clips.is_empty() {
+            v["clips"] = self
+                .clips
+                .iter()
+                .map(|c| json!([c.name, c.of, c.start, c.paint.shown_key()]))
+                .collect();
+        }
         unplaced(&mut v);
         format!(
             "{:016x}",
             fnv1a64(&serde_json::to_vec(&v).unwrap_or_default())
         )
+    }
+
+    /// What decides the picture of a shown clip: everything `key` holds, and its footage, look,
+    /// crop and length whether it has effects or not (they always apply to a shown clip).
+    fn shown_key(&self) -> Value {
+        let mut v = json!({
+            "key": self.key(),
+            "look": self.look,
+            "crop": self.crop,
+            "frames": self.clip_frames,
+            "clock": [self.src_in, self.speed, self.src_len],
+        });
+        v["inputs"] = self
+            .inputs
+            .iter()
+            .map(|i| {
+                let mut x = json!([i.fingerprint, i.src_in, i.speed, i.size, i.picture]);
+                if let (Some(p), Some(a)) = (&i.pace, x.as_array_mut()) {
+                    a.push(p.key());
+                }
+                x
+            })
+            .collect();
+        if let Some(p) = &self.pace {
+            v["pace"] = p.key();
+        }
+        v
+    }
+
+    /// The footage of the clips it shows and of the clips those show, depth first in the order of
+    /// `clips` (each clip's own footage before that of the clips it shows): one decoder each. The
+    /// paint's own footage (`inputs`) is not among them.
+    pub fn shown_footage(&self) -> Vec<ShownFootage<'_>> {
+        fn walk<'a>(p: &'a Paint, start: i64, last: i64, out: &mut Vec<ShownFootage<'a>>) {
+            for c in &p.clips {
+                // The outer frame n shows frame min(start + n, last) here, which shows frame
+                // min(c.start + that, its last) of `c`.
+                let own_last = (c.paint.clip_frames - 1).max(0);
+                let (s, l) = (
+                    c.start.saturating_add(start),
+                    c.start.saturating_add(last).min(own_last),
+                );
+                if !c.paint.inputs.is_empty() {
+                    out.push(ShownFootage {
+                        paint: &c.paint,
+                        start: s,
+                        last: l,
+                    });
+                }
+                walk(&c.paint, s, l, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, i64::MAX / 4, &mut out);
+        out
     }
 }
 
@@ -334,6 +441,29 @@ fn unplaced(v: &mut Value) {
     }
 }
 
+/// The footage of clip `c` of asset `a` as a paint reads it: none for a drawn source.
+fn footage_of(
+    project: &Project,
+    a: &crate::project::Asset,
+    c: &Clip,
+    pace: &Option<Box<Pace>>,
+) -> Vec<PaintInput> {
+    match (&a.drawing, a.media.video.as_ref()) {
+        (None, Some(v)) => vec![PaintInput {
+            asset: a.id.clone(),
+            path: a.path.clone(),
+            fingerprint: a.fingerprint.clone(),
+            src_in: c.src_in,
+            speed: c.speed,
+            pace: pace.clone(),
+            size: (v.display_width, v.display_height),
+            picture: source_picture(a),
+            seekable: pace.is_none() && seekable(project, &a.id, c.speed),
+        }],
+        _ => Vec::new(),
+    }
+}
+
 /// The paint of a clip, when its source is drawn or it has effects: what renders draw for it,
 /// and what `watch` draws directly for a drawn clip (a clip over the whole asset for an asset).
 pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
@@ -349,20 +479,7 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
         names.chain(drawing.as_ref().and_then(Drawing::effect)),
     );
     let pace = paced(&c.pace(fps));
-    let inputs = match (&drawing, a.media.video.as_ref()) {
-        (None, Some(v)) => vec![PaintInput {
-            asset: a.id.clone(),
-            path: a.path.clone(),
-            fingerprint: a.fingerprint.clone(),
-            src_in: c.src_in,
-            speed: c.speed,
-            pace: pace.clone(),
-            size: (v.display_width, v.display_height),
-            picture: source_picture(a),
-            seekable: pace.is_none() && seekable(project, &a.id, c.speed),
-        }],
-        _ => Vec::new(),
-    };
+    let inputs = footage_of(project, a, c, &pace);
     Some(Box::new(Paint {
         clip: c.id.clone(),
         fps,
@@ -382,7 +499,136 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
         crop: (c.transform.as_ref())
             .filter(|_| !c.fx.is_empty())
             .map_or([0.0; 4], |t| t.crop),
+        clips: shown_of(project, c, 0),
     }))
+}
+
+/// The clips that `c`'s effects (and the effect that draws its source) show, `depth` levels below
+/// the clip painted; none below `effect::MAX_INPUT_DEPTH` (validation refuses them).
+fn shown_of(project: &Project, c: &Clip, depth: usize) -> Vec<PaintClip> {
+    if depth >= effect::MAX_INPUT_DEPTH {
+        return Vec::new();
+    }
+    let fps = project.settings.fps;
+    (project.inputs_of(c).into_iter())
+        .filter_map(|(of, name, x)| {
+            // An effect's clock runs from the clip's first frame (from where a split part lies on
+            // it); a drawn source's is its source time, which plays at normal speed.
+            let start = match of.and_then(|i| c.fx.get(i)) {
+                Some(u) => u.part.map_or(0, |p| fps.time_to_frames_round(p.offset)),
+                None => fps.time_to_frames_round(c.src_in),
+            };
+            Some(PaintClip {
+                name: name.to_string(),
+                of,
+                start,
+                paint: shown_paint(project, project.clips.get(x)?, false, depth + 1)?,
+            })
+        })
+        .collect()
+}
+
+/// The picture of clip `c` as it looks alone at the frame's size, for an effect that shows it: its
+/// footage or drawing, look and crop (`v1`: none, a V1 clip of a transition), its effects and the
+/// clips they show. `None` for a clip without a picture.
+fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Box<Paint>> {
+    let a = project.assets.get(&c.asset)?;
+    if !(a.is_drawn() || a.media.video.is_some()) {
+        return None;
+    }
+    let fps = project.settings.fps;
+    let drawing = a.drawing.as_deref().cloned();
+    let names = c.fx.iter().map(|u| u.effect.as_str());
+    let effects = effect::needed(
+        &project.effects,
+        names.chain(drawing.as_ref().and_then(Drawing::effect)),
+    );
+    let pace = paced(&c.pace(fps));
+    let inputs = footage_of(project, a, c, &pace);
+    Some(Box::new(Paint {
+        clip: c.id.clone(),
+        fps,
+        frame: (project.settings.width, project.settings.height),
+        drawing,
+        fx: c.fx.clone(),
+        effects,
+        src_in: c.src_in,
+        speed: c.speed,
+        pace,
+        src_len: a.media.duration,
+        clip_frames: c.frames(fps).max(0),
+        inputs,
+        look: c.look.as_deref().cloned(),
+        crop: match (v1, c.transform.as_ref()) {
+            (false, Some(t)) => t.crop,
+            _ => [0.0; 4],
+        },
+        clips: shown_of(project, c, depth),
+    }))
+}
+
+/// The picture of a V1 transition drawn by effect `u` over the `frames` frames where clip `from`
+/// ends and clip `to` begins: a clip of the effect alone (its `t`, `dur`, `p` run over the
+/// transition) that shows `from` (its last `frames` frames) and `to` (its first), each as the
+/// dissolve would mix it, and the clips `u` is given.
+pub fn transition_paint(
+    project: &Project,
+    u: &EffectUse,
+    from: &Clip,
+    to: &Clip,
+    frames: i64,
+) -> Box<Paint> {
+    let fps = project.settings.fps;
+    let mut clips = Vec::new();
+    let ends = [
+        ("from", from, (from.frames(fps) - frames).max(0)),
+        ("to", to, 0),
+    ];
+    for (name, c, start) in ends {
+        if let Some(paint) = shown_paint(project, c, true, 1) {
+            clips.push(PaintClip {
+                name: name.into(),
+                of: None,
+                start,
+                paint,
+            });
+        }
+    }
+    for (k, v) in &u.args {
+        if let Some(paint) = (v.clip())
+            .and_then(|x| project.clips.get(x))
+            .and_then(|x| shown_paint(project, x, false, 1))
+        {
+            clips.push(PaintClip {
+                name: k.clone(),
+                of: None,
+                start: 0,
+                paint,
+            });
+        }
+    }
+    Box::new(Paint {
+        clip: format!("{} -> {}", from.id, to.id),
+        fps,
+        frame: (project.settings.width, project.settings.height),
+        drawing: Some(Drawing {
+            source: effect::DrawingSource::Effect {
+                name: u.effect.clone(),
+            },
+            args: u.args.clone(),
+        }),
+        fx: Vec::new(),
+        effects: effect::needed(&project.effects, std::iter::once(u.effect.as_str())),
+        src_in: Time::ZERO,
+        speed: Speed::ONE,
+        pace: None,
+        src_len: fps.frames_to_time(frames),
+        clip_frames: frames,
+        inputs: Vec::new(),
+        look: None,
+        crop: [0.0; 4],
+        clips,
+    })
 }
 
 /// The paint of definition `name` alone, with its defaults, over `frames` frames from its start:
@@ -395,29 +641,77 @@ pub fn effect_paint(
     frames: i64,
     picture: bool,
 ) -> Option<Box<Paint>> {
+    effect_paint_showing(project, name, frames, picture, &[])
+}
+
+/// [`effect_paint`] of a definition that shows clips (`shown`: the names it shows them by, in the
+/// order of `Effect::inputs`, each with whether it is a parameter; `from` and `to` of a transition
+/// are not): each is a neutral input too, footage whose fingerprint `neutral:k` numbers them
+/// from 1, whose frames the caller supplies.
+pub fn effect_paint_showing(
+    project: &Project,
+    name: &str,
+    frames: i64,
+    picture: bool,
+    shown: &[(String, bool)],
+) -> Option<Box<Paint>> {
     if !project.effects.contains_key(name) {
         return None;
     }
     let fps = project.settings.fps;
     let frame = (project.settings.width, project.settings.height);
+    let neutral = |k: usize| PaintInput {
+        asset: String::new(),
+        path: String::new(),
+        fingerprint: if k == 0 {
+            "neutral".into()
+        } else {
+            format!("neutral:{k}")
+        },
+        src_in: Time::ZERO,
+        speed: Speed::ONE,
+        pace: None,
+        size: frame,
+        picture: SourcePicture::default(),
+        seekable: true,
+    };
+    // Clip parameters are given neutral clips; `from` and `to` are not parameters.
+    let args: BTreeMap<String, FxValue> = (shown.iter())
+        .filter(|(_, param)| *param)
+        .map(|(n, _)| (n.clone(), FxValue::Clip(format!("neutral:{n}"))))
+        .collect();
+    let of = picture.then_some(0);
+    let clips = (shown.iter().enumerate())
+        .map(|(k, (n, _))| PaintClip {
+            name: n.clone(),
+            of,
+            start: 0,
+            paint: Box::new(Paint {
+                clip: format!("neutral:{}", k + 1),
+                fps,
+                frame,
+                drawing: None,
+                fx: Vec::new(),
+                effects: BTreeMap::new(),
+                src_in: Time::ZERO,
+                speed: Speed::ONE,
+                pace: None,
+                src_len: fps.frames_to_time(frames),
+                clip_frames: frames.max(1),
+                inputs: vec![neutral(k + 1)],
+                look: None,
+                crop: [0.0; 4],
+                clips: Vec::new(),
+            }),
+        })
+        .collect();
     let (drawing, fx, inputs) = if picture {
-        let neutral = PaintInput {
-            asset: String::new(),
-            path: String::new(),
-            fingerprint: "neutral".into(),
-            src_in: Time::ZERO,
-            speed: Speed::ONE,
-            pace: None,
-            size: frame,
-            picture: SourcePicture::default(),
-            seekable: true,
-        };
-        let used = EffectUse::new(name, BTreeMap::new());
-        (None, vec![used], vec![neutral])
+        let used = EffectUse::new(name, args);
+        (None, vec![used], vec![neutral(0)])
     } else {
         let drawn = Drawing {
             source: effect::DrawingSource::Effect { name: name.into() },
-            args: BTreeMap::new(),
+            args,
         };
         (Some(drawn), Vec::new(), Vec::new())
     };
@@ -436,6 +730,7 @@ pub fn effect_paint(
         inputs,
         look: None,
         crop: [0.0; 4],
+        clips,
     }))
 }
 
@@ -466,10 +761,28 @@ pub fn clip_alone(
     (c.fade_in, c.fade_out) = (Time::ZERO, Time::ZERO);
     *c.keys = Default::default();
     let len = fps.frames_to_time(c.frames(fps));
-    // Nothing else of the project: its other clips cannot keep this one from being planned.
-    let asset = c.asset.clone();
-    p.clips.retain(|k, _| k == id);
-    p.assets.retain(|k, _| *k == asset);
+    // Nothing else of the project but the clips it shows: its other clips cannot keep this one
+    // from being planned.
+    let mut keep: BTreeSet<String> = BTreeSet::new();
+    let mut todo = vec![id.to_string()];
+    while let Some(k) = todo.pop() {
+        if keep.len() <= 4 * effect::MAX_CLIP_INPUTS
+            && let Some(c) = project.clips.get(&k)
+            && keep.insert(k)
+        {
+            todo.extend(
+                project
+                    .inputs_of(c)
+                    .into_iter()
+                    .map(|(_, _, x)| x.to_string()),
+            );
+        }
+    }
+    let assets: BTreeSet<&str> = (keep.iter())
+        .filter_map(|k| project.clips.get(k).map(|c| c.asset.as_str()))
+        .collect();
+    p.clips.retain(|k, _| keep.contains(k));
+    p.assets.retain(|k, _| assets.contains(k.as_str()));
     p.timeline = Default::default();
     p.sequences.clear();
     p.annotations.clear();
@@ -667,28 +980,36 @@ impl RenderPlan {
         self.fps.frames_to_time(self.total_frames)
     }
 
-    /// The inputs a render of this plan opens (gaps counted too: an upper bound).
+    /// The inputs a render of this plan opens (gaps counted too: an upper bound): one per segment,
+    /// audio layer, overlay and title, and one per transition drawn by an effect.
     pub fn inputs(&self) -> usize {
-        self.segments.len() + self.audio_layers.len() + self.overlays.len() + self.titles.len()
+        self.segments.len()
+            + self.audio_layers.len()
+            + self.overlays.len()
+            + self.titles.len()
+            + self.segments.iter().filter(|s| s.overlap.is_some()).count()
     }
 
-    /// The pictures drawn before the render: the paints of its segments, then of its overlays.
+    /// The pictures drawn before the render: the paints of its segments, then of its overlays,
+    /// then of its transitions drawn by effects.
     pub fn paints(&self) -> impl Iterator<Item = &Paint> {
         (self.segments.iter().filter_map(|s| s.paint.as_deref()))
             .chain(self.overlays.iter().filter_map(|o| o.paint.as_deref()))
+            .chain(self.segments.iter().filter_map(|s| s.overlap.as_deref()))
     }
 
     /// [`RenderPlan::paints`], to change.
     pub fn paints_mut(&mut self) -> impl Iterator<Item = &mut Paint> {
-        (self
-            .segments
-            .iter_mut()
-            .filter_map(|s| s.paint.as_deref_mut()))
-        .chain(
-            self.overlays
-                .iter_mut()
-                .filter_map(|o| o.paint.as_deref_mut()),
-        )
+        let (paints, overlaps): (Vec<_>, Vec<_>) = (self.segments.iter_mut())
+            .map(|s| (s.paint.as_deref_mut(), s.overlap.as_deref_mut()))
+            .unzip();
+        (paints.into_iter().flatten())
+            .chain(
+                self.overlays
+                    .iter_mut()
+                    .filter_map(|o| o.paint.as_deref_mut()),
+            )
+            .chain(overlaps.into_iter().flatten())
     }
 }
 
@@ -882,18 +1203,37 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
     // Sample position of a timeline frame, relative to the first rendered frame.
     let pos = |k: i64| fps.frames_to_samples(k - rf, sr);
     let mut segments: Vec<Segment> = Vec::new();
-    let mut dissolve: Option<(i64, i64, TransitionKind)> = None;
+    type Dissolve = (i64, i64, TransitionKind, Option<Box<Paint>>);
+    let mut dissolve: Option<Dissolve> = None;
     for placed in &layout {
-        if let PlacedKind::Transition { kind, .. } = placed.kind {
+        if let PlacedKind::Transition {
+            kind,
+            from,
+            to,
+            effect,
+        } = &placed.kind
+        {
             // Rendered only when it lies wholly inside the range; then both clips do too.
-            dissolve = (placed.start >= rf && placed.end() <= rt)
-                .then(|| (placed.frames, pos(placed.end()) - pos(placed.start), kind));
+            dissolve = (placed.start >= rf && placed.end() <= rt).then(|| {
+                let overlap = effect.as_deref().and_then(|u| {
+                    let (a, b) = (project.clips.get(from)?, project.clips.get(to)?);
+                    Some(transition_paint(project, u, a, b, placed.frames))
+                });
+                (
+                    placed.frames,
+                    pos(placed.end()) - pos(placed.start),
+                    *kind,
+                    overlap,
+                )
+            });
             continue;
         }
         let a = placed.start.max(rf);
         let b = placed.end().min(rt);
-        let (dissolve_in, dissolve_in_samples, transition) =
-            dissolve.take().unwrap_or((0, 0, TransitionKind::Dissolve));
+        let (dissolve_in, dissolve_in_samples, transition, overlap) =
+            dissolve
+                .take()
+                .unwrap_or((0, 0, TransitionKind::Dissolve, None));
         if b <= a {
             continue;
         }
@@ -982,6 +1322,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             look,
             clip_frame: head,
             paint,
+            overlap,
         });
     }
     let plan_start = fps.frames_to_samples(from, sr);
@@ -1411,6 +1752,7 @@ mod tests {
             Item::Transition {
                 kind: TransitionKind::Dissolve,
                 duration: Time::from_millis(500),
+                effect: None,
             },
             Item::Clip { clip: "c2".into() },
         ];

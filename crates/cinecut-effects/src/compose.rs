@@ -9,12 +9,16 @@
 //!   (overlays). Samples of footage that no layer touched are copied, not converted, so an effect
 //!   that only shows `picture` is bit-exact and one that draws a corner leaves the rest so.
 //! - Frames without footage whose layers are the same as the frame before are not drawn again.
+//! - A clip that an effect shows (a clip parameter, `from` and `to` of a transition) is drawn by a
+//!   composer of its own at its frame (`PaintClip::start` plus the frame, its last one after its
+//!   end), into RGBA with transparency outside its picture, and handed to the layers that show
+//!   it. Its footage comes as planes like the clip's own, in the order of `Paint::shown_footage`.
 //!
 //! For lint (P12.5): [`Composer::facts`] reads a frame's texts and whether it shows anything
 //! from the parsed drawings, without drawing; [`Composer::luminance`] gives the brightness of
 //! frames drawn at the composer's (small) size over a neutral grey picture, for flashes.
 
-use crate::facts::{self, Facts, Shows, sample_frames};
+use crate::facts::{self, Facts, Shows, TextBox, sample_frames};
 use crate::library::Library;
 use crate::paint::{Canvas, Fit, Looks, Stack, fault};
 use crate::yuv::{self, Planes, Rect, Touched};
@@ -42,11 +46,21 @@ pub struct FrameError {
     pub frame: i64,
     pub part: Option<usize>,
     pub error: FxError,
+    /// `Some(id)`: the error is of clip `id`, which the paint shows (at any depth); `part` and
+    /// `error` are then that clip's. Boxed: errors travel in every `Result` of a frame.
+    pub clip: Option<Box<str>>,
 }
 
 impl std::fmt::Display for FrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "frame {}: {}", self.frame, self.error)
+        match &self.clip {
+            Some(c) => write!(
+                f,
+                "frame {}: clip '{c}' it shows: {}",
+                self.frame, self.error
+            ),
+            None => write!(f, "frame {}: {}", self.frame, self.error),
+        }
     }
 }
 
@@ -64,9 +78,40 @@ pub struct Composer {
     /// A drawn source, or `None` for footage.
     source: Option<Source>,
     effects: Vec<Step>,
+    /// The clips its effects (or its drawn source) show.
+    shown: Vec<Shown>,
     pool: Mutex<Vec<Scratch>>,
     /// The last frame without footage.
     still: Mutex<Option<Still>>,
+}
+
+/// A clip that a part of the paint shows.
+struct Shown {
+    /// The part that shows it: `None` the drawn source, `Some(i)` effect `i`.
+    of: Option<usize>,
+    /// Its input of that part, `LayerKind::Picture(slot)`; 0 when the part does not show it (a
+    /// definition changed since), which still counts its footage.
+    slot: usize,
+    /// At the paint's frame n it shows its frame `min(start + n, last)`.
+    start: i64,
+    last: i64,
+    /// Draws it, with transparency outside its picture.
+    composer: Composer,
+    /// Its footage among the shown pictures, when it has footage.
+    footage: Option<usize>,
+    /// Its id, for the texts it shows.
+    clip: String,
+}
+
+impl Shown {
+    /// Its error `e` at the paint's frame `n`.
+    fn error(&self, n: i64, e: FrameError) -> FrameError {
+        FrameError {
+            frame: n,
+            clip: e.clip.or_else(|| Some(self.clip.as_str().into())),
+            ..e
+        }
+    }
 }
 
 impl std::fmt::Debug for Composer {
@@ -76,6 +121,7 @@ impl std::fmt::Debug for Composer {
             .field("alpha", &self.alpha)
             .field("source", &self.source.is_some())
             .field("effects", &self.effects.len())
+            .field("shown", &self.shown.len())
             .finish()
     }
 }
@@ -91,6 +137,8 @@ struct Still {
 struct Source {
     bound: Bound,
     stack: Stack,
+    /// The clips it shows, by name (`Effect::inputs`).
+    inputs: Vec<String>,
     src_in: Time,
     speed: cinecut_model::time::Speed,
     pace: Option<Box<cinecut_model::pace::Pace>>,
@@ -102,6 +150,8 @@ struct Source {
 struct Step {
     bound: Bound,
     stack: Stack,
+    /// The clips it shows, by name (`Effect::inputs`).
+    inputs: Vec<String>,
     offset: Time,
 }
 
@@ -126,6 +176,20 @@ impl Composer {
         size: (u32, u32),
         alpha: bool,
     ) -> Result<Composer, FxError> {
+        let mut footage = 0;
+        Composer::build(paint, library, size, alpha, false, &mut footage)
+    }
+
+    /// [`Composer::new`]; `shown`: the paint is a clip that an effect shows, whose crop and look
+    /// always apply (by media for footage). `footage` counts the shown pictures numbered so far.
+    fn build(
+        paint: &Paint,
+        library: Arc<Library>,
+        size: (u32, u32),
+        alpha: bool,
+        shown: bool,
+        footage: &mut usize,
+    ) -> Result<Composer, FxError> {
         let frame = paint.frame;
         crate::paint::sizes(frame, size).map_err(fault)?;
         let fps = paint.fps;
@@ -136,9 +200,12 @@ impl Composer {
             frames: frames.max(1),
         };
         let mut effects = Vec::new();
-        for u in &paint.fx {
+        // The inputs each part shows, by name: `LayerKind::Picture(1 + k)` is `inputs[k]`.
+        let mut inputs: Vec<(Option<usize>, Vec<String>)> = Vec::new();
+        for (i, u) in paint.fx.iter().enumerate() {
             let def = definition(&paint.effects, &u.effect)?;
             let effect = Effect::compile(&def.source, &files_of(def))?;
+            inputs.push((Some(i), effect.inputs().to_vec()));
             let frames = u
                 .part
                 .map_or(paint.clip_frames, |p| fps.time_to_frames_round(p.total));
@@ -146,6 +213,7 @@ impl Composer {
             effects.push(Step {
                 bound,
                 stack: Stack::new(library.clone(), frame, size, Fit::Frame),
+                inputs: effect.inputs().to_vec(),
                 offset: u.part.map_or(Time::ZERO, |p| p.offset),
             });
         }
@@ -176,9 +244,12 @@ impl Composer {
                         Effect::compile(&def.source, &files_of(def))?
                     }
                 };
+                inputs.push((None, effect.inputs().to_vec()));
                 let bound = effect.bind(&d.args, stage(frames))?;
-                // With effects, the source is cropped and fitted before them, like footage.
-                let (fit, seen) = if paint.fx.is_empty() {
+                // With effects, the source is cropped and fitted before them, like footage; so is
+                // a shown clip's with a crop.
+                let fitted = !paint.fx.is_empty() || (shown && paint.crop != [0.0; 4]);
+                let (fit, seen) = if !fitted {
                     (Fit::Frame, Fit::Frame)
                 } else {
                     (crop_fit(paint, frame, size), crop_fit(paint, frame, frame))
@@ -199,10 +270,12 @@ impl Composer {
                 Some(Source {
                     bound,
                     stack: Stack::new(library.clone(), frame, size, fit).facts_at(at, visible),
+                    inputs: effect.inputs().to_vec(),
                     src_in: paint.src_in,
                     speed: paint.speed,
                     pace: paint.pace.clone(),
-                    look: if paint.fx.is_empty() {
+                    // Without effects the render grades it, but for a shown clip.
+                    look: if paint.fx.is_empty() && !shown {
                         None
                     } else {
                         paint.look.clone().filter(|l| !l.is_neutral())
@@ -210,6 +283,26 @@ impl Composer {
                 })
             }
         };
+        let mut clips = Vec::new();
+        for c in &paint.clips {
+            let slot = (inputs.iter())
+                .find(|(of, _)| *of == c.of)
+                .and_then(|(_, names)| names.iter().position(|n| *n == c.name));
+            let own = (!c.paint.inputs.is_empty()).then(|| {
+                *footage += 1;
+                *footage - 1
+            });
+            let composer = Composer::build(&c.paint, library.clone(), size, true, true, footage)?;
+            clips.push(Shown {
+                of: c.of,
+                slot: slot.map_or(0, |k| k + 1),
+                start: c.start,
+                last: (c.paint.clip_frames - 1).max(0),
+                composer,
+                footage: own,
+                clip: c.paint.clip.clone(),
+            });
+        }
         if source.is_none() && paint.inputs.is_empty() {
             return Err(FxError::new(
                 Place::default(),
@@ -228,9 +321,18 @@ impl Composer {
             library,
             source,
             effects,
+            shown: clips,
             pool: Mutex::new(Vec::new()),
             still: Mutex::new(None),
         })
+    }
+
+    /// How many pictures of footage it needs besides its own: one per shown clip of footage, at
+    /// any depth (`Paint::shown_footage`).
+    pub fn shown_pictures(&self) -> usize {
+        (self.shown.iter())
+            .map(|s| usize::from(s.footage.is_some()) + s.composer.shown_pictures())
+            .sum()
     }
 
     /// True when frames need the clip's own picture (footage).
@@ -246,6 +348,32 @@ impl Composer {
     /// Clip frame `n` into `out` (yuv420p, or yuva420p with alpha; [`Composer::frame_len`]
     /// bytes). `picture`: the clip's own picture at the output size, for footage.
     pub fn paint(&self, n: i64, picture: Option<Picture>, out: &mut [u8]) -> Result<(), FxError> {
+        self.paint_with(n, picture, &[], out)
+    }
+
+    /// [`Composer::paint`] of a paint that shows clips: `shown` are the pictures of their footage
+    /// at the frames they show, in the order of `Paint::shown_footage`
+    /// ([`Composer::shown_pictures`] of them).
+    pub fn paint_with(
+        &self,
+        n: i64,
+        picture: Option<Picture>,
+        shown: &[Picture],
+        out: &mut [u8],
+    ) -> Result<(), FxError> {
+        if shown.len() != self.shown_pictures() {
+            return Err(fault(format!(
+                "the clips this one shows need {} pictures, not {}",
+                self.shown_pictures(),
+                shown.len()
+            )));
+        }
+        if let Some(p) = shown.iter().find(|p| (p.planes.w, p.planes.h) != self.size) {
+            return Err(fault(format!(
+                "a shown clip's picture is {}x{}, the frame {}x{}",
+                p.planes.w, p.planes.h, self.size.0, self.size.1
+            )));
+        }
         if out.len() != self.frame_len() {
             return Err(fault(format!(
                 "a frame of {}x{} needs {} bytes, not {}",
@@ -271,9 +399,10 @@ impl Composer {
             (Some(_), _) => None,
         };
         // The layers of every part of the frame, computed first: frames without footage whose
-        // layers did not change are copied.
+        // layers did not change are copied (never with shown clips, whose pictures move).
         let all = self.layers(n).map_err(|e| e.error)?;
-        if footage.is_none()
+        let still_kind = footage.is_none() && self.shown.is_empty();
+        if still_kind
             && let Ok(still) = self.still.lock()
             && let Some(still) = still.as_ref()
             && still.layers == all
@@ -283,16 +412,14 @@ impl Composer {
         }
         let mut s = self.scratch();
         let base = footage.map_or(Base::Drawn, Base::Footage);
-        let result = self.compose(&all, base, &mut s, out);
+        let result = self.compose(n, &all, base, shown, &mut s, out);
         if let Ok(mut pool) = self.pool.lock()
             && pool.len() < POOL
         {
             pool.push(s);
         }
         result?;
-        if footage.is_none()
-            && let Ok(mut still) = self.still.lock()
-        {
+        if still_kind && let Ok(mut still) = self.still.lock() {
             *still = Some(Still {
                 layers: all,
                 bytes: out.to_vec(),
@@ -309,6 +436,7 @@ impl Composer {
                 frame: n,
                 part,
                 error,
+                clip: None,
             }
         };
         let mut all: Vec<Vec<Layer>> = Vec::with_capacity(self.effects.len() + 1);
@@ -329,6 +457,18 @@ impl Composer {
         Ok(all)
     }
 
+    /// [`Composer::layers`], then those of the clips it shows at the frames they show, depth
+    /// first: what decides a frame apart from footage.
+    fn layers_deep(&self, n: i64) -> Result<Vec<Vec<Layer>>, FrameError> {
+        let mut all = self.layers(n)?;
+        for c in &self.shown {
+            let m = c.start.saturating_add(n).min(c.last).max(0);
+            let theirs = (c.composer.layers_deep(m)).map_err(|e| c.error(n, e))?;
+            all.extend(theirs);
+        }
+        Ok(all)
+    }
+
     /// The frames lint looks at in this clip ([`sample_frames`]).
     pub fn samples(&self) -> Vec<i64> {
         sample_frames(self.clip_frames, self.fps)
@@ -344,14 +484,38 @@ impl Composer {
                 frame: n,
                 part,
                 error,
+                clip: None,
             }
+        };
+        // The texts of the clips it shows, at the frames they show.
+        let mut theirs: Vec<Vec<TextBox>> = Vec::with_capacity(self.shown.len());
+        for c in &self.shown {
+            let m = c.start.saturating_add(n).min(c.last).max(0);
+            let f = c.composer.facts(m).map_err(|e| c.error(n, e))?;
+            let mut texts = f.texts;
+            for t in &mut texts {
+                t.clip.get_or_insert_with(|| c.clip.clone());
+            }
+            theirs.push(texts);
+        }
+        // Those a part shows, by its inputs: their names and texts.
+        let inputs = |of: Option<usize>, names: &[String]| -> Vec<(String, Vec<TextBox>)> {
+            (names.iter().enumerate())
+                .map(|(k, name)| {
+                    let texts = (self.shown.iter().zip(&theirs))
+                        .find(|(c, _)| c.of == of && c.slot == k + 1)
+                        .map_or_else(Vec::new, |(_, t)| t.clone());
+                    (name.clone(), texts)
+                })
+                .collect()
         };
         let mut layers = all.iter();
         let mut texts = Vec::new();
         let source = match &self.source {
             Some(s) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
-                let (part, t) = s.stack.facts(first, None, None).map_err(failed(None))?;
+                let shown = inputs(None, &s.inputs);
+                let (part, t) = (s.stack.facts(first, None, None, &shown)).map_err(failed(None))?;
                 texts.extend(t);
                 Some(part)
             }
@@ -361,8 +525,9 @@ impl Composer {
         let mut visible = source.as_ref().is_none_or(|p| p.shows != Shows::Nothing);
         let mut effects = Vec::with_capacity(self.effects.len());
         for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
-            let (part, t) =
-                (step.stack.facts(layers, Some(visible), Some(i))).map_err(failed(Some(i)))?;
+            let shown = inputs(Some(i), &step.inputs);
+            let (part, t) = (step.stack.facts(layers, Some(visible), Some(i), &shown))
+                .map_err(failed(Some(i)))?;
             texts.extend(t);
             visible = part.shows != Shows::Nothing;
             effects.push(part);
@@ -374,14 +539,15 @@ impl Composer {
         })
     }
 
-    /// The frames of `frames` whose layers differ from the frame before (the first always):
-    /// only they can change the picture. A clip with fewer than eight of them in every second
-    /// cannot flash. Costs the evaluation of the layers, nothing is drawn.
+    /// The frames of `frames` whose layers differ from the frame before (the first always),
+    /// those of the clips it shows included: only they can change the picture. A clip with
+    /// fewer than eight of them in every second cannot flash. Costs the evaluation of the
+    /// layers, nothing is drawn.
     pub fn changes(&self, frames: std::ops::Range<i64>) -> Result<Vec<i64>, FrameError> {
         let mut out = Vec::new();
         let mut before: Option<Vec<Vec<Layer>>> = None;
         for n in frames {
-            let all = self.layers(n)?;
+            let all = self.layers_deep(n)?;
             if before.as_ref() != Some(&all) {
                 out.push(n);
             }
@@ -405,18 +571,24 @@ impl Composer {
         let mut out: Vec<Grid> = Vec::new();
         let mut before: Option<Vec<Vec<Layer>>> = None;
         let mut s = self.scratch();
+        // Its own parts come first in `layers_deep`.
+        let own = self.effects.len() + usize::from(self.source.is_some());
         for n in frames {
-            let all = self.layers(n)?;
+            let all = self.layers_deep(n)?;
             if let (Some(b), Some(last)) = (&before, out.last())
                 && *b == all
             {
                 out.push(*last);
                 continue;
             }
-            (self.canvas(&all, base, &mut s, false)).map_err(|(part, error)| FrameError {
-                frame: n,
-                part,
-                error,
+            let mine = &all[..own.min(all.len())];
+            (self.canvas(n, mine, base, &[], true, &mut s, false)).map_err(|(part, error)| {
+                FrameError {
+                    frame: n,
+                    part,
+                    error,
+                    clip: None,
+                }
             })?;
             out.push(facts::grid(&s.a.px, self.size, background, &table));
             before = Some(all);
@@ -444,12 +616,15 @@ impl Composer {
 
     fn compose(
         &self,
+        n: i64,
         all: &[Vec<Layer>],
         base: Base,
+        shown: &[Picture],
         s: &mut Scratch,
         out: &mut [u8],
     ) -> Result<(), FxError> {
-        self.canvas(all, base, s, true).map_err(|(_, e)| e)?;
+        self.canvas(n, all, base, shown, false, s, true)
+            .map_err(|(_, e)| e)?;
         let keep = match &base {
             Base::Footage(p) => Some((&p.planes, &s.touched)),
             _ => None,
@@ -477,15 +652,24 @@ enum Base<'a> {
 const GREY: u8 = 128;
 
 impl Composer {
-    /// The frame in RGBA into `s.a`. `touch`: mark what the effects change of footage. An error
-    /// names the part that failed (`None`: the drawn source or the footage).
+    /// The frame `n` in RGBA into `s.a`, with the shown clips' footage `shown`, or with `grey` a
+    /// neutral grey for all footage (lint). `touch`: mark what the effects change of footage. An
+    /// error names the part that failed (`None`: the drawn source or the footage). Returns the
+    /// rect the picture covers whole.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a frame and what it is drawn over"
+    )]
     fn canvas(
         &self,
+        n: i64,
         all: &[Vec<Layer>],
         base: Base,
+        shown: &[Picture],
+        grey: bool,
         s: &mut Scratch,
         touch: bool,
-    ) -> Result<(), (Option<usize>, FxError)> {
+    ) -> Result<Rect, (Option<usize>, FxError)> {
         s.touched.clear();
         let mut layers = all.iter();
         // Where the picture of the next effect lies whole (see `Stack::compose`).
@@ -493,9 +677,14 @@ impl Composer {
         match (&self.source, base) {
             (Some(src), _) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
-                rect = (src.stack)
-                    .compose(first, None, &mut s.a, None, &self.looks)
+                let drawn = self
+                    .inputs_of(None, n, shown, grey)
                     .map_err(|e| (None, e))?;
+                let inputs = canvases(&drawn);
+                rect = (src.stack)
+                    .compose(first, None, &inputs, &mut s.a, None, &self.looks)
+                    .map_err(|e| (None, e))?;
+                self.give_back(drawn);
                 if let Some(look) = &src.look {
                     self.looks
                         .look(look)
@@ -521,13 +710,100 @@ impl Composer {
         }
         for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
             let touched = if touch { Some(&mut s.touched) } else { None };
+            let drawn = (self.inputs_of(Some(i), n, shown, grey)).map_err(|e| (Some(i), e))?;
+            let inputs = canvases(&drawn);
             rect = (step.stack)
-                .compose(layers, Some((&s.a, rect)), &mut s.b, touched, &self.looks)
+                .compose(
+                    layers,
+                    Some((&s.a, rect)),
+                    &inputs,
+                    &mut s.b,
+                    touched,
+                    &self.looks,
+                )
                 .map_err(|e| (Some(i), e))?;
+            self.give_back(drawn);
             std::mem::swap(&mut s.a, &mut s.b);
         }
-        Ok(())
+        Ok(rect)
     }
+
+    /// The pictures of the clips that part `of` shows at frame `n`, by input: each drawn by its
+    /// composer into a scratch of its own (given back by [`Composer::give_back`]).
+    fn inputs_of(
+        &self,
+        of: Option<usize>,
+        n: i64,
+        shown: &[Picture],
+        grey: bool,
+    ) -> Result<Vec<Drawn<'_>>, FxError> {
+        let mut out: Vec<Drawn> = Vec::new();
+        // Each clip's footage is followed by that of the clips it shows.
+        let mut at = 0;
+        for c in &self.shown {
+            let first = at + usize::from(c.footage.is_some());
+            let end = first + c.composer.shown_pictures();
+            if c.of == of && c.slot > 0 {
+                let m = c.start.saturating_add(n).min(c.last).max(0);
+                // Its errors name it: their place is in its drawing or effects.
+                let named = |e: FxError| FxError {
+                    message: format!("in clip '{}' it shows: {}", c.clip, e.message),
+                    ..e
+                };
+                let all = c.composer.layers(m).map_err(|e| named(e.error))?;
+                let base = match (grey, c.footage.and(shown.get(at))) {
+                    _ if c.composer.source.is_some() => Base::Drawn,
+                    (true, _) => Base::Grey,
+                    (false, Some(p)) => Base::Footage(*p),
+                    (false, None) => {
+                        return Err(fault("a shown clip's picture is missing"));
+                    }
+                };
+                let inner = shown.get(first..end).unwrap_or(&[]);
+                let mut s = c.composer.scratch();
+                let rect = (c.composer)
+                    .canvas(m, &all, base, inner, grey, &mut s, false)
+                    .map_err(|(_, e)| named(e))?;
+                out.push(Drawn {
+                    slot: c.slot,
+                    scratch: s,
+                    rect,
+                    owner: &c.composer,
+                });
+            }
+            at = end;
+        }
+        Ok(out)
+    }
+
+    /// Scratches of shown clips back to their composers.
+    fn give_back(&self, drawn: Vec<Drawn>) {
+        for d in drawn {
+            if let Ok(mut pool) = d.owner.pool.lock()
+                && pool.len() < POOL
+            {
+                pool.push(d.scratch);
+            }
+        }
+    }
+}
+
+/// A shown clip drawn for a frame.
+struct Drawn<'c> {
+    slot: usize,
+    scratch: Scratch,
+    rect: Rect,
+    owner: &'c Composer,
+}
+
+/// The inputs of a part from the clips drawn for it: `inputs[slot - 1]`.
+fn canvases<'a>(drawn: &'a [Drawn]) -> Vec<Option<(&'a Canvas, Rect)>> {
+    let n = drawn.iter().map(|d| d.slot).max().unwrap_or(0);
+    let mut out = vec![None; n];
+    for d in drawn {
+        out[d.slot - 1] = Some((&d.scratch.a, d.rect));
+    }
+    out
 }
 
 fn definition<'a>(
@@ -628,6 +904,7 @@ mod tests {
             inputs: Vec::new(),
             look: None,
             crop: [0.0; 4],
+            clips: Vec::new(),
         }
     }
 

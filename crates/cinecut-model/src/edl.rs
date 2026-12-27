@@ -101,7 +101,9 @@ pub fn to_edl(p: &Project) -> String {
         let s_out = s_in + frames(src_out.saturating_sub(*src_in), fps);
         // A dissolve into this clip: the previous clip is held from where the dissolve begins.
         let dissolve = i.checked_sub(1).and_then(|j| match &layout[j].kind {
-            PlacedKind::Transition { from, kind, .. } => Some((layout[j].frames, from, *kind)),
+            PlacedKind::Transition {
+                from, kind, effect, ..
+            } => Some((layout[j].frames, from, *kind, effect.as_deref())),
             _ => None,
         });
         // A dissolve out of this clip ends its own event early (the next event holds it).
@@ -142,15 +144,21 @@ pub fn to_edl(p: &Project) -> String {
             c.fx.iter()
                 .map(|u| format!("* CINECUT EFFECT: {}", u.call())),
         );
-        if let Some((_, _, kind)) = dissolve.filter(|d| d.2 != TransitionKind::Dissolve) {
-            // CMX 3600 has no dips or slides; the event keeps its timing as a dissolve.
-            comment.push(format!(
+        match dissolve {
+            // CMX 3600 has no dips, slides or drawn transitions; the event keeps its timing as a
+            // dissolve.
+            Some((_, _, _, Some(u))) => comment.push(format!(
+                "* CINECUT TRANSITION: {} (written as a dissolve)",
+                u.call()
+            )),
+            Some((_, _, kind, None)) if kind != TransitionKind::Dissolve => comment.push(format!(
                 "* CINECUT TRANSITION: {} (written as a dissolve)",
                 kind.name()
-            ));
+            )),
+            _ => {}
         }
         match dissolve {
-            Some((d, from, _)) => {
+            Some((d, from, _, _)) => {
                 let prev = &p.clips[from];
                 let prev_reel = p.assets.get(&prev.asset).map_or("AX", reel);
                 let prev_placed = layout
@@ -284,6 +292,7 @@ mod tests {
             Item::Transition {
                 kind: TransitionKind::Dissolve,
                 duration: Time::from_millis(500),
+                effect: None,
             },
             Item::Clip { clip: "c3".into() },
         ];

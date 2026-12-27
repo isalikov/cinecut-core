@@ -189,52 +189,62 @@ fn template_refs(
 /// out: in a definition `| blur(…)` is always the operation, also in a project that has an
 /// effect of that name from before the operation existed.
 pub(crate) fn calls_in(def: &EffectDecl) -> Vec<(String, Span)> {
-    fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
+    /// Names written as layers that are clips, not effects: parameters, `from` and `to`.
+    type Clips<'a> = BTreeSet<&'a str>;
+    fn bare(name: &str, at: Span, clips: &Clips, out: &mut Vec<(String, Span)>) {
+        if !clips.contains(name) {
+            out.push((name.to_string(), at));
+        }
+    }
+    fn walk(e: &Expr, clips: &Clips, out: &mut Vec<(String, Span)>) {
         match &e.kind {
             ExprKind::Call(c) => {
                 out.push((c.name.clone(), c.span));
                 for a in &c.args {
-                    walk(&a.value, out);
+                    walk(&a.value, clips, out);
                 }
             }
             ExprKind::Pipe { base, op } => {
                 match &base.kind {
                     // A layer written as a bare name.
-                    ExprKind::Ident(name) => out.push((name.clone(), base.span)),
-                    _ => walk(base, out),
+                    ExprKind::Ident(name) => bare(name, base.span, clips, out),
+                    _ => walk(base, clips, out),
                 }
                 if !compile::is_layer_op(&op.name) {
                     out.push((op.name.clone(), op.span));
                 }
                 for a in &op.args {
-                    walk(&a.value, out);
+                    walk(&a.value, clips, out);
                 }
             }
             ExprKind::List(items) => {
                 for x in items {
-                    walk(x, out);
+                    walk(x, clips, out);
                 }
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                walk(lhs, out);
-                walk(rhs, out);
+                walk(lhs, clips, out);
+                walk(rhs, clips, out);
             }
-            ExprKind::Neg(x) | ExprKind::Not(x) => walk(x, out),
+            ExprKind::Neg(x) | ExprKind::Not(x) => walk(x, clips, out),
             _ => {}
         }
     }
+    let clips: Clips = (def.params.iter().map(|p| p.name.as_str()))
+        .chain(["from", "to"])
+        .collect();
     let mut out = Vec::new();
     for p in &def.params {
         if let Some((e, _)) = &p.default {
-            walk(e, &mut out);
+            walk(e, &clips, &mut out);
         }
     }
     for s in &def.body {
         match &s.kind {
-            StmtKind::Assign { expr, .. } => walk(expr, &mut out),
+            StmtKind::Assign { expr, .. } => walk(expr, &clips, &mut out),
             StmtKind::Expr(e) => match &e.kind {
-                ExprKind::Ident(name) => out.push((name.clone(), e.span)),
-                _ => walk(e, &mut out),
+                ExprKind::Ident(name) => bare(name, e.span, &clips, &mut out),
+                _ => walk(e, &clips, &mut out),
             },
             StmtKind::Effect(_) => {}
         }
@@ -301,6 +311,8 @@ pub enum Kind {
     List,
     Image,
     Font,
+    /// A clip the effect shows as a layer (a parameter written as a layer); never a value.
+    Clip,
 }
 
 /// A parameter of an effect.
@@ -413,6 +425,18 @@ impl Effect {
         self.0.uses_picture
     }
 
+    /// The clips it shows besides its own picture, in order of first use as a layer: its clip
+    /// parameters, and `from` and `to` for a transition. `LayerKind::Picture(i)` shows the
+    /// `i`-th (from 1).
+    pub fn inputs(&self) -> &[String] {
+        &self.0.inputs
+    }
+
+    /// It shows `from` or `to`: a transition between two clips, used only as one.
+    pub fn is_transition(&self) -> bool {
+        self.0.transition
+    }
+
     /// Checks the arguments (missing, unknown, of another kind) and computes the defaults of the
     /// others.
     pub fn bind(&self, args: &BTreeMap<String, FxValue>, stage: Stage) -> Result<Bound, FxError> {
@@ -464,6 +488,31 @@ impl Effect {
         }
         let mut cx = context(fx, stage, Time::ZERO, None);
         for (i, p) in fx.params.iter().enumerate() {
+            let clip = fx.kinds[i] == Some(Kind::Clip);
+            match args.get(&p.name) {
+                Some(FxValue::Clip(_)) if clip => continue,
+                Some(given) if clip => {
+                    return Err(call(
+                        Some(&p.name),
+                        format!(
+                            "{} takes a clip (a named clip, or asset | trim(…)), got {}",
+                            p.name,
+                            kind_of(given)
+                        ),
+                    ));
+                }
+                Some(FxValue::Clip(id)) => {
+                    return Err(call(
+                        Some(&p.name),
+                        format!(
+                            "{} takes {}, got clip '{id}'",
+                            p.name,
+                            fx.kinds[i].map_or("a value", value::a)
+                        ),
+                    ));
+                }
+                _ => {}
+            }
             let v = match (args.get(&p.name), &fx.defaults[i]) {
                 (Some(given), _) => {
                     let v = V::from_fx(given)
@@ -499,6 +548,20 @@ impl Effect {
             stage,
             values,
         })
+    }
+}
+
+/// The kind of an argument, for messages.
+fn kind_of(v: &FxValue) -> &'static str {
+    match v {
+        FxValue::Time(_) => "a time",
+        FxValue::Number(_) => "a number",
+        FxValue::Text(_) => "a text",
+        FxValue::Bool(_) => "a boolean",
+        FxValue::List(_) => "a list",
+        FxValue::Image(_) => "an image",
+        FxValue::Font(_) => "a font",
+        FxValue::Clip(_) => "a clip",
     }
 }
 

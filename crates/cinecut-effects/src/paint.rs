@@ -69,17 +69,12 @@ pub fn check_drawing(drawn: &Drawn, library: &Library, frame: (u32, u32)) -> Res
 
 /// Everything that would make painting the effect fail at `at`, without drawing (for checks at
 /// eval): its drawings, and the LUTs it names, which must be in `library`. A layer that shows the
-/// clip's picture is fine here; a [`Painter`] has none (see `Composer`).
+/// clip's picture or a clip it is given is fine here; a [`Painter`] has none (see `Composer`).
 pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> {
     let stage = bound.stage();
     let frame = (stage.width, stage.height);
     sizes(frame, frame).map_err(|m| FxError::new(Place::default(), m))?;
     for layer in bound.frame(at, library)? {
-        if let LayerKind::Picture(i) = layer.kind
-            && i != 0
-        {
-            return Err(only_own_picture(&layer.place));
-        }
         let check_drawing = |drawn: &Drawn| {
             let job = Job {
                 svg: &drawn.svg,
@@ -102,13 +97,6 @@ pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> 
         }
     }
     Ok(())
-}
-
-fn only_own_picture(place: &Place) -> FxError {
-    FxError::new(
-        place.clone(),
-        "only the clip's own picture can be shown (picture); other inputs do not exist yet",
-    )
 }
 
 fn lut_missing(lut: &Lut, place: &Place) -> FxError {
@@ -278,7 +266,9 @@ impl Stack {
     }
 
     /// What its layers show, without drawing, and their visible texts. `picture`: `None` when
-    /// there is no picture (a drawn source), else whether the picture shows anything.
+    /// there is no picture (a drawn source), else whether the picture shows anything. `inputs`:
+    /// the clips it shows (`LayerKind::Picture(i)` is `inputs[i - 1]`), each by its name and its
+    /// visible texts in the frame's pixels, which go where the layer puts the clip.
     ///
     /// Operations on pixels count as follows: a layer moved or cut out of the visible area, or
     /// kept only where a mask drawing that draws nothing is opaque, shows nothing; the texts of a
@@ -290,10 +280,12 @@ impl Stack {
         layers: &[Layer],
         picture: Option<bool>,
         effect: Option<usize>,
+        inputs: &[(String, Vec<TextBox>)],
     ) -> Result<(Part, Vec<TextBox>), FxError> {
         let mut draws = false;
         let mut changed = false;
         let mut shown = 0;
+        let mut seen_inputs: Vec<String> = Vec::new();
         let mut below = false;
         let mut outside: Option<[f32; 4]> = None;
         let mut texts = Vec::new();
@@ -306,13 +298,9 @@ impl Stack {
             text: t.text.clone(),
             effect,
             place: t.byte.map_or_else(|| place.clone(), |b| drawn.locate(b)),
+            clip: None,
         };
         for layer in layers {
-            if let LayerKind::Picture(i) = layer.kind
-                && i != 0
-            {
-                return Err(only_own_picture(&layer.place));
-            }
             let ops = gather(&layer.ops);
             if ops.opacity <= 0.0 {
                 continue;
@@ -339,6 +327,18 @@ impl Stack {
             }
             let shows = match &layer.kind {
                 LayerKind::Fill(rgba) => rgba[3] > 0,
+                // Another clip: what it shows is drawn for this part, its texts where they land.
+                LayerKind::Picture(i) if *i > 0 => {
+                    if !hidden && let Some((_, theirs)) = inputs.get(i - 1) {
+                        let m = at.post_concat(skia(&geo.map));
+                        texts.extend(
+                            (theirs.iter())
+                                .filter_map(|t| moved(t, m, visible))
+                                .filter(|t| inside(t.rect)),
+                        );
+                    }
+                    true
+                }
                 LayerKind::Drawing(drawn) => {
                     let f = self.tree_facts(drawn, &layer.place, at.post_concat(skia(&geo.map)))?;
                     if let Some([x0, y0, x1, y1]) = f.outside {
@@ -368,10 +368,18 @@ impl Stack {
                 continue;
             }
             match &layer.kind {
-                LayerKind::Picture(_) => {
+                LayerKind::Picture(0) => {
                     shown += 1;
                     changed |=
                         ops.opacity < 1.0 || geo.changes || (ops.blend != Blend::Normal && below);
+                }
+                LayerKind::Picture(i) => {
+                    if let Some((name, _)) = inputs.get(i - 1)
+                        && !seen_inputs.contains(name)
+                    {
+                        seen_inputs.push(name.clone());
+                    }
+                    draws |= shows;
                 }
                 _ => draws |= shows,
             }
@@ -388,7 +396,12 @@ impl Stack {
             Some(true) => Shows::PictureOnly,
         };
         let outside = outside.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]);
-        Ok((Part { shows, outside }, texts))
+        let part = Part {
+            shows,
+            outside,
+            inputs: seen_inputs,
+        };
+        Ok((part, texts))
     }
 
     /// Facts of one drawing put into the frame's pixels by `at`, from the latest ones when the
@@ -432,16 +445,19 @@ impl Stack {
     }
 
     /// The layers bottom first into `out` (overwritten), over nothing. `picture`: what a
-    /// `picture` layer shows, at the output size, and the rect it covers (without bars).
-    /// `touched` marks what the layers changed of the picture: pixels under a drawing or fill
-    /// with alpha above 0, and everything when the picture is not shown as it is (an operation
-    /// changes it at this frame, it is shown twice, or not at all). Returns the rect the result
-    /// covers whole as far as filters of the next effect are concerned: the picture's when only
-    /// pictures that kept their rect are shown, else the frame (or a placed source's clip).
+    /// `picture` layer shows, at the output size, and the rect it covers (without bars);
+    /// `inputs`: the same for the clips it shows (`LayerKind::Picture(i)` shows `inputs[i - 1]`;
+    /// one that is missing shows nothing). `touched` marks what the layers changed of the
+    /// picture: pixels under a drawing, a fill or another clip with alpha above 0, and everything
+    /// when the picture is not shown as it is (an operation changes it at this frame, it is shown
+    /// twice, or not at all). Returns the rect the result covers whole as far as filters of the
+    /// next effect are concerned: the picture's when only pictures that kept their rect are
+    /// shown, else the frame (or a placed source's clip).
     pub fn compose(
         &self,
         layers: &[Layer],
         picture: Option<(&Canvas, Rect)>,
+        inputs: &[Option<(&Canvas, Rect)>],
         out: &mut Canvas,
         mut touched: Option<&mut Touched>,
         looks: &Looks,
@@ -468,20 +484,22 @@ impl Stack {
                     colours.push(colour(op, looks, &layer.place)?);
                 }
             }
-            if let LayerKind::Picture(i) = layer.kind
-                && i != 0
-            {
-                return Err(only_own_picture(&layer.place));
-            }
-            // A layer that is not seen costs nothing.
+            // A layer that is not seen costs nothing, nor one of a clip that is not there.
             if ops.opacity <= 0.0 {
                 continue;
             }
+            if let LayerKind::Picture(i) = layer.kind
+                && i > 0
+                && inputs.get(i - 1).copied().flatten().is_none()
+            {
+                continue;
+            }
             let k = (ops.opacity * 65_536.0).round() as u32;
-            let is_picture = matches!(layer.kind, LayerKind::Picture(_));
+            // The clip's own picture; another clip's counts as drawn over it.
+            let is_picture = matches!(layer.kind, LayerKind::Picture(0));
             if ops.treats {
                 let s = scratch.get_or_insert_with(|| self.scratch());
-                let (px, rect, changed) = self.treated(layer, &ops, picture, looks, s)?;
+                let (px, rect, changed) = self.treated(layer, &ops, picture, inputs, looks, s)?;
                 if let Some(t) = touched.as_deref_mut() {
                     if !is_picture {
                         t.cover_px(&px).map_err(fault)?;
@@ -530,14 +548,16 @@ impl Stack {
                     self.give_back(pixels);
                     covers = Some(union(covers, own));
                 }
-                LayerKind::Picture(_) => {
-                    let (p, rect) = self.picture(picture, &layer.place)?;
-                    if let Some(t) = touched.as_deref_mut()
-                        && (shown || k < 65_536 || !colours.is_empty())
-                    {
-                        t.everything();
+                LayerKind::Picture(i) => {
+                    let (p, rect) = self.picture(*i, picture, inputs, &layer.place)?;
+                    if let Some(t) = touched.as_deref_mut() {
+                        if *i > 0 {
+                            t.cover_px(&p.px).map_err(fault)?;
+                        } else if shown || k < 65_536 || !colours.is_empty() {
+                            t.everything();
+                        }
                     }
-                    shown = true;
+                    shown |= *i == 0;
                     if colours.is_empty() {
                         over(&mut out.px, &p.px, k, empty);
                     } else {
@@ -577,16 +597,27 @@ impl Stack {
         Ok(intersect(covers, own))
     }
 
-    /// The clip's picture for a `picture` layer, and its rect.
+    /// The picture of a `LayerKind::Picture(i)` layer, and its rect: the clip's own (`i` 0) or
+    /// that of the clip it shows as input `i`.
     fn picture<'p>(
         &self,
+        i: usize,
         picture: Option<(&'p Canvas, Rect)>,
+        inputs: &[Option<(&'p Canvas, Rect)>],
         place: &Place,
     ) -> Result<(&'p Canvas, Rect), FxError> {
-        let Some((p, rect)) = picture else {
+        let given = match i {
+            0 => picture,
+            _ => inputs.get(i - 1).copied().flatten(),
+        };
+        let Some((p, rect)) = given else {
             return Err(FxError::new(
                 place.clone(),
-                "picture: this effect shows the clip's picture, and here there is none",
+                if i == 0 {
+                    "picture: this effect shows the clip's picture, and here there is none"
+                } else {
+                    "this effect shows a clip, and here there is none"
+                },
             ));
         };
         if (p.w, p.h) != self.size {
@@ -612,6 +643,7 @@ impl Stack {
         layer: &Layer,
         ops: &Ops,
         picture: Option<(&Canvas, Rect)>,
+        inputs: &[Option<(&Canvas, Rect)>],
         looks: &Looks,
         s: &mut treat::Scratch,
     ) -> Result<(Vec<u8>, Option<Rect>, bool), FxError> {
@@ -632,8 +664,8 @@ impl Stack {
                 self.drawing(drawn, &layer.place)?.into_owned(),
                 self.own_rect(),
             ),
-            LayerKind::Picture(_) => {
-                let (p, rect) = self.picture(picture, &layer.place)?;
+            LayerKind::Picture(i) => {
+                let (p, rect) = self.picture(*i, picture, inputs, &layer.place)?;
                 let mut b = self.buffer();
                 b.clear();
                 b.extend_from_slice(&p.px);
@@ -922,6 +954,30 @@ fn geometry<'a>(steps: &[&'a LayerOp], own: Quad, size: (f64, f64)) -> Geometry<
     g
 }
 
+/// A text of a shown clip where `m` puts it; `None` when it lies wholly outside `visible` (x0,
+/// y0, x1, y1).
+fn moved(t: &TextBox, m: Transform, visible: [f32; 4]) -> Option<TextBox> {
+    let [x, y, w, h] = t.rect;
+    let mut corners = [
+        resvg::tiny_skia::Point::from_xy(x, y),
+        resvg::tiny_skia::Point::from_xy(x + w, y),
+        resvg::tiny_skia::Point::from_xy(x, y + h),
+        resvg::tiny_skia::Point::from_xy(x + w, y + h),
+    ];
+    m.map_points(&mut corners);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in corners {
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    let seen = x0 < visible[2] && x1 > visible[0] && y0 < visible[3] && y1 > visible[1];
+    let scale = (m.sx * m.sy - m.kx * m.ky).abs().sqrt();
+    (seen && scale.is_finite()).then(|| TextBox {
+        rect: [x0, y0, x1 - x0, y1 - y0],
+        font_px: t.font_px * scale,
+        ..t.clone()
+    })
+}
+
 fn skia(m: &Affine) -> Transform {
     Transform::from_row(
         m.a as f32, m.c as f32, m.b as f32, m.d as f32, m.e as f32, m.f as f32,
@@ -1058,7 +1114,7 @@ impl Painter {
         sizes(self.stack.frame, self.stack.size).map_err(fault)?;
         let layers = self.bound.frame(at, &*self.stack.library)?;
         (self.stack)
-            .compose(&layers, None, out, None, &self.looks)
+            .compose(&layers, None, &[], out, None, &self.looks)
             .map(|_| ())
     }
 }

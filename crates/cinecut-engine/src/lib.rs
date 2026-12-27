@@ -543,7 +543,7 @@ impl Engine {
         let gaps = count(|k| matches!(k, PlacedKind::Gap));
         let dissolves = count(|k| matches!(k, PlacedKind::Transition { .. }));
         let only_dissolves = layout.iter().all(|x| {
-            !matches!(x.kind, PlacedKind::Transition { kind, .. } if kind != cinecut_model::project::TransitionKind::Dissolve)
+            !matches!(&x.kind, PlacedKind::Transition { kind, effect, .. } if *kind != cinecut_model::project::TransitionKind::Dissolve || effect.is_some())
         });
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
@@ -642,9 +642,11 @@ impl Engine {
                             .map_or(String::new(), |l| format!(" {l}"))
                     ),
                     PlacedKind::Gap => format!("gap[{}f]", x.frames),
-                    PlacedKind::Transition { kind, .. } => {
-                        format!("{}[{}f]", kind.name(), x.frames)
-                    }
+                    PlacedKind::Transition { kind, effect, .. } => format!(
+                        "{}[{}f]",
+                        effect.as_deref().map_or(kind.name(), |u| u.effect.as_str()),
+                        x.frames
+                    ),
                 })
                 .collect();
             if !line.is_empty() {
@@ -1072,26 +1074,37 @@ impl Engine {
         let path = self.fs.output(&self.base_dir, out, &[ext], &[])?;
         fs::write_atomic(&path, text.as_bytes())?;
         let paced = self.timeline_is_paced();
+        let two = self.project().has_two_pictures();
         Ok(if ext == "edl" {
             let events = text
                 .lines()
                 .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
                 .count();
             format!(
-                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs{})",
+                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs{}{})",
                 path.display(),
                 if paced {
                     "; speed keys and freezes as one average speed (M2) and comments"
+                } else {
+                    ""
+                },
+                if two {
+                    "; transitions drawn by effects as dissolves of their length, and clips that effects show, only in comments"
                 } else {
                     ""
                 }
             )
         } else {
             format!(
-                "OK wrote {} (FCPXML 1.10; fades, gain, transforms, keyframes and titles are not exported{})",
+                "OK wrote {} (FCPXML 1.10; fades, gain, transforms, keyframes and titles are not exported{}{})",
                 path.display(),
                 if paced {
                     "; speed keys and freezes as timeMaps of linear pieces"
+                } else {
+                    ""
+                },
+                if two {
+                    "; transitions drawn by effects as cross dissolves of their length, and clips that effects show, only in notes"
                 } else {
                     ""
                 }
@@ -1120,11 +1133,16 @@ impl Engine {
         fs::write_atomic(&path, text.as_bytes())?;
         let tracks = doc["tracks"]["children"].as_array().map_or(0, |t| t.len());
         Ok(format!(
-            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata{})",
+            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata{}{})",
             path.display(),
             self.project().markers.len(),
             if self.timeline_is_paced() {
                 "; speed keys as average speeds and freezes as FreezeFrame pieces, both also in metadata.cinecut"
+            } else {
+                ""
+            },
+            if self.project().has_two_pictures() {
+                "; transitions drawn by effects as dissolves of their length, and clips that effects show, only in metadata.cinecut"
             } else {
                 ""
             }
@@ -1519,10 +1537,17 @@ impl Engine {
                             end.clock_short(),
                             x.frames
                         )),
-                        PlacedKind::Transition { kind, from, to } => lines.push(format!(
+                        PlacedKind::Transition {
+                            kind,
+                            from,
+                            to,
+                            effect,
+                        } => lines.push(format!(
                             "{}. {} T {}-{} ({}f) {from} -> {to}",
                             x.index + 1,
-                            kind.name(),
+                            effect
+                                .as_deref()
+                                .map_or_else(|| kind.name().to_string(), |u| u.call()),
                             start.clock_short(),
                             end.clock_short(),
                             x.frames
@@ -1539,6 +1564,8 @@ impl Engine {
                         _ => None,
                     })
                     .collect();
+                // Clips that effects show are in use too.
+                let shown = p.shown_clips();
                 let unused: Vec<&str> = p
                     .clips
                     .keys()
@@ -1546,6 +1573,7 @@ impl Engine {
                         !v1_clips.contains(k.as_str())
                             && !audio.iter().any(|x| x.clip == **k)
                             && !overlays.iter().any(|x| x.clip == **k)
+                            && !shown.contains(k.as_str())
                     })
                     .map(|s| s.as_str())
                     .collect();

@@ -22,6 +22,9 @@
 //!   last), at the first such frame, with how many of the frames checked fail; or a clip whose
 //!   drawing and effects cannot be prepared, when validation has not said so. The frames that
 //!   could be read are still judged for texts; no part is called empty then.
+//! - V1 transitions drawn by effects are judged as clips of their effect are, under the name
+//!   `item{i}` of their place on V1, with the texts of the clips they show; `EFFECT_EMPTY` too
+//!   when one never shows `to` (checked at every frame where the layers change).
 //! - One definition, one finding: the findings of an effect (or a drawing made by one) about the
 //!   same place and the same problem on several clips are one, at the first clip, naming up to
 //!   three more. `EFFECT_EMPTY` of an effect that works on other clips says so. Inline and file
@@ -35,7 +38,7 @@ use cinecut_effects::{Composer, Facts, FrameError, Library, Shows, sample_frames
 use cinecut_lang::fx::{FxError, Place};
 use cinecut_media::CancelToken;
 use cinecut_model::effect::DrawingSource;
-use cinecut_model::plan::{Paint, paint_of};
+use cinecut_model::plan::{Paint, paint_of, transition_paint};
 use cinecut_model::project::{Clip, PlacedKind, Project, Transform};
 use cinecut_model::time::Rate;
 use cinecut_model::validate::{self, Diagnostic, Severity};
@@ -171,12 +174,26 @@ enum Failure {
 
 /// A painted clip as the timeline first shows it.
 struct Shown {
+    /// The clip, or `item{i}` for a transition.
     clip: String,
     /// Timeline frame of its frame 0.
     start: i64,
     /// Its frames the timeline shows, from 0.
     frames: i64,
     overlay: bool,
+    /// A V1 transition drawn by an effect: its picture.
+    transition: Option<Box<Paint>>,
+}
+
+impl Shown {
+    /// "clip" or "transition", for messages.
+    fn what(&self) -> &'static str {
+        if self.transition.is_some() {
+            "transition"
+        } else {
+            "clip"
+        }
+    }
 }
 
 /// A finding of one clip, and what makes it the same finding on another clip.
@@ -341,10 +358,17 @@ impl Placing {
     }
 }
 
-/// The placing of clip frame `n`; `None` when the overlay is invisible then.
-fn placing(c: &Clip, overlay: bool, frame: (u32, u32), fps: Rate, n: i64) -> Option<Placing> {
+/// The placing of clip frame `n`; `None` when the overlay is invisible then. Without a clip (a
+/// transition), the frame.
+fn placing(
+    c: Option<&Clip>,
+    overlay: bool,
+    frame: (u32, u32),
+    fps: Rate,
+    n: i64,
+) -> Option<Placing> {
     let (fw, fh) = (f64::from(frame.0), f64::from(frame.1));
-    if !overlay {
+    let Some(c) = c.filter(|_| overlay) else {
         return Some(Placing {
             scale: (1.0, 1.0),
             offset: (0.0, 0.0),
@@ -352,7 +376,7 @@ fn placing(c: &Clip, overlay: bool, frame: (u32, u32), fps: Rate, n: i64) -> Opt
             user_scale: 1.0,
             area: 1.0,
         });
-    }
+    };
     let tr = c.transform_at(fps.frames_to_time(n)).unwrap_or_default();
     if tr.opacity <= 0.0 {
         return None;
@@ -398,7 +422,8 @@ fn may_flash(changes: &[i64], fps: Rate) -> bool {
     changes.windows(8).any(|w| w[7] - w[0] < second)
 }
 
-/// Every painted clip, once, where the timeline first shows it.
+/// Every painted clip, once, where the timeline first shows it, and every V1 transition drawn by
+/// an effect.
 fn shown_clips(p: &Project) -> Vec<Shown> {
     let mut out: Vec<Shown> = Vec::new();
     let mut add = |clip: &str, start: i64, frames: i64, overlay: bool| {
@@ -409,16 +434,36 @@ fn shown_clips(p: &Project) -> Vec<Shown> {
                 start,
                 frames,
                 overlay,
+                transition: None,
             });
         }
     };
-    for x in p.layout() {
+    let layout = p.layout();
+    for x in &layout {
         if let PlacedKind::Clip { clip, .. } = &x.kind {
             add(clip, x.start, x.frames, false);
         }
     }
     for x in p.overlay_layout() {
         add(&x.clip, x.start, x.frames, true);
+    }
+    for x in &layout {
+        if let PlacedKind::Transition {
+            from,
+            to,
+            effect: Some(u),
+            ..
+        } = &x.kind
+            && let (Some(a), Some(b)) = (p.clips.get(from), p.clips.get(to))
+        {
+            out.push(Shown {
+                clip: format!("item{}", x.index),
+                start: x.start,
+                frames: x.frames,
+                overlay: false,
+                transition: Some(transition_paint(p, u, a, b, x.frames)),
+            });
+        }
     }
     out
 }
@@ -434,7 +479,9 @@ fn meets(d: &Diagnostic, range: Option<(i64, i64)>, fps: Rate) -> bool {
 
 /// A project with a drawing or an effect somewhere.
 fn has_paint(p: &Project) -> bool {
-    p.assets.values().any(|a| a.is_drawn()) || p.clips.values().any(|c| !c.fx.is_empty())
+    p.assets.values().any(|a| a.is_drawn())
+        || p.clips.values().any(|c| !c.fx.is_empty())
+        || p.transition_effects().next().is_some()
 }
 
 impl Engine {
@@ -543,8 +590,10 @@ impl Engine {
     /// The paint of a shown clip with its files loaded, the key of its pictures and the frames
     /// shown; `None` when there is nothing to judge or a file cannot be loaded.
     fn prepared(&mut self, p: &Project, s: &Shown) -> Option<Prepared> {
-        let c = p.clips.get(&s.clip)?;
-        let paint = paint_of(p, c)?;
+        let paint = match &s.transition {
+            Some(t) => t.clone(),
+            None => paint_of(p, p.clips.get(&s.clip)?)?,
+        };
         let shown = s.frames.min(paint.clip_frames);
         if shown <= 0 {
             return None;
@@ -567,7 +616,8 @@ impl Engine {
         prepared: &[Option<Prepared>],
     ) -> HashMap<String, Arc<ClipFacts>> {
         let fps = p.settings.fps;
-        let mut todo: Vec<(String, &Paint, &Arc<Library>, i64, bool)> = Vec::new();
+        type Todo<'t> = (String, &'t Paint, &'t Arc<Library>, i64, bool, bool);
+        let mut todo: Vec<Todo> = Vec::new();
         let mut keys = BTreeSet::new();
         for (s, prep) in clips.iter().zip(prepared) {
             let Some((paint, library, key, shown)) = prep else {
@@ -575,7 +625,8 @@ impl Engine {
             };
             let key = facts_key(key, paint, *shown);
             if self.fx_lint.facts.get(&key).is_none() && keys.insert(key.clone()) {
-                todo.push((key, &**paint, library, *shown, s.overlay));
+                let transition = s.transition.is_some();
+                todo.push((key, &**paint, library, *shown, s.overlay, transition));
             }
         }
         let mut fresh = HashMap::new();
@@ -588,12 +639,12 @@ impl Engine {
             &todo,
             lint_threads(),
             &never,
-            |&(_, paint, library, shown, overlay)| {
+            |&(_, paint, library, shown, overlay, transition)| {
                 let mut work = LintWork::default();
                 let mut slot = None;
                 let size = small_size(paint.frame);
                 let facts = match build(paint, library, size, overlay, &mut work, &mut slot) {
-                    Ok(c) => read_facts(c, shown, fps, &mut work),
+                    Ok(c) => read_facts(c, shown, fps, transition, &mut work),
                     Err(e) => ClipFacts {
                         failure: Some(Failure::Prepare(e.clone())),
                         ..ClipFacts::default()
@@ -626,7 +677,10 @@ impl Engine {
         said: &[Diagnostic],
         out: &mut Findings,
     ) -> Option<Pending> {
-        let c = p.clips.get(&s.clip)?;
+        let c = p.clips.get(&s.clip);
+        if c.is_none() && s.transition.is_none() {
+            return None;
+        }
         let fps = p.settings.fps;
         let frame = paint.frame;
         let mut composer: Option<Result<Composer, FxError>> = None;
@@ -637,8 +691,9 @@ impl Engine {
             None => {
                 let work = &mut self.fx_lint.work;
                 let size = small_size(frame);
+                let transition = s.transition.is_some();
                 let f = match build(&paint, &library, size, s.overlay, work, &mut composer) {
-                    Ok(c) => read_facts(c, shown, fps, work),
+                    Ok(c) => read_facts(c, shown, fps, transition, work),
                     Err(e) => ClipFacts {
                         failure: Some(Failure::Prepare(e.clone())),
                         ..ClipFacts::default()
@@ -685,7 +740,10 @@ impl Engine {
         key: &str,
         shown: i64,
     ) -> Option<Pending> {
-        let c = p.clips.get(&s.clip)?;
+        let c = p.clips.get(&s.clip);
+        if c.is_none() && s.transition.is_none() {
+            return None;
+        }
         let fps = p.settings.fps;
         if s.overlay {
             let largest = sample_frames(shown, fps)
@@ -837,8 +895,15 @@ impl Failed {
 }
 
 /// Facts at the samples of the `shown` frames, and at the frames where the layers change when
-/// a part looks empty at every sample (and no frame failed); the frames that cannot be read.
-fn read_facts(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> ClipFacts {
+/// a part looks empty at every sample, or a `transition` never shows `to` (and no frame
+/// failed); the frames that cannot be read.
+fn read_facts(
+    c: &Composer,
+    shown: i64,
+    fps: Rate,
+    transition: bool,
+    work: &mut LintWork,
+) -> ClipFacts {
     let mut failed = Failed::default();
     let mut read = |frames: &[i64], failed: &mut Failed| -> Vec<(i64, Facts)> {
         work.facts += frames.len();
@@ -858,6 +923,7 @@ fn read_facts(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> ClipF
     let empty = |f: &Facts| {
         f.source.as_ref().is_some_and(|s| s.shows == Shows::Nothing)
             || f.effects.iter().any(|e| e.shows != Shows::Something)
+            || (transition && !shows_to(f))
     };
     let mut extra = Vec::new();
     if failed.first.is_none() && !samples.is_empty() && samples.iter().all(|(_, f)| empty(f)) {
@@ -881,6 +947,11 @@ fn read_facts(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> ClipF
         extra,
         failure: failed.failure(),
     }
+}
+
+/// A frame of a transition shows the incoming clip.
+fn shows_to(f: &Facts) -> bool {
+    (f.source.as_ref()).is_some_and(|s| s.inputs.iter().any(|n| n == "to"))
 }
 
 /// The answers of `jobs`, in their order: `None` where the composer cannot be built. The clips
@@ -1038,12 +1109,15 @@ fn in_parallel<T: Sync, R: Send>(
 /// `BAD_EFFECT` for frame `e.frame` of a clip, at that moment of the timeline.
 fn cannot_draw(paint: &Paint, s: &Shown, fps: Rate, e: &FrameError, how: String) -> Found {
     let at = fps.frames_to_time(s.start + e.frame);
+    let clip = e.clip.as_deref();
+    let owner = clip.and_then(|id| shown_paint(paint, id)).unwrap_or(paint);
     let part = if e.error.place.span.line == 0 {
-        part_name(paint, e.part)
+        part_name(owner, e.part, clip)
     } else {
-        whom(paint, e.part, &e.error.place)
+        whom(owner, e.part, &e.error.place, clip)
     };
-    let group = definition(paint, e.part)
+    // A clip it shows has a finding of its own: how it is shown may matter.
+    let group = (definition(paint, e.part).filter(|_| clip.is_none()))
         .map(|d| format!("BAD_EFFECT\n{d}\n{}\n{}", e.error.place, e.error.message));
     Found::new(
         Diagnostic::new(
@@ -1051,8 +1125,10 @@ fn cannot_draw(paint: &Paint, s: &Shown, fps: Rate, e: &FrameError, how: String)
             "BAD_EFFECT",
             s.clip.clone(),
             format!(
-                "frame {} of the clip cannot be drawn ({part}): {}; {how}; change the expression or the drawing so that every frame can be drawn",
-                e.frame, e.error.message
+                "frame {} of the {} cannot be drawn ({part}): {}; {how}; change the expression or the drawing so that every frame can be drawn",
+                e.frame,
+                s.what(),
+                e.error.message
             ),
         )
         .at(at, fps.frames_to_time(s.start + e.frame + 1)),
@@ -1112,21 +1188,34 @@ fn judge_failure(
     }
 }
 
-/// "effect lower" or "drawing".
-fn part_name(paint: &Paint, effect: Option<usize>) -> String {
-    match effect.and_then(|i| paint.fx.get(i)) {
+/// "effect lower" or "drawing", of `paint`; "drawing of clip 'card'" when `paint` is that of
+/// clip `clip`, which an effect shows.
+fn part_name(paint: &Paint, effect: Option<usize>, clip: Option<&str>) -> String {
+    let part = match effect.and_then(|i| paint.fx.get(i)) {
         Some(u) => format!("effect {}", u.effect),
         None => match paint.drawing.as_ref().map(|d| &d.source) {
             Some(DrawingSource::Effect { name }) => format!("drawing {name}"),
             _ => "drawing".to_string(),
         },
+    };
+    match clip {
+        Some(c) => format!("{part} of clip '{c}'"),
+        None => part,
     }
 }
 
+/// The paint of clip `id` among those `paint` shows, at any depth.
+fn shown_paint<'a>(paint: &'a Paint, id: &str) -> Option<&'a Paint> {
+    (paint.clips.iter()).find_map(|c| match c.paint.clip == id {
+        true => Some(&*c.paint),
+        false => shown_paint(&c.paint, id),
+    })
+}
+
 /// "effect lower, line 4:7 of its definition", "drawing, line 3:12 of its SVG" or "drawing,
-/// cards/card.svg line 3:12".
-fn whom(paint: &Paint, effect: Option<usize>, place: &Place) -> String {
-    let part = part_name(paint, effect);
+/// cards/card.svg line 3:12" (`part_name` for `clip`).
+fn whom(paint: &Paint, effect: Option<usize>, place: &Place, clip: Option<&str>) -> String {
+    let part = part_name(paint, effect, clip);
     let drawn_by_effect = matches!(
         paint.drawing.as_ref().map(|d| &d.source),
         Some(DrawingSource::Effect { .. })
@@ -1139,8 +1228,9 @@ fn whom(paint: &Paint, effect: Option<usize>, place: &Place) -> String {
     format!("{part}, {place}{of}")
 }
 
-/// A text of a definition: the part it belongs to, its file and line and column.
-type TextKey = (Option<usize>, Option<String>, u32, u32);
+/// A text of a definition: the clip shown it is of (`None`: the paint's own), the part it
+/// belongs to, its file and line and column.
+type TextKey = (Option<String>, Option<usize>, Option<String>, u32, u32);
 
 /// A text where one sample shows it.
 struct Seen {
@@ -1169,10 +1259,12 @@ fn judge_texts(
             continue;
         };
         for t in &f.texts {
-            if !pl.shows(t.rect) {
+            // The texts of `from` and `to` are judged on their clips, over their whole length.
+            if !pl.shows(t.rect) || (s.transition.is_some() && t.clip.is_some()) {
                 continue;
             }
             let key = (
+                t.clip.clone(),
                 t.effect,
                 t.place.file.clone(),
                 t.place.span.line,
@@ -1202,8 +1294,12 @@ fn judge_texts(
             "1".to_string()
         }
     };
-    for ((effect, ..), (place, seen)) in texts {
-        let whom = whom(paint, effect, &place);
+    for ((clip, effect, ..), (place, seen)) in texts {
+        let clip = clip.as_deref();
+        let owner = clip.and_then(|id| shown_paint(paint, id)).unwrap_or(paint);
+        let whom = whom(owner, effect, &place, clip);
+        // A text of a clip it shows has a finding of its own: how it is shown decides.
+        let def = |effect| def(effect).filter(|_| clip.is_none());
         let outside: Vec<&Seen> = seen
             .iter()
             .filter(|v| {
@@ -1363,6 +1459,21 @@ fn judge_parts(
         });
     };
     let mut judged: Vec<String> = Vec::new();
+    // A transition that never shows the incoming clip: the picture jumps to it after the end.
+    if let Some(t) = &s.transition
+        && all.iter().all(|f| !shows_to(f))
+    {
+        let name = part_name(t, None, None);
+        let name = name.strip_prefix("drawing ").unwrap_or(&name);
+        empty(
+            definition(paint, None),
+            "no to",
+            format!(
+                "the transition {name} ({}) never shows `to` in all {checked} frames checked, so the picture jumps to the incoming clip after it; show `to` in it (inspect q=effects id={name})",
+                t.clip
+            ),
+        );
+    }
     // The drawn source.
     let sources: Vec<_> = all.iter().filter_map(|f| f.source.as_ref()).collect();
     let source_empty =
@@ -1387,12 +1498,12 @@ fn judge_parts(
         let msg = match outside {
             Some(b) => format!(
                 "the {} shows nothing in all {checked} frames checked: what it draws lies {place}, at {} px of the frame; move it into the frame (check the viewBox and the coordinates)",
-                part_name(paint, None),
+                part_name(paint, None, None),
                 boxed(b)
             ),
             None => format!(
                 "the {} shows nothing in all {checked} frames checked: every shape is transparent, unpainted or hidden; give it a fill or a stroke, or remove the clip",
-                part_name(paint, None)
+                part_name(paint, None, None)
             ),
         };
         empty(definition(paint, None), kind, msg);
@@ -1502,6 +1613,7 @@ mod tests {
             frame,
             part: None,
             error: FxError::new(Place::default(), "no"),
+            clip: None,
         };
         let mut all = Some(Ok(Vec::new()));
         joined(&mut all, Some(Ok(vec![1, 2])));

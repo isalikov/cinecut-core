@@ -400,16 +400,18 @@ pub fn writing<T>(r: Result<T, MediaError>, file: &Path) -> Result<T, MediaError
 }
 
 /// Paints frame `n` of a pipe (0, 1, ... in the order the encoder gets them) into `out`, from the
-/// decoded frame when there is a decoder. The old content of `out` is undefined. Called from
-/// several threads at once, in any order.
+/// decoded frame when there is a decoder (with several, their frames one after the other, in
+/// the order of the decoders). The old content of `out` is undefined. Called from several
+/// threads at once, in any order.
 pub type PaintFn<'a> = dyn Fn(u64, Option<&[u8]>, &mut [u8]) -> Result<(), String> + Sync + 'a;
 
 /// The frames a pipe moves.
 #[derive(Debug, Clone, Copy)]
 pub struct Frames {
-    /// How many: the decoder must give exactly this many, the encoder gets exactly this many.
+    /// How many: each decoder must give exactly this many, the encoder gets exactly this many.
     pub count: u64,
-    /// Bytes of a decoded frame (unused without a decoder).
+    /// Bytes of a decoded frame (unused without a decoder): with several decoders, of all their
+    /// frames together.
     pub bytes_in: usize,
     /// Bytes of a painted frame.
     pub bytes_out: usize,
@@ -436,7 +438,7 @@ pub fn run_fed(
     cancel: &CancelToken,
     paint: &PaintFn,
 ) -> Result<Piped, MediaError> {
-    pipe(program, None, encode, frames, limits, cancel, paint)
+    pipe(program, Vec::new(), encode, frames, limits, cancel, paint)
 }
 
 /// Runs two FFmpeg processes: a decoder whose stdout gives raw frames, and an encoder whose stdin
@@ -459,9 +461,14 @@ pub fn run_piped(
         return Err(empty_frames());
     }
     let mut decoder = Decoder::start(program, decode)?;
+    let bytes = frames.bytes_in;
     pipe(
         program,
-        Some((&mut decoder, true)),
+        vec![Input {
+            decoder: &mut decoder,
+            last: true,
+            bytes,
+        }],
         encode,
         frames,
         limits,
@@ -488,15 +495,45 @@ pub fn run_continued(
     cancel: &CancelToken,
     paint: &PaintFn,
 ) -> Result<Piped, MediaError> {
+    let bytes = frames.bytes_in;
     pipe(
         program,
-        Some((decoder, last)),
+        vec![Input {
+            decoder,
+            last,
+            bytes,
+        }],
         encode,
         frames,
         limits,
         cancel,
         paint,
     )
+}
+
+/// A decoder of a pipe with several ([`run_inputs`]).
+pub struct Input<'d> {
+    pub decoder: &'d mut Decoder,
+    /// It must end after the pipe's frames; otherwise it goes on to a later pipe.
+    pub last: bool,
+    /// Bytes of one of its frames.
+    pub bytes: usize,
+}
+
+/// [`run_continued`] with several decoders: frame n of each of them, read one after the other,
+/// is painted into frame n. Each must give exactly `frames.count` frames (more when it goes on);
+/// one that ends early is the error, by its name. Decoders never wait for each other: each
+/// writes to a pipe of its own, read in turn, so a slow or stopped one cannot block another.
+pub fn run_inputs(
+    program: &Path,
+    inputs: Vec<Input<'_>>,
+    encode: &[OsString],
+    frames: Frames,
+    limits: Limits,
+    cancel: &CancelToken,
+    paint: &PaintFn,
+) -> Result<Piped, MediaError> {
+    pipe(program, inputs, encode, frames, limits, cancel, paint)
 }
 
 /// A decoder of raw frames that outlives a pipe: footage that cannot be seeked to a frame is read
@@ -511,7 +548,12 @@ pub struct Decoder {
 impl Decoder {
     /// Starts `program` with `args`, which write raw frames to stdout.
     pub fn start(program: &Path, args: &[OsString]) -> Result<Decoder, MediaError> {
-        let mut proc = spawn_proc(program, args, DECODER, Stdio::null(), Stdio::piped())?;
+        Decoder::named(program, args, DECODER.to_string())
+    }
+
+    /// [`Decoder::start`], named in errors as `what` (which picture it decodes).
+    pub fn named(program: &Path, args: &[OsString], what: String) -> Result<Decoder, MediaError> {
+        let mut proc = spawn_proc(program, args, what, Stdio::null(), Stdio::piped())?;
         match proc.child.stdout.take() {
             Some(out) => Ok(Decoder { proc, out }),
             None => {
@@ -587,7 +629,7 @@ pub fn skip_frames(
             match rx.recv_timeout(POLL) {
                 Ok(Ok(())) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(Err(e)) => {
-                    cause = Some(Cause::Pipe(DECODER, e));
+                    cause = Some(Cause::Pipe(proc.what.clone(), e));
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -600,7 +642,7 @@ pub fn skip_frames(
                 break;
             }
         }
-        if let Some(Cause::Pipe(side, _)) = cause
+        if let Some(Cause::Pipe(side, _)) = &cause
             && let Some(stop) = settle(&mut [&mut *proc], side, PIPE_GRACE, cancel, deadline)
         {
             cause = Some(stop);
@@ -629,7 +671,7 @@ pub fn skip_frames(
         // A decoder that failed by itself explains why its frames ended.
         Cause::Pipe(_, e) | Cause::Painter(_, e) => match own.filter(|s| !s.success()) {
             Some(status) => MediaError::Failed {
-                what: DECODER.to_string(),
+                what: decoder.proc.what.clone(),
                 code: status.code(),
                 stderr: with_signal(&tail, status),
             },
@@ -658,8 +700,8 @@ const KILL_GRACE: Duration = Duration::from_secs(10);
 enum Cause {
     Painter(u64, String),
     /// A pipe broke or a frame count was wrong: the symptom; the status of the process on that
-    /// side (`DECODER` or `ENCODER`) may explain it.
-    Pipe(&'static str, String),
+    /// side (a decoder, by its name, or `ENCODER`) may explain it.
+    Pipe(String, String),
     Timeout,
     Cancelled,
 }
@@ -671,13 +713,14 @@ enum End {
     /// The writer is done, after this many frames.
     Written(u64),
     Painter(u64, String),
-    /// A pipe broke, on the side of `DECODER` (reading) or `ENCODER` (writing).
-    Pipe(&'static str, String),
+    /// A pipe broke, on the side of a decoder (reading, by its name) or `ENCODER` (writing).
+    Pipe(String, String),
 }
 
 struct Proc {
     child: Child,
-    what: &'static str,
+    /// What it does, for errors: `ENCODER`, `DECODER` or a decoder's own name.
+    what: String,
     tail: mpsc::Receiver<String>,
     /// Its status when it ended before Cinecut killed anything.
     own: Option<ExitStatus>,
@@ -687,7 +730,7 @@ struct Proc {
 fn spawn_proc(
     program: &Path,
     args: &[OsString],
-    what: &'static str,
+    what: String,
     stdin: Stdio,
     stdout: Stdio,
 ) -> Result<Proc, MediaError> {
@@ -774,47 +817,61 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8], n: u64) -> Result<bool, String>
 //   stays blocked on its full output, and its owner ends it.
 fn pipe(
     program: &Path,
-    decoder: Option<(&mut Decoder, bool)>,
+    inputs: Vec<Input<'_>>,
     encode: &[OsString],
     frames: Frames,
     limits: Limits,
     cancel: &CancelToken,
     paint: &PaintFn,
 ) -> Result<Piped, MediaError> {
-    let (decoder, last) = match decoder {
-        Some((d, last)) => (Some(d), last),
-        None => (None, true),
-    };
-    // A failure before the frames flow ends the decoder, as any failure of the pipe does.
-    let fail = |decoder: Option<&mut Decoder>, e: MediaError| {
-        if let Some(d) = decoder {
-            d.end();
+    // A failure before the frames flow ends the decoders, as any failure of the pipe does.
+    let fail = |inputs: Vec<Input<'_>>, e: MediaError| {
+        for i in inputs {
+            i.decoder.end();
         }
         Err(e)
     };
-    if frames.bytes_out == 0 || (decoder.is_some() && frames.bytes_in == 0) {
-        return fail(decoder, empty_frames());
+    let given: usize = inputs.iter().map(|i| i.bytes).sum();
+    if frames.bytes_out == 0
+        || (!inputs.is_empty()
+            && (frames.bytes_in == 0
+                || given != frames.bytes_in
+                || inputs.iter().any(|i| i.bytes == 0)))
+    {
+        return fail(inputs, empty_frames());
     }
     let start = Instant::now();
     let deadline = start + limits.timeout;
-    let mut enc = match spawn_proc(program, encode, ENCODER, Stdio::piped(), Stdio::null()) {
+    let mut enc = match spawn_proc(
+        program,
+        encode,
+        ENCODER.to_string(),
+        Stdio::piped(),
+        Stdio::null(),
+    ) {
         Ok(p) => p,
-        Err(e) => return fail(decoder, e),
+        Err(e) => return fail(inputs, e),
     };
     let Some(mut enc_in) = enc.child.stdin.take() else {
         kill_tree(&mut enc.child);
         let _ = enc.child.wait();
-        return fail(decoder, MediaError::Io("missing stdin/stdout pipe".into()));
+        return fail(inputs, MediaError::Io("missing stdin/stdout pipe".into()));
     };
-    // The decoder's process and its output, borrowed apart: the reader thread reads the one, the
-    // watching thread may kill the other.
-    let (dec_proc, decoded) = match decoder {
-        Some(Decoder { proc, out }) => (Some(proc), Some(out)),
-        None => (None, None),
-    };
-    let mut procs: Vec<&mut Proc> = dec_proc.into_iter().collect();
+    // Each decoder's process and its output, borrowed apart: the reader thread reads the one,
+    // the watching thread may kill the other.
+    let mut procs: Vec<&mut Proc> = Vec::new();
+    let mut decoded: Vec<(&mut std::process::ChildStdout, bool, usize, String)> = Vec::new();
+    for i in inputs {
+        let Decoder { proc, out } = i.decoder;
+        decoded.push((out, i.last, i.bytes, proc.what.clone()));
+        procs.push(proc);
+    }
+    // Whether each process is awaited after a success: a decoder that goes on is not.
+    let mut ends: Vec<bool> = decoded.iter().map(|d| d.1).collect();
     procs.push(&mut enc);
-    let decoding = decoded.is_some();
+    ends.push(true);
+    let decoding = !decoded.is_empty();
+    let first_decoder = decoded.first().map(|d| d.3.clone());
 
     let cores = thread::available_parallelism().map_or(2, |n| n.get());
     let workers = frames.threads.clamp(1, cores);
@@ -827,11 +884,7 @@ fn pipe(
         let (work_tx, work_rx) = mpsc::sync_channel::<(u64, Vec<u8>)>(buffers);
         let (done_tx, done_rx) = mpsc::sync_channel::<(u64, Result<Vec<u8>, String>)>(buffers);
         let (end_tx, end_rx) = mpsc::channel::<End>();
-        let bytes_in = if decoded.is_some() {
-            frames.bytes_in
-        } else {
-            0
-        };
+        let bytes_in = if decoding { frames.bytes_in } else { 0 };
         for _ in 0..buffers {
             let _ = in_free_tx.send(vec![0; bytes_in]);
             let _ = out_free_tx.send(vec![0; frames.bytes_out]);
@@ -839,42 +892,54 @@ fn pipe(
         let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
         let out_free_rx = Arc::new(std::sync::Mutex::new(out_free_rx));
 
-        // Reader: whole frames in order, exactly `count`, then end-of-file, unless the decoder
-        // goes on to a later pipe.
+        // Reader: whole frames in order, exactly `count` of each decoder (frame n of every one
+        // of them, one after the other), then end-of-file, unless a decoder goes on to a later
+        // pipe. The first decoder ending early ends the frames, as with one decoder; another one
+        // is the error, which names it.
         let end = end_tx.clone();
         let mut decoded = decoded;
         s.spawn(move || {
             let mut n = 0u64;
-            let r = loop {
+            let named = |j: usize, what: &str, e: String| match j {
+                0 => e,
+                _ => format!("{what}: {e}"),
+            };
+            let r = 'read: loop {
                 if n == frames.count {
-                    let Some(r) = decoded.as_mut().filter(|_| last) else {
-                        break Ok(());
-                    };
-                    let mut more = [0u8; 1];
-                    break match read_frame(r, &mut more, n) {
-                        Ok(false) => Ok(()),
-                        Ok(true) | Err(_) => Err(format!(
-                            "the decoder gave more than {} frames",
-                            frames.count
-                        )),
-                    };
+                    for (j, (r, last, _, what)) in decoded.iter_mut().enumerate() {
+                        if !*last {
+                            continue;
+                        }
+                        let mut more = [0u8; 1];
+                        if !matches!(read_frame(r, &mut more, n), Ok(false)) {
+                            let e = format!("the decoder gave more than {} frames", frames.count);
+                            break 'read Err((what.clone(), named(j, what, e)));
+                        }
+                    }
+                    break Ok(());
                 }
                 let Ok(mut buf) = in_free_rx.recv() else {
                     break Ok(());
                 };
-                if let Some(r) = decoded.as_mut() {
-                    match read_frame(r, &mut buf, n) {
+                let mut at = 0;
+                for (j, (r, _, bytes, what)) in decoded.iter_mut().enumerate() {
+                    match read_frame(r, &mut buf[at..at + *bytes], n) {
                         Ok(true) => {}
-                        Ok(false) => break Ok(()),
-                        Err(e) => break Err(e),
+                        Ok(false) if j == 0 => break 'read Ok(()),
+                        Ok(false) => {
+                            let e = format!("{n} frames instead of {}", frames.count);
+                            break 'read Err((what.clone(), named(j, what, e)));
+                        }
+                        Err(e) => break 'read Err((what.clone(), named(j, what, e))),
                     }
+                    at += *bytes;
                 }
                 if work_tx.send((n, buf)).is_err() {
                     break Ok(());
                 }
                 n += 1;
             };
-            let _ = end.send(r.map_or_else(|e| End::Pipe(DECODER, e), |()| End::Read));
+            let _ = end.send(r.map_or_else(|(what, e)| End::Pipe(what, e), |()| End::Read));
         });
 
         for _ in 0..workers {
@@ -924,7 +989,10 @@ fn pipe(
                 waiting.insert(n, buf);
                 while let Some(buf) = waiting.remove(&next) {
                     if let Err(e) = std::io::Write::write_all(&mut enc_in, &buf) {
-                        break 'run End::Pipe(ENCODER, format!("writing frame {next}: {e}"));
+                        break 'run End::Pipe(
+                            ENCODER.to_string(),
+                            format!("writing frame {next}: {e}"),
+                        );
                     }
                     next += 1;
                     let _ = out_free_tx.send(buf);
@@ -961,8 +1029,8 @@ fn pipe(
         }
         let written = written.unwrap_or(0);
         if cause.is_none() && written != frames.count {
-            // The frames ended early: the decoder's side (or, without one, the encoder's).
-            let side = if decoding { DECODER } else { ENCODER };
+            // The frames ended early: the first decoder's side (or, without one, the encoder's).
+            let side = first_decoder.clone().unwrap_or_else(|| ENCODER.to_string());
             cause = Some(Cause::Pipe(
                 side,
                 format!("{written} frames instead of {}", frames.count),
@@ -970,7 +1038,7 @@ fn pipe(
         }
         // A process that ended by itself explains a broken pipe: give it a moment to be seen
         // ended before the others are killed.
-        if let Some(Cause::Pipe(side, _)) = cause
+        if let Some(Cause::Pipe(side, _)) = &cause
             && let Some(stop) = settle(&mut procs, side, PIPE_GRACE, cancel, deadline)
         {
             cause = Some(stop);
@@ -983,10 +1051,13 @@ fn pipe(
 
     // Every thread has ended; the processes end on their own or were killed. A decoder that goes
     // on to a later pipe is not awaited unless the pipe failed.
-    let awaited = |p: &Proc, killed: Option<Instant>| killed.is_some() || last || p.what != DECODER;
+    let awaited = |k: usize, killed: Option<Instant>| killed.is_some() || ends[k];
     loop {
         let mut running = false;
-        for p in procs.iter_mut().filter(|p| !p.done && awaited(p, killed)) {
+        for (k, p) in procs.iter_mut().enumerate() {
+            if p.done || !awaited(k, killed) {
+                continue;
+            }
             match p.child.try_wait() {
                 Ok(Some(s)) => {
                     p.done = true;
@@ -999,7 +1070,7 @@ fn pipe(
                     kill_tree(&mut p.child);
                     let _ = p.child.wait();
                     p.done = true;
-                    cause.get_or_insert(Cause::Pipe(p.what, e.to_string()));
+                    cause.get_or_insert(Cause::Pipe(p.what.clone(), e.to_string()));
                 }
             }
         }
@@ -1029,34 +1100,32 @@ fn pipe(
         STDERR_GRACE
     };
     // A decoder that goes on has no tail yet: its stderr is read until it ends.
-    let tails: Vec<String> = procs
-        .iter()
-        .map(|p| {
-            if awaited(p, killed) {
+    let tails: Vec<String> = (procs.iter().enumerate())
+        .map(|(k, p)| {
+            if awaited(k, killed) {
                 p.tail.recv_timeout(grace).unwrap_or_default()
             } else {
                 String::new()
             }
         })
         .collect();
-    // The first process that failed, in the order started, the one doing `first` before the other.
+    // The first process that failed, in the order started, the one doing `first` before the others.
     let failure = |first: Option<&str>| {
         let mut order: Vec<(&Proc, &String)> = procs.iter().map(|p| &**p).zip(&tails).collect();
-        order.sort_by_key(|(p, _)| Some(p.what) != first);
+        order.sort_by_key(|(p, _)| Some(p.what.as_str()) != first);
         order.into_iter().find_map(|(p, tail)| {
             let s = p.own.filter(|s| !s.success())?;
             Some(MediaError::Failed {
-                what: p.what.to_string(),
+                what: p.what.clone(),
                 code: s.code(),
                 stderr: with_signal(tail, s),
             })
         })
     };
-    let tail_of = |what: &str| {
-        procs
-            .iter()
-            .zip(&tails)
-            .find(|(p, _)| p.what == what)
+    // The tail of the first decoder, or of the encoder.
+    let tail_of = |decoder: bool| {
+        (procs.iter().zip(&tails))
+            .find(|(p, _)| (p.what == ENCODER) != decoder)
             .map(|(_, t)| t.clone())
             .unwrap_or_default()
     };
@@ -1078,12 +1147,12 @@ fn pipe(
         }),
         // A process that failed by itself explains the broken pipe it left behind: the one on
         // that side of it first.
-        Some(Cause::Pipe(side, e)) => Err(failure(Some(side)).unwrap_or(MediaError::Io(e))),
+        Some(Cause::Pipe(side, e)) => Err(failure(Some(&side)).unwrap_or(MediaError::Io(e))),
         None => match failure(None) {
             Some(f) => Err(f),
             None => Ok(Piped {
-                decoder_tail: tail_of(DECODER),
-                encoder_tail: tail_of(ENCODER),
+                decoder_tail: tail_of(true),
+                encoder_tail: tail_of(false),
             }),
         },
     }
@@ -1527,6 +1596,91 @@ mod tests {
             r.err(),
             Some(MediaError::Io("40 frames instead of 41".into()))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Several decoders, each a picture of its own: frame n of every one of them, one after the
+    /// other, in each frame of the painter, whatever their sizes. One that ends early is the
+    /// error by its name, without waiting for the others; one that writes nothing until the end
+    /// does not hold the pipe up; a decoder that goes on gives the next pipe its frames.
+    #[test]
+    fn several_decoders_are_read_side_by_side() {
+        let dir = scratch("inputs");
+        let none = CancelToken::new();
+        let file = dir.join("out.raw");
+        let (p, enc) = sh(&format!("cat > '{}'", file.display()));
+        // 8 bytes of k, then 4 bytes of 100 + k: summed into an 8-byte frame.
+        let sum = |_: u64, input: Option<&[u8]>, out: &mut [u8]| {
+            let input = input.ok_or("no input")?;
+            if input.len() != 12 {
+                return Err(format!("{} bytes", input.len()));
+            }
+            for (o, i) in out.iter_mut().zip(&input[..8]) {
+                *o = i.wrapping_add(input[8]);
+            }
+            Ok(())
+        };
+        let small = |n: usize, plus: usize| {
+            let mut s = String::from("printf '");
+            for k in 0..n {
+                for _ in 0..4 {
+                    s.push_str(&format!("\\{:03o}", (k + plus) % 256));
+                }
+            }
+            s.push('\'');
+            s
+        };
+        let two = Frames {
+            count: 20,
+            bytes_in: 12,
+            bytes_out: 8,
+            threads: 3,
+        };
+        let run = |second: &str, name: &str| {
+            let mut a = Decoder::start(&p, &sh(&frames_script(20)).1).unwrap();
+            let mut b = Decoder::named(&p, &sh(second).1, name.to_string()).unwrap();
+            let inputs = vec![
+                Input {
+                    decoder: &mut a,
+                    last: true,
+                    bytes: 8,
+                },
+                Input {
+                    decoder: &mut b,
+                    last: true,
+                    bytes: 4,
+                },
+            ];
+            run_inputs(&p, inputs, &enc, two, Limits::secs(10), &none, &sum)
+        };
+        run(&small(20, 100), "decoding clip 'b'").unwrap();
+        let want: Vec<u8> = (0..20u8).flat_map(|k| [2 * k + 100; 8]).collect();
+        assert_eq!(std::fs::read(&file).unwrap(), want);
+        // Slow to start: all its frames at the end.
+        run(
+            &format!("sleep 0.3; {}", small(20, 100)),
+            "decoding clip 'b'",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), want);
+        // Short: the error names it.
+        let e = run(&small(12, 100), "decoding clip 'b'").unwrap_err();
+        let short = "decoding clip 'b': 12 frames instead of 20";
+        assert_eq!(e, MediaError::Io(short.into()), "{e}");
+        let e = run(&format!("{}; exit 3", small(12, 100)), "decoding clip 'b'").unwrap_err();
+        assert!(
+            matches!(&e, MediaError::Failed { what, code: Some(3), .. } if what == "decoding clip 'b'"),
+            "{e:?}"
+        );
+        // Sizes that do not add up are an error before anything starts.
+        let mut a = Decoder::start(&p, &sh(&frames_script(20)).1).unwrap();
+        let inputs = vec![Input {
+            decoder: &mut a,
+            last: true,
+            bytes: 8,
+        }];
+        let e = run_inputs(&p, inputs, &enc, two, Limits::secs(10), &none, &sum).unwrap_err();
+        assert_eq!(e, empty_frames());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

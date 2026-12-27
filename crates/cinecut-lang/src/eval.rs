@@ -244,8 +244,13 @@ enum Val {
     Asset(String),
     Clip(ClipVal),
     Gap(Time),
-    /// A dissolve of the given length, placed between two clips by timeline()/append()/insert().
-    Transition(TransitionKind, Time),
+    /// A dissolve of the given length, placed between two clips by timeline()/append()/insert();
+    /// with an effect, the effect draws its picture.
+    Transition(
+        TransitionKind,
+        Time,
+        Option<Box<cinecut_model::effect::EffectUse>>,
+    ),
     Ann(String),
     /// A title (by id) on the T1 track.
     Title(String),
@@ -615,7 +620,13 @@ impl Ev<'_> {
             Val::Bool(b) => Some(format!("{label} = {b}")),
             Val::Clip(c) => Some(format!("{label} = {}", self.clip_summary(&c.clip))),
             Val::Gap(t) => Some(format!("{label} = gap({t})")),
-            Val::Transition(k, t) => Some(format!("{label} = {}", transition_call(*k, *t))),
+            Val::Transition(k, t, e) => Some(format!(
+                "{label} = {}",
+                match e {
+                    Some(u) => transition_effect_call(u, *t),
+                    None => transition_call(*k, *t),
+                }
+            )),
             Val::List(l) => Some(format!("{label} = list of {}", l.len())),
             Val::At(a) => Some(format!(
                 "{label} = {}({}){}",
@@ -1176,7 +1187,7 @@ impl Ev<'_> {
                 }
                 let kind = TransitionKind::parse(&format!("{}_{which}", call.name))
                     .ok_or_else(|| LangError::new(wsp, "unknown transition"))?;
-                Ok(Val::Transition(kind, t))
+                Ok(Val::Transition(kind, t, None))
             }
             "gap" | "dissolve" => {
                 a.check(1, &["dur"])?;
@@ -1191,7 +1202,7 @@ impl Ev<'_> {
                 Ok(if call.name == "gap" {
                     Val::Gap(t)
                 } else {
-                    Val::Transition(TransitionKind::Dissolve, t)
+                    Val::Transition(TransitionKind::Dissolve, t, None)
                 })
             }
             "timeline" | "append" => {
@@ -2138,7 +2149,11 @@ impl Ev<'_> {
                 }
             }
             Val::Gap(t) => out.push(Item::Gap { duration: t }),
-            Val::Transition(kind, t) => out.push(Item::Transition { kind, duration: t }),
+            Val::Transition(kind, t, effect) => out.push(Item::Transition {
+                kind,
+                duration: t,
+                effect,
+            }),
             Val::Seq(id) => out.push(Item::Sequence { sequence: id }),
             Val::Clip(cv) => {
                 let id = match cv.id {
@@ -2196,8 +2211,8 @@ impl Ev<'_> {
     }
 
     fn delete(&mut self, name: &str, sp: Span) -> Result<(), LangError> {
-        if self.p.clips.remove(name).is_some() {
-            self.p.remove_clip_uses(name);
+        // Its uses go with it: on tracks, and the effects that show it.
+        if self.p.delete_clip(name) {
             return Ok(());
         }
         if self.p.titles.remove(name).is_some() {
@@ -3023,6 +3038,16 @@ impl Ev<'_> {
                 ));
             }
         };
+        let shown = self.p.shown_by(&id);
+        if !shown.is_empty() {
+            return Err(LangError::new(
+                sp,
+                format!(
+                    "clip '{id}' is shown by {}, which shows it whole: give it the part it should show, {id} | trim(…)",
+                    shown.join(", ")
+                ),
+            ));
+        }
         let (tv, tsp) = a.req(1, "at")?;
         let at = self.to_time(&tv, tsp, "split point (time from the clip's start)")?;
         let fps = self.fps();
@@ -3629,6 +3654,16 @@ pub fn parse_clock(text: &str) -> Result<Time, String> {
 }
 
 /// A transition as the call that makes it: `dissolve(0.5s)`, `dip(0.5s, color="white")`.
+/// A transition drawn by an effect as Cine-Pipe: `reveal(dur=0.5s, color="white")`.
+pub(crate) fn transition_effect_call(u: &cinecut_model::effect::EffectUse, t: Time) -> String {
+    let args = cinecut_model::effect::args_text(&u.args);
+    if args.is_empty() {
+        format!("{}(dur={t})", u.effect)
+    } else {
+        format!("{}(dur={t}, {args})", u.effect)
+    }
+}
+
 pub(crate) fn transition_call(kind: TransitionKind, t: Time) -> String {
     match kind.name().split_once('_') {
         None => format!("{}({t})", kind.name()),

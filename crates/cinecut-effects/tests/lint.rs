@@ -62,6 +62,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
         }],
         look: None,
         crop: [0.0; 4],
+        clips: Vec::new(),
     }
 }
 
@@ -139,7 +140,8 @@ fn texts_are_measured_in_the_pixels_of_the_frame() {
         f.effects,
         vec![Part {
             shows: Shows::Something,
-            outside: None
+            outside: None,
+            inputs: Vec::new(),
         }]
     );
     assert_eq!(f.source, None);
@@ -167,6 +169,7 @@ fn a_drawn_source_is_measured_where_its_crop_places_it() {
         Some(Part {
             shows: Shows::Something,
             outside: Some([280.0, 20.0, 100.0, 20.0]),
+            inputs: Vec::new(),
         })
     );
     assert_eq!(f.effects[0].shows, Shows::PictureOnly);
@@ -217,6 +220,7 @@ fn what_each_part_shows() {
     let part = |shows| Part {
         shows,
         outside: None,
+        inputs: Vec::new(),
     };
     assert_eq!(
         shows(&[("same", "effect same() {\n  picture\n}")]),
@@ -246,6 +250,7 @@ fn what_each_part_shows() {
         vec![Part {
             shows: Shows::Nothing,
             outside: Some([-50.0, 10.0, 470.0, 200.0]),
+            inputs: Vec::new(),
         }]
     );
     // A filter can draw from nothing: its region counts.

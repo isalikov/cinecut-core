@@ -6,7 +6,7 @@ use crate::{Engine, Reply};
 use cinecut_media::CancelToken;
 use cinecut_media::proxy::{PROXY_VERSION, make_proxy, proxy_size};
 use cinecut_model::Project;
-use cinecut_model::plan::{RenderPlan, SegmentSource, SourcePicture, source_picture};
+use cinecut_model::plan::{Paint, RenderPlan, SegmentSource, SourcePicture, source_picture};
 use cinecut_model::project::Asset;
 use std::path::PathBuf;
 
@@ -100,22 +100,32 @@ impl Engine {
     }
 
     /// Point a preview plan's sources at their proxies (already converted: no picture
-    /// conversion left), those of its paints too: their inputs get the proxy's size and a
-    /// fingerprint that says it is a proxy, so that a picture painted from a proxy has a key of
-    /// its own and never stands in for one painted from the original. Returns how many inputs
-    /// read a proxy.
+    /// conversion left), those of its paints and of the clips they show too: their inputs get
+    /// the proxy's size and a fingerprint that says it is a proxy, so that a picture painted from
+    /// a proxy has a key of its own and never stands in for one painted from the original.
+    /// Returns how many inputs read a proxy (a shown clip is one of its own).
     pub(crate) fn use_proxies(&self, p: &Project, plan: &mut RenderPlan) -> usize {
-        for paint in plan.paints_mut() {
+        // The footage of a paint and of the clips it shows; counts the shown clips' (the
+        // paint's own footage is the segment's or the overlay's, counted below).
+        fn proxied(e: &Engine, p: &Project, paint: &mut Paint, shown: bool) -> usize {
+            let mut n = 0;
             for input in &mut paint.inputs {
-                if let Some(proxy) = p.assets.get(&input.asset).and_then(|a| self.proxy_of(a)) {
+                if let Some(proxy) = p.assets.get(&input.asset).and_then(|a| e.proxy_of(a)) {
                     input.path = proxy.to_string_lossy().into_owned();
                     input.picture = SourcePicture::default();
                     input.size = proxy_size(input.size);
                     input.fingerprint = format!("proxy-{}:{}", input.size.1, input.fingerprint);
+                    n += usize::from(shown);
                 }
             }
+            for c in &mut paint.clips {
+                n += proxied(e, p, &mut c.paint, true);
+            }
+            n
         }
-        let mut n = 0;
+        let mut n: usize = (plan.paints_mut())
+            .map(|paint| proxied(self, p, paint, false))
+            .sum();
         for seg in &mut plan.segments {
             if let SegmentSource::Media {
                 asset,

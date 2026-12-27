@@ -22,6 +22,10 @@
 //!
 //! Time inside a clip (`pace`): a clip with speed keys or freezes is written as version 3, which
 //! 0.6.0 refuses; its length and source mapping come from its `Pace`.
+//!
+//! Two pictures: an effect may show other clips, given by name as arguments (`FxValue::Clip`: a
+//! split screen), and a transition may be drawn by an effect (`Item::Transition::effect`, which
+//! shows `from` and `to`). A project with either is version 3 too.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::pace::{Freeze, Pace, SpeedKey};
@@ -1037,6 +1041,11 @@ pub enum Item {
     Transition {
         kind: TransitionKind,
         duration: Time,
+        /// An effect that draws the overlap from the outgoing clip (`from`) and the incoming one
+        /// (`to`) instead of `kind` (a dissolve then): the sound and everything else stay those
+        /// of a dissolve of `duration`. Written only when set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<Box<EffectUse>>,
     },
     /// A title shown from timeline time `at` (text tracks only).
     Title {
@@ -1261,6 +1270,8 @@ pub enum PlacedKind {
         kind: TransitionKind,
         from: String,
         to: String,
+        /// The effect that draws it, if any (`Item::Transition::effect`).
+        effect: Option<Box<EffectUse>>,
     },
 }
 
@@ -1424,6 +1435,138 @@ impl Project {
         self.version = self.format_version();
     }
 
+    /// The clips that `c` shows besides its own picture, each with the effect that shows it
+    /// (`Some(i)`: `c.fx[i]`; `None`: the effect that draws its source) and the parameter: the
+    /// clip values among their arguments.
+    pub fn inputs_of<'a>(&'a self, c: &'a Clip) -> Vec<(Option<usize>, &'a str, &'a str)> {
+        let mut out = Vec::new();
+        if let Some(d) = self.assets.get(&c.asset).and_then(|a| a.drawing.as_deref()) {
+            out.extend((d.args.iter()).filter_map(|(k, v)| Some((None, k.as_str(), v.clip()?))));
+        }
+        for (i, u) in c.fx.iter().enumerate() {
+            out.extend((u.args.iter()).filter_map(|(k, v)| Some((Some(i), k.as_str(), v.clip()?))));
+        }
+        out
+    }
+
+    /// The effects that draw V1 transitions, on V1 and in sequences.
+    pub fn transition_effects(&self) -> impl Iterator<Item = &EffectUse> {
+        (std::iter::once(&self.main_track().items).chain(self.sequences.values()))
+            .flat_map(|items| items.iter())
+            .filter_map(|i| match i {
+                Item::Transition {
+                    effect: Some(u), ..
+                } => Some(&**u),
+                _ => None,
+            })
+    }
+
+    /// True when an effect shows other clips or draws a transition (format version 3).
+    pub fn has_two_pictures(&self) -> bool {
+        let shows =
+            |args: &BTreeMap<String, crate::fx::FxValue>| args.values().any(|v| v.clip().is_some());
+        self.transition_effects().next().is_some()
+            || (self.clips.values()).any(|c| c.fx.iter().any(|u| shows(&u.args)))
+            || (self.assets.values()).any(|a| a.drawing.as_deref().is_some_and(|d| shows(&d.args)))
+    }
+
+    /// The clips a render shows: those on the video tracks, every clip their effects show, through
+    /// `effect::MAX_INPUT_DEPTH` levels, and the clips the effects of V1 transitions show. Each
+    /// once.
+    pub fn shown_clips(&self) -> BTreeSet<&str> {
+        let known = |id: &str| self.clips.get_key_value(id).map(|(k, _)| k.as_str());
+        let mut level: Vec<&str> = (self.layout().into_iter())
+            .filter_map(|x| match x.kind {
+                PlacedKind::Clip { clip, .. } => known(&clip),
+                _ => None,
+            })
+            .collect();
+        level.extend(self.overlay_layout().iter().filter_map(|o| known(&o.clip)));
+        level.extend(
+            (self.transition_effects())
+                .flat_map(|u| u.args.values().filter_map(|v| known(v.clip()?))),
+        );
+        let mut out = BTreeSet::new();
+        for depth in 0..=crate::effect::MAX_INPUT_DEPTH {
+            let mut next = Vec::new();
+            for id in level {
+                if !out.insert(id) || depth == crate::effect::MAX_INPUT_DEPTH {
+                    continue;
+                }
+                if let Some(c) = self.clips.get(id) {
+                    next.extend(
+                        self.inputs_of(c)
+                            .into_iter()
+                            .filter_map(|(_, _, x)| known(x)),
+                    );
+                }
+            }
+            level = next;
+        }
+        out
+    }
+
+    /// The effects that show clip `id`: (clip, effect index; `None` for its drawn source) and the
+    /// V1 transitions, for messages.
+    pub fn shown_by(&self, id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in self.clips.values() {
+            for (i, _, x) in self.inputs_of(c) {
+                if x == id {
+                    out.push(match i {
+                        Some(i) => format!("{} on clip '{}'", c.fx[i].effect, c.id),
+                        None => format!("the drawing of clip '{}'", c.id),
+                    });
+                }
+            }
+        }
+        for u in self.transition_effects() {
+            if u.args.values().any(|v| v.clip() == Some(id)) {
+                out.push(format!("the transition {}", u.effect));
+            }
+        }
+        out.dedup();
+        out
+    }
+
+    /// Deletes clip `id` with its uses: its items on the tracks (`remove_clip_uses`), the effects
+    /// that show it (taken off their clips; a transition's, which then stays a dissolve of its
+    /// length) and the clips whose drawn source shows it, deleted in turn. False when there is no
+    /// clip `id`.
+    pub fn delete_clip(&mut self, id: &str) -> bool {
+        if self.clips.remove(id).is_none() {
+            return false;
+        }
+        self.remove_clip_uses(id);
+        let shows = |args: &BTreeMap<String, crate::fx::FxValue>| {
+            args.values().any(|v| v.clip() == Some(id))
+        };
+        for c in self.clips.values_mut() {
+            c.fx.retain(|u| !shows(&u.args));
+        }
+        let v1 = self.timeline.tracks.first_mut().map(|t| &mut t.items);
+        for items in v1.into_iter().chain(self.sequences.values_mut()) {
+            for it in items.iter_mut() {
+                if let Item::Transition { effect, .. } = it
+                    && effect.as_ref().is_some_and(|u| shows(&u.args))
+                {
+                    *effect = None;
+                }
+            }
+        }
+        let drawn: Vec<String> = (self.clips.values())
+            .filter(|c| {
+                (self.assets.get(&c.asset).and_then(|a| a.drawing.as_deref()))
+                    .is_some_and(|d| shows(&d.args))
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        for c in drawn {
+            self.delete_clip(&c);
+        }
+        true
+    }
+
     /// True when Cinecut computes the clip's picture before the render: its source is drawn or
     /// it has effects (`plan::Paint`).
     pub fn is_painted(&self, clip: &Clip) -> bool {
@@ -1443,10 +1586,10 @@ impl Project {
     }
 
     /// The format version the project is written with: 3 when a clip has speed keys or freezes,
-    /// 2 when it has a drawing or an effect, otherwise 1, so files without them stay byte for byte
-    /// what 0.5.0 and 0.6.0 wrote.
+    /// or an effect shows other clips or draws a transition; 2 when it has a drawing or an effect,
+    /// otherwise 1, so files without them stay byte for byte what 0.5.0 and 0.6.0 wrote.
     pub fn format_version(&self) -> u32 {
-        if self.clips.values().any(Clip::is_paced) {
+        if self.clips.values().any(Clip::is_paced) || self.has_two_pictures() {
             return 3;
         }
         let v2 = !self.effects.is_empty()
@@ -1722,7 +1865,11 @@ impl Project {
                 // Positioned items belong to audio/text tracks; validation reports them on V1.
                 // Sequences are already expanded.
                 Item::Placed { .. } | Item::Title { .. } | Item::Sequence { .. } => {}
-                Item::Transition { kind, duration } => {
+                Item::Transition {
+                    kind,
+                    duration,
+                    effect,
+                } => {
                     let prev = match (j.checked_sub(1).map(|i| items[i]), out.last()) {
                         (Some(Item::Clip { .. }), Some(p))
                             if last_pos.map(|l| l + 1) == Some(j) =>
@@ -1761,6 +1908,7 @@ impl Project {
                             kind: *kind,
                             from,
                             to,
+                            effect: effect.clone(),
                         },
                     });
                     last_pos = Some(j);
@@ -2184,6 +2332,7 @@ mod tests {
         let dissolve = |ms| Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: Time::from_millis(ms),
+            effect: None,
         };
         p.main_track_mut().items = vec![
             Item::Clip { clip: "c1".into() },
@@ -2201,7 +2350,8 @@ mod tests {
             PlacedKind::Transition {
                 kind: TransitionKind::Dissolve,
                 from: "c1".into(),
-                to: "c2".into()
+                to: "c2".into(),
+                effect: None,
             }
         );
         assert_eq!(l[1].label(), "dissolve");

@@ -248,7 +248,13 @@ impl Painters for Test {
 }
 
 impl Painter for One<'_> {
-    fn paint(&self, n: i64, picture: Option<Picture>, out: &mut [u8]) -> Result<(), String> {
+    fn paint(
+        &self,
+        n: i64,
+        picture: Option<Picture>,
+        _shown: &[Picture],
+        out: &mut [u8],
+    ) -> Result<(), String> {
         self.t.calls.fetch_add(1, Ordering::Relaxed);
         assert_eq!(out.len(), frame_len(self.size, self.alpha));
         if let Some(p) = &picture {
@@ -445,6 +451,7 @@ fn copying_the_picture_on_v1_changes_nothing() {
         Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: ms(200),
+            effect: None,
         },
         Item::Clip { clip: "y".into() },
     ];
@@ -642,6 +649,7 @@ fn coded(b: &Backend, dir: &Path) -> Project {
         Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: ms(200),
+            effect: None,
         },
         Item::Clip {
             clip: "card".into(),
@@ -1297,6 +1305,7 @@ fn unseekable(b: &Backend, dir: &Path, dissolve: bool) -> Project {
         items.push(Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: ms(200),
+            effect: None,
         });
     }
     items.push(Item::Clip { clip: "w".into() });

@@ -135,6 +135,7 @@ fn film() -> Project {
         Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: Rate::fps(30).frames_to_time(10),
+            effect: None,
         },
         Item::Clip {
             clip: "card".into(),
@@ -1268,4 +1269,219 @@ fn a_clip_alone_is_planned_as_on_its_track_without_the_rest() {
 
     let missing = clip_alone(&p, "nope", false, (0, 1)).expect_err("no such clip");
     assert_eq!(missing[0].code, "UNKNOWN_CLIP");
+}
+
+/// Two pictures: `both` (clip `a` with effect `side`) shows `take`, the transition `reveal` goes
+/// from `both` to `c2` over 10 frames.
+fn two() -> Project {
+    let mut p = film();
+    p.effects.insert(
+        "side".into(),
+        EffectDef::new("effect side(right) {\n  picture | transform(scale=0.5, pos=(0.25, 0.5))\n  right | transform(scale=0.5, pos=(0.75, 0.5))\n}"),
+    );
+    p.effects.insert(
+        "reveal".into(),
+        EffectDef::new("effect reveal() {\n  from\n  to | opacity(p)\n}"),
+    );
+    let take = Clip::new("take", "b", Time::from_secs(5), Time::from_secs(6));
+    let mut both = Clip::new("both", "a", Time::from_secs(30), Time::from_secs(32));
+    both.fx = vec![EffectUse::new(
+        "side",
+        args(&[("right", FxValue::Clip("take".into()))]),
+    )];
+    for c in [take, both] {
+        p.clips.insert(c.id.clone(), c);
+    }
+    p.main_track_mut().items = vec![
+        Item::Clip {
+            clip: "both".into(),
+        },
+        Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: Rate::fps(30).frames_to_time(10),
+            effect: Some(Box::new(EffectUse::new("reveal", BTreeMap::new()))),
+        },
+        Item::Clip { clip: "c2".into() },
+    ];
+    p
+}
+
+#[test]
+fn a_clip_shown_by_an_effect_is_painted_with_it_and_keyed() {
+    let p = two();
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    assert_eq!(p.format_version(), 3);
+    let json = p.to_json();
+    assert!(json.contains("\"version\": 3"));
+    let back = Project::from_json(&json).unwrap();
+    assert!(back.to_json() == json, "reads back as written");
+    let whole = plan(&p, None).unwrap();
+    let both = whole.segments[0].paint.as_deref().unwrap();
+    assert_eq!(both.clips.len(), 1);
+    let right = &both.clips[0];
+    assert_eq!(
+        (right.name.as_str(), right.of, right.start),
+        ("right", Some(0), 0)
+    );
+    assert_eq!(right.paint.clip, "take");
+    assert_eq!(right.paint.clip_frames, 30);
+    let shown = both.shown_footage();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].start, shown[0].last), (0, 29));
+    // What decides a pixel of the shown clip is in the key; nothing else is.
+    let key = both.key();
+    let keyed = |change: Change| {
+        let mut q = two();
+        change(&mut q);
+        let plan = plan(&q, None).unwrap();
+        plan.segments[0].paint.as_deref().unwrap().key()
+    };
+    let moved: Change = &|q| q.clips.get_mut("take").unwrap().src_in = Time::from_secs(4);
+    assert_ne!(keyed(moved), key, "the shown clip's in point");
+    let graded: Change = &|q| q.clips.get_mut("take").unwrap().look = grade(0.5);
+    assert_ne!(keyed(graded), key, "its look");
+    let faded: Change = &|q| q.clips.get_mut("take").unwrap().fade_in = ms(200);
+    assert_eq!(keyed(faded), key, "fades do not take part");
+    let other: Change = &|q| q.clips.get_mut("c1").unwrap().src_in = ms(100);
+    assert_eq!(keyed(other), key);
+    // A paint that shows no clip keeps its key: no field for clips.
+    let c2 = whole.segments.last().unwrap().paint.as_deref().unwrap();
+    assert!(!c2.key().contains("clips"), "{}", c2.key());
+}
+
+#[test]
+fn a_transition_drawn_by_an_effect_overlaps_as_its_dissolve() {
+    let p = two();
+    let mut d = two();
+    d.main_track_mut().items[1] = Item::Transition {
+        kind: TransitionKind::Dissolve,
+        duration: Rate::fps(30).frames_to_time(10),
+        effect: None,
+    };
+    let (a, b) = (plan(&p, None).unwrap(), plan(&d, None).unwrap());
+    let frames = |x: &RenderPlan| -> Vec<(i64, i64, i64)> {
+        (x.segments.iter())
+            .map(|s| (s.timeline_start, s.frames, s.dissolve_in))
+            .collect()
+    };
+    assert_eq!(frames(&a), frames(&b));
+    assert_eq!(a.total_frames, b.total_frames);
+    assert!(b.segments.iter().all(|s| s.overlap.is_none()));
+    let t = a.segments[1].overlap.as_deref().unwrap();
+    assert_eq!((t.clip.as_str(), t.clip_frames), ("both -> c2", 10));
+    let ends: Vec<(&str, i64, &str)> = (t.clips.iter())
+        .map(|c| (c.name.as_str(), c.start, c.paint.clip.as_str()))
+        .collect();
+    assert_eq!(ends, [("from", 50, "both"), ("to", 0, "c2")]);
+    // `from` is shown with its own effects, and the clip they show.
+    assert_eq!(t.clips[0].paint.clips[0].paint.clip, "take");
+    assert_eq!(
+        a.inputs(),
+        b.inputs() + 1,
+        "the painted transition is one input more"
+    );
+    // A range that starts inside the transition holds all of it.
+    let inside = plan(&p, Some((55, 70))).unwrap();
+    assert_eq!(inside.pre_roll, 5);
+    assert_eq!(
+        inside.segments[1].overlap.as_deref().map(Paint::key),
+        Some(t.key())
+    );
+    // A plain dissolve keeps its JSON: no `effect`.
+    let json = d.to_json();
+    assert!(!json.contains("\"effect\": null"), "{json}");
+    assert!(p.to_json().contains("\"reveal\""));
+}
+
+#[test]
+fn deleting_a_clip_takes_off_what_shows_it() {
+    let mut p = two();
+    p.main_track_mut().items[1] = Item::Transition {
+        kind: TransitionKind::Dissolve,
+        duration: Rate::fps(30).frames_to_time(10),
+        effect: Some(Box::new(EffectUse::new(
+            "reveal",
+            args(&[("by", FxValue::Clip("take".into()))]),
+        ))),
+    };
+    assert_eq!(p.shown_by("take").len(), 2, "{:?}", p.shown_by("take"));
+    assert!(p.delete_clip("take"));
+    assert!(p.clips["both"].fx.is_empty());
+    assert!(matches!(
+        &p.main_track().items[1],
+        Item::Transition { effect: None, .. }
+    ));
+    assert!(p.shown_clips().contains("both"));
+    assert!(!p.has_two_pictures());
+    assert_eq!(p.format_version(), 2, "drawings and effects only");
+    // A drawn transition alone is version 3 too.
+    let mut q = two();
+    q.clips.get_mut("both").unwrap().fx.clear();
+    assert_eq!(q.format_version(), 3);
+}
+
+#[test]
+fn shown_clips_are_bounded_in_depth_and_number() {
+    let errors = |p: &Project| -> Vec<String> {
+        (validate::validate(p).into_iter())
+            .filter(|d| d.severity == validate::Severity::Error)
+            .map(|d| d.message)
+            .collect()
+    };
+    let shows = |x: &str| EffectUse::new("side", args(&[("right", FxValue::Clip(x.into()))]));
+    // A chain: both -> n1 -> n2 -> n3 -> n4, one level too deep.
+    let mut p = two();
+    for k in 1..=4 {
+        let mut c = Clip::new(format!("n{k}"), "b", Time::ZERO, Time::from_secs(1));
+        if k < 4 {
+            c.fx = vec![shows(&format!("n{}", k + 1))];
+        }
+        p.clips.insert(c.id.clone(), c);
+    }
+    p.clips.get_mut("both").unwrap().fx = vec![shows("n1")];
+    let e = errors(&p);
+    assert!(
+        e.iter()
+            .any(|m| m
+                .contains("shown clips nest deeper than 3 levels: both -> n1 -> n2 -> n3 -> n4")),
+        "{e:?}"
+    );
+    p.clips.get_mut("n3").unwrap().fx.clear();
+    assert!(errors(&p).is_empty(), "{:?}", errors(&p));
+    // Nine clips in all through three effects of three clips each.
+    let mut p = two();
+    p.effects.insert(
+        "three".into(),
+        EffectDef::new("effect three(x, y, z) {\n  picture\n  x\n  y\n  z\n}"),
+    );
+    let mut fx = Vec::new();
+    for e in 0..3 {
+        let mut a = BTreeMap::new();
+        for (i, name) in ["x", "y", "z"].iter().enumerate() {
+            let id = format!("m{}", 3 * e + i);
+            p.clips.insert(
+                id.clone(),
+                Clip::new(&id, "b", Time::ZERO, Time::from_secs(1)),
+            );
+            a.insert(name.to_string(), FxValue::Clip(id));
+        }
+        fx.push(EffectUse::new("three", a));
+    }
+    p.clips.get_mut("both").unwrap().fx = fx;
+    let e = errors(&p);
+    assert!(
+        e.iter()
+            .any(|m| m
+                .contains("clip 'both' shows 9 clips through its effects and theirs, more than 8")),
+        "{e:?}"
+    );
+    // Clips that show each other.
+    let mut p = two();
+    p.clips.get_mut("take").unwrap().fx = vec![shows("both")];
+    let e = errors(&p);
+    assert!(
+        e.iter()
+            .any(|m| m.contains("clips show each other: both -> take -> both")),
+        "{e:?}"
+    );
 }

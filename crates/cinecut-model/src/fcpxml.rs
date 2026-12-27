@@ -213,21 +213,33 @@ pub fn to_fcpxml(p: &Project) -> String {
                 notes: Vec::new(),
                 attached: Vec::new(),
             }),
-            PlacedKind::Transition { kind, .. } => transitions.push((
-                spine.len(),
-                format!(
-                    // Other kinds keep their timing and name; NLEs draw them as their default
-                    // (cross dissolve) transition.
-                    "<transition name=\"{}\" offset=\"{}\" duration=\"{}\"/>",
-                    if *kind == TransitionKind::Dissolve {
-                        "Cross Dissolve"
-                    } else {
-                        kind.name()
-                    },
-                    secs(f(x.start)),
-                    secs(f(x.frames))
-                ),
-            )),
+            PlacedKind::Transition {
+                kind, effect, to, ..
+            } => {
+                // One drawn by an effect is a cross dissolve of its length here; a note on the
+                // clip it leaves names the effect.
+                if let (Some(u), Some(s)) = (effect, spine.last_mut()) {
+                    s.notes.push(format!(
+                        "Cinecut transition into {to}: {} (written as a cross dissolve)",
+                        u.call()
+                    ));
+                }
+                transitions.push((
+                    spine.len(),
+                    format!(
+                        // Other kinds keep their timing and name; NLEs draw them as their default
+                        // (cross dissolve) transition.
+                        "<transition name=\"{}\" offset=\"{}\" duration=\"{}\"/>",
+                        if *kind == TransitionKind::Dissolve {
+                            "Cross Dissolve"
+                        } else {
+                            kind.name()
+                        },
+                        secs(f(x.start)),
+                        secs(f(x.frames))
+                    ),
+                ));
+            }
         }
     }
     // Attach a connected item to the storyline element under timeline time `t`, at the

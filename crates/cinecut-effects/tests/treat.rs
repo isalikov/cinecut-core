@@ -388,6 +388,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
         }],
         look: None,
         crop: [0.0; 4],
+        clips: Vec::new(),
     }
 }
 
@@ -673,6 +674,7 @@ fn lint_reads_layers_where_their_operations_put_them() {
     let part = |shows| Part {
         shows,
         outside: None,
+        inputs: Vec::new(),
     };
     assert_eq!(
         shows("picture | transform()"),

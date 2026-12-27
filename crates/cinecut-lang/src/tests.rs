@@ -1611,7 +1611,8 @@ d = dur(s)
             Item::Clip { clip: "a_b".into() },
             Item::Transition {
                 kind: cinecut_model::project::TransitionKind::Dissolve,
-                duration: Time::from_millis(500)
+                duration: Time::from_millis(500),
+                effect: None,
             },
             Item::Clip { clip: "b".into() },
         ]
@@ -2620,5 +2621,234 @@ fn effects_named_like_operations_on_pixels_still_work() {
         ),
     ] {
         assert_eq!(first_err(src), want, "{src}");
+    }
+}
+
+const TWO: &str = r##"project(fps=25, size=(1920,1080))
+cam1 = load("cam1.mp4")
+cam2 = load("cam2.mp4")
+effect side_by_side(right, gap=0.01) {
+  fill("#111111")
+  picture | transform(scale=0.5 - gap, pos=(0.25, 0.5))
+  right | transform(scale=0.5 - gap, pos=(0.75, 0.5))
+}
+effect reveal(color="white") {
+  from
+  to | mask("""<svg viewBox="0 0 {w} {h}"><rect width="{w * p}" height="{h}" fill="{color}"/></svg>""")
+}
+cam2_take = cam2 | trim(1s, 5s)
+both = cam1 | trim(3s, 9s) | side_by_side(right=cam2_take)
+b = cam2 | trim(6s, 8s)
+"##;
+
+#[test]
+fn effects_show_clips_by_name_and_transitions_overlap_as_dissolves() {
+    let p = run(&format!("{TWO}timeline(both, reveal(dur=0.5s), b)\n"))
+        .unwrap()
+        .project;
+    let right = &p.clips["both"].fx[0].args["right"];
+    assert_eq!(right, &FxValue::Clip("cam2_take".into()));
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    assert_eq!(p.format_version(), 3);
+    let Item::Transition {
+        kind,
+        duration,
+        effect: Some(u),
+    } = &p.main_track().items[1]
+    else {
+        panic!("{:?}", p.main_track().items);
+    };
+    assert_eq!(
+        (*kind, *duration),
+        (TransitionKind::Dissolve, Time::from_millis(500))
+    );
+    assert_eq!(u.effect, "reveal");
+    // The same frames as a dissolve of that length.
+    let d = run(&format!("{TWO}timeline(both, dissolve(0.5s), b)\n"))
+        .unwrap()
+        .project;
+    let frames = |p: &Project| -> Vec<(i64, i64)> {
+        p.layout().iter().map(|x| (x.start, x.frames)).collect()
+    };
+    assert_eq!(frames(&p), frames(&d));
+    assert_eq!(p.total_frames(), d.total_frames());
+    // Re-assigning the shown clip changes what the effect shows; an inline clip or an asset is a
+    // clip of its own.
+    let p = run(&format!(
+        "{TWO}cam2_take = cam2_take | trim_in(+1s)\nc = cam1 | trim(0s, 2s) | side_by_side(right=cam2 | trim(0s, 1s))\nd = cam1 | trim(0s, 2s) | side_by_side(right=cam2)\ntimeline(both, c, d)\n"
+    ))
+    .unwrap()
+    .project;
+    assert_eq!(p.clips["cam2_take"].src_in, Time::from_secs(2));
+    assert_eq!(
+        p.clips["both"].fx[0].args["right"],
+        FxValue::Clip("cam2_take".into())
+    );
+    for x in ["c", "d"] {
+        let Some(FxValue::Clip(id)) = p.clips[x].fx[0].args.get("right") else {
+            panic!("{x}: {:?}", p.clips[x].fx);
+        };
+        assert_eq!(p.clips[id].asset, "cam2", "{x}");
+    }
+    let Some(FxValue::Clip(whole)) = p.clips["d"].fx[0].args.get("right") else {
+        panic!()
+    };
+    assert_eq!(
+        p.clips[whole].src_out,
+        Time::from_secs(20),
+        "an asset is the whole file"
+    );
+}
+
+#[test]
+fn two_pictures_say_what_they_expect() {
+    for (tail, want) in [
+        (
+            "x = cam1 | trim(0s, 2s) | side_by_side(right=3)",
+            "right takes a clip (a named clip, or asset | trim(…)), got a number",
+        ),
+        (
+            "x = cam1 | trim(0s, 2s) | side_by_side()",
+            "side_by_side needs the argument right",
+        ),
+        (
+            "timeline(both, reveal(), b)",
+            "reveal() is a transition: it needs dur=, its length, e.g. timeline(a, reveal(dur=0.5s), b)",
+        ),
+        (
+            "x = both | reveal(dur=1s)",
+            "effect reveal is a transition (it shows from and to): put it between two clips, timeline(a, reveal(dur=0.5s), b)",
+        ),
+        (
+            "x = cam1 | trim(0s, 2s) | side_by_side(right=song)",
+            "right: 'song' is sound only; an effect shows clips with a picture",
+        ),
+        (
+            "tune = song | trim(0s, 2s)\nx = cam1 | trim(0s, 2s) | side_by_side(right=tune)",
+            "right: clip 'tune' is sound only ('song')",
+        ),
+        (
+            "split(cam2_take, at=1s)",
+            "clip 'cam2_take' is shown by side_by_side on clip 'both', which shows it whole",
+        ),
+    ] {
+        let src = format!("{TWO}song = load(\"song.mp3\")\n{tail}\n");
+        let e = first_err(&src);
+        assert!(e.contains(want), "{tail}: {e}");
+    }
+    // `from` and `to` stay names a script may use.
+    let p = run("project(fps=25)\ncam1 = load(\"cam1.mp4\")\nfrom = cam1 | trim(0s, 1s)\nto = cam1 | trim(2s, 3s)\ntimeline(from, dissolve(0.2s), to)\n")
+        .unwrap()
+        .project;
+    assert_eq!(p.main_track().items.len(), 3);
+}
+
+#[test]
+fn deleting_a_shown_clip_takes_its_uses_off() {
+    let src = format!(
+        "{TWO}effect wipe_by(by) {{\n  from\n  to | opacity(p)\n  by | opacity(0.5)\n}}\ntwo = cam1 | trim(0s, 1s)\ntimeline(both, wipe_by(dur=0.5s, by=two), b)\ndel(\"cam2_take\")\ndel(\"two\")\n"
+    );
+    let p = run(&src).unwrap().project;
+    assert!(p.clips["both"].fx.is_empty(), "{:?}", p.clips["both"].fx);
+    assert!(
+        matches!(
+            &p.main_track().items[1],
+            Item::Transition { effect: None, .. }
+        ),
+        "a transition that showed it is a dissolve: {:?}",
+        p.main_track().items[1]
+    );
+    assert!(!validate::has_errors(&validate::validate(&p)));
+}
+
+#[test]
+fn clips_that_show_each_other_are_an_error_with_the_path() {
+    let src = format!("{TWO}cam2_take = cam2_take | side_by_side(right=both)\ntimeline(both)\n");
+    let p = run(&src).unwrap().project;
+    let msgs: Vec<String> = (validate::validate(&p).into_iter())
+        .filter(|d| d.code == "BAD_EFFECT")
+        .map(|d| d.message)
+        .collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("clips show each other: both -> cam2_take -> both")),
+        "{msgs:?}"
+    );
+}
+
+#[test]
+fn edits_that_treat_dissolves_treat_drawn_transitions_alike() {
+    let drawn = |p: &Project| -> Vec<String> {
+        (p.main_track().items.iter())
+            .map(|i| match i {
+                Item::Transition {
+                    duration,
+                    effect: Some(u),
+                    ..
+                } => format!("{}:{}", u.effect, duration.0),
+                Item::Transition { duration, .. } => format!("dissolve:{}", duration.0),
+                Item::Clip { clip } => clip.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    let half = Time::from_millis(500).0;
+    // Split keeps it where it is; remove takes it off with its clip as it does a dissolve.
+    let p = run(&format!(
+        "{TWO}timeline(both, reveal(dur=0.5s), b)\nsplit(b, at=1s)\n"
+    ))
+    .unwrap()
+    .project;
+    let items = drawn(&p);
+    assert_eq!(items[..2], ["both".to_string(), format!("reveal:{half}")]);
+    assert_eq!(items.len(), 4, "{items:?}");
+    let d = run(&format!(
+        "{TWO}timeline(both, dissolve(0.5s), b)\nremove(b)\n"
+    ))
+    .unwrap()
+    .project;
+    let p = run(&format!(
+        "{TWO}timeline(both, reveal(dur=0.5s), b)\nremove(b)\n"
+    ))
+    .unwrap()
+    .project;
+    assert_eq!(p.main_track().items.len(), d.main_track().items.len());
+    // In a sequence, as a dissolve stands there.
+    let p = run(&format!(
+        "{TWO}s = sequence(both, reveal(dur=0.5s), b)\ntimeline(s)\n"
+    ))
+    .unwrap()
+    .project;
+    let d = run(&format!(
+        "{TWO}s = sequence(both, dissolve(0.5s), b)\ntimeline(s)\n"
+    ))
+    .unwrap()
+    .project;
+    assert_eq!(p.total_frames(), d.total_frames());
+    let seq = &p.sequences["s"];
+    assert!(
+        seq.iter()
+            .any(|i| matches!(i, Item::Transition { effect: Some(u), .. } if u.effect == "reveal")),
+        "{seq:?}"
+    );
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    // Too long for its clips, or next to a gap: the dissolve's diagnostics.
+    for (x, y) in [
+        ("both, reveal(dur=9s), b", "both, dissolve(9s), b"),
+        (
+            "both, reveal(dur=0.5s), gap(1s), b",
+            "both, dissolve(0.5s), gap(1s), b",
+        ),
+        ("reveal(dur=0.5s), both", "dissolve(0.5s), both"),
+    ] {
+        let said = |tail: &str| -> Vec<String> {
+            let p = run(&format!("{TWO}timeline({tail})\n")).unwrap().project;
+            (validate::validate(&p).into_iter())
+                .map(|d| format!("{} {}", d.code, d.message))
+                .collect()
+        };
+        let (e, d) = (said(x), said(y));
+        assert!(!d.is_empty(), "{y}");
+        assert_eq!(e, d, "{x}");
     }
 }

@@ -735,9 +735,16 @@ shaders (differ between machines).
   equal to the whole within 0.001, A2 beds and overlays on time, the hold silent (RMS below 0.001);
   `atempo` driven along a ramp was 2.8 s off and `rubberband` 11.7 ms. Plain projects keep their
   bytes, arguments and pixels (the goldens unchanged).
-- [ ] **P12.8 Two pictures.** Clips as effect parameters (split screen) and effects as transitions
-  between V1 clips (`from`, `to`, `p`). Accept: a split screen and a custom transition written in
-  Cine-Pipe; frame counts of dissolves unchanged.
+- [x] **P12.8 Two pictures.** Done; decisions in D53. Clips as effect parameters (split screen) and
+  effects as transitions between V1 clips (`from`, `to`, `p`). Accept met: a split screen
+  (`side_by_side(right=cam_take)`) and a custom transition (`reveal(dur=0.5s)`) written in Cine-Pipe,
+  rendered and read back frame by frame (`cinecut-engine/tests/two_pictures.rs`): a shown clip's frame
+  codes equal those of the clip alone (sped, rate-converted, frozen, with its own effect showing a
+  clip, on V1 and an overlay), its last frame held, ranges, parts and splits equal to the whole; a
+  drawn transition has the frame count of the dissolve of its length (105 for 0.5 s, 84 for 10
+  frames between paced clips), the dissolve's frames outside the overlap, `from` and `to` the frames
+  the dissolve mixes, the same sound sample for sample, and a range starting inside it equals the
+  whole. Plain projects keep their bytes, arguments and pixels (the goldens unchanged).
 - [ ] **P12.9 Agents.** Documentation lands with every item; this is the final pass. First test on
   2026-12-25, before 0.6.0, with the public pages and the CLI only: a film leader, a colour change and a
   chat bubble with typed text were made without a failed eval, and the ordinary edit used no effect.

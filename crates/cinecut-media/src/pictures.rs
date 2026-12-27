@@ -1,10 +1,10 @@
 //! A clip's own picture at chosen frames, as a render hands it to the clip's painter: what
-//! `watch` draws a clip with effects from.
+//! `watch` draws a clip with effects from. The clips its effects show come with it.
 //!
 //! The plan holds the clip alone (`cinecut_model::plan::clip_alone`); its painted picture is
-//! decoded by the render's own arguments (`painted::jobs`), run once up to the last frame asked
-//! for, keeping only the frames asked for. The plan decides where decoding starts: footage that
-//! can be seeked to a frame from its range, other footage from the clip's in point
+//! decoded by the render's own arguments (`painted::jobs`), each footage run once up to the last
+//! frame asked for, keeping only the frames asked for. The plan decides where decoding starts:
+//! footage that can be seeked to a frame from its range, other footage from the clip's in point
 //! (`Segment::skip`, `render::overlay_skip`), so the frames are those of a render of the clip in
 //! any range.
 
@@ -23,7 +23,7 @@ pub const MAX_PICTURES: usize = 48;
 /// Bytes of the frames asked for at a time.
 const MAX_BYTES: u64 = 512 << 20;
 
-/// The clip's own picture at the frames asked for.
+/// The clip's own picture at the frames asked for, and those of the clips it shows.
 #[derive(Debug, Clone)]
 pub struct Pictures {
     /// Clip id.
@@ -33,13 +33,17 @@ pub struct Pictures {
     pub alpha: bool,
     /// Where the source's picture lies (see `painted::Picture::inside`).
     pub inside: Rect,
-    /// One frame per frame asked for, in the order asked.
+    /// One frame per frame asked for, in the order asked; none when the clip is drawn.
     pub frames: Vec<Vec<u8>>,
+    /// The footage of the clips it shows, in the order of `Paint::shown_footage`: where its
+    /// picture lies and one frame (yuv420p) per frame asked for.
+    pub shown: Vec<(Rect, Vec<Vec<u8>>)>,
 }
 
 /// The picture a render of `plan` at frame size `size` hands to the painter of its one clip with
-/// effects on footage, for clip frames `ns` (in any order, repeats allowed; at most
-/// [`MAX_PICTURES`]). A frame outside the plan's frames of the clip is an error that names it.
+/// effects on footage, or showing clips, for clip frames `ns` (in any order, repeats allowed; at
+/// most [`MAX_PICTURES`]). A frame outside the plan's frames of the clip is an error that names
+/// it.
 pub fn pictures(
     backend: &Backend,
     plan: &RenderPlan,
@@ -56,14 +60,11 @@ pub fn pictures(
     let temp = TempDir::new("pictures")?;
     let looks = render::bake_looks(std::slice::from_ref(plan), temp.path())?;
     let jobs = painted::jobs(plan, size, &looks)?;
-    let mut footage = jobs.iter().filter(|j| j.decode.is_some());
+    let mut footage = jobs.iter().filter(|j| !j.streams.is_empty());
     let (Some(job), None) = (footage.next(), footage.next()) else {
         return Err(MediaError::Unsupported(
             "the plan must hold one clip with effects on footage".into(),
         ));
-    };
-    let Some(decode) = job.decode.as_ref() else {
-        return Err(MediaError::Unsupported("no footage to decode".into()));
     };
     let clip = job.paint.clip.clone();
     let (first, end) = (job.first, job.first + job.count);
@@ -72,7 +73,7 @@ pub fn pictures(
             "frame {n} of clip '{clip}' is outside its frames {first}..{end}"
         )));
     }
-    let bytes = frame_len(size, job.alpha);
+    let bytes: usize = (job.streams.iter()).map(|s| frame_len(size, s.alpha)).sum();
     if ns.len() as u64 * bytes as u64 > MAX_BYTES {
         return Err(MediaError::TooLarge(format!(
             "{} frames of {}x{} need more than {} MB",
@@ -89,43 +90,65 @@ pub fn pictures(
         timeout: Duration::from_secs(60 + u64::try_from(last + 1).unwrap_or(0) / 2),
         max_stdout: 0,
     };
-    let mut frames: Vec<Option<Vec<u8>>> = vec![None; ns.len()];
-    let mut n = first;
-    let fin = process::run_stream(
-        &backend.ffmpeg,
-        decode,
-        limits,
-        cancel,
-        bytes,
-        |_| None,
-        &mut |buf| {
-            if buf.len() != bytes {
-                return false;
-            }
-            for (slot, _) in frames.iter_mut().zip(ns).filter(|(_, m)| **m == n) {
-                *slot = Some(buf.to_vec());
-            }
-            n += 1;
-            n <= last
-        },
-    )?;
-    process::check(&fin, "decoding the clip's picture")?;
-    let frames = frames
-        .into_iter()
-        .zip(ns)
-        .map(|(f, m)| {
-            f.ok_or_else(|| {
-                MediaError::Parse(format!(
-                    "frame {m} of clip '{clip}' was not decoded (FFmpeg gave frames {first}..{n})"
-                ))
+    // Each footage in turn: the clip's own, then each clip it shows.
+    let mut all = Vec::with_capacity(job.streams.len());
+    for stream in &job.streams {
+        let bytes = frame_len(size, stream.alpha);
+        let what = match &stream.shows {
+            None => format!("clip '{clip}'"),
+            Some(c) => format!("clip '{c}' (shown by '{clip}')"),
+        };
+        let mut frames: Vec<Option<Vec<u8>>> = vec![None; ns.len()];
+        let mut n = first;
+        let fin = process::run_stream(
+            &backend.ffmpeg,
+            &stream.decode,
+            limits,
+            cancel,
+            bytes,
+            |_| None,
+            &mut |buf| {
+                if buf.len() != bytes {
+                    return false;
+                }
+                for (slot, _) in frames.iter_mut().zip(ns).filter(|(_, m)| **m == n) {
+                    *slot = Some(buf.to_vec());
+                }
+                n += 1;
+                n <= last
+            },
+        )?;
+        process::check(&fin, &format!("decoding the picture of {what}"))?;
+        let frames = frames
+            .into_iter()
+            .zip(ns)
+            .map(|(f, m)| {
+                f.ok_or_else(|| {
+                    MediaError::Parse(format!(
+                        "frame {m} of {what} was not decoded (FFmpeg gave frames {first}..{n})"
+                    ))
+                })
             })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        all.push((stream.inside, frames));
+    }
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        w: size.0,
+        h: size.1,
+    };
+    let mut all = all.into_iter();
+    let (inside, frames) = match job.own {
+        true => all.next().unwrap_or((whole, Vec::new())),
+        false => (whole, Vec::new()),
+    };
     Ok(Pictures {
         clip,
         size,
         alpha: job.alpha,
-        inside: job.inside,
+        inside,
         frames,
+        shown: all.collect(),
     })
 }

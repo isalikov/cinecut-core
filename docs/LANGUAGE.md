@@ -44,7 +44,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
 | `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`) |
-| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`) or lists |
+| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`, an effect that shows `from`/`to` with `dur=`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
@@ -253,6 +253,7 @@ Every kind uses the same overlap, rules and range handling; the sound always cro
 - `remove(clip)` and `del("clip")` also remove the dissolves touching that clip; `remove(N)` on a dissolve removes only it.
 - A range render that starts or ends inside a dissolve renders the whole dissolve and trims the result, so the blend continues exactly.
 - Observations show `V1: a[00:00.000+60f] dissolve[15f] b[00:01.500+60f]` (`wipe_up[15f]` and so on for other kinds); `watch target="timeline"` labels frames inside a dissolve `a>b`.
+- A transition can also be drawn by an effect that shows `from` and `to` (`reveal(dur=0.5s)`, see [Clips in effects, and transitions](#clips-in-effects-and-transitions)): the same overlap, rules and sound as `dissolve` of that length. EDL and FCPXML write it as that dissolve (with a `* CINECUT TRANSITION: reveal() (written as a dissolve)` comment, a note on the outgoing clip), OTIO as `SMPTE_Dissolve` with the effect in `metadata.cinecut.effect`.
 
 ## Audio tracks (A2–A9)
 
@@ -473,6 +474,34 @@ framed = talk | trim(2s, 4s) | inset()
 - `watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it: 3 s with its defaults, over a neutral picture of grey squares when it shows `picture`, otherwise on grey. A parameter without a default is an error there that names it.
 - `watch target=<clip>` of a clip with effects shows it alone with them, without a render: on V1 fitted into the frame, on V2..V9 cropped, with transparency on grey. The timeline's scale, position, opacity and fades are not in it; `watch target="timeline"` shows them. Its times run from the clip's first frame, and the captions also give the source time for `trim()`.
 
+### Clips in effects, and transitions
+
+```python
+cam = load("cam.mp4")
+effect side_by_side(right, gap=0.01) {
+  fill("#111111")
+  picture | transform(scale=0.5 - gap, pos=(0.25, 0.5))
+  right   | transform(scale=0.5 - gap, pos=(0.75, 0.5))
+}
+cam_take = cam | trim(4s, 7s)
+both = talk | trim(1s, 4s) | side_by_side(right=cam_take)   # length and sound are talk's
+
+effect reveal(color="white") {
+  from
+  to | mask("""<svg viewBox="0 0 {w} {h}"><rect width="{w * p}" height="{h}" fill="{color}"/></svg>""")
+}
+timeline(card, aside, both, reveal(dur=0.5s), cam | trim(0s, 2s))   # where dissolve(0.5s) could stand
+```
+
+- A parameter used as a layer takes a clip: a named clip, or `asset | trim(…)` (an asset alone is its whole file). It has no default and is not a value; a parameter used both ways is an error at the definition, a value of the wrong kind at the call says what is expected.
+- The clip is shown as it would look alone at the frame's size: its speed, speed keys and freezes, fit, look, crop and its own effects. Its place on a track, fades and sound do not take part.
+- Frame k of the effect shows frame k of the clip: its clock starts with the effect (a `split` keeps it, so the second half shows the clip from later on). A clip shorter than the effect holds its last frame, and lint says so once (`INPUT_HELD`, an info).
+- Clips are kept by name, so `cam_take = cam_take | trim_in(+1s)` changes what `both` shows. `del("cam_take")` takes the effects that show it off the clips (a transition becomes a dissolve); a clip an effect shows cannot be `split`.
+- An effect that shows clips but not `picture` is a clip of its own, `NAME(args, dur=)`; without `dur=` it lasts as long as its shortest clip.
+- An effect that shows `from` or `to` is a transition and nothing else: `from` is the end of the clip before it, `to` the start of the one after, each with its own effects, the frames a dissolve would mix; `t`, `dur` and `p` (0 to 1) run over the transition. It stands between two V1 clips with `dur=`, which it needs, and overlaps them exactly as `dissolve` of that length does: the same frames, the same checks, the same crossfade of the sound; `roll`, `split`, `remove` and sequences treat it as a dissolve. `from` and `to` mean this only inside effects.
+- Limits: 4 clips per effect (`from` and `to` count), 8 per clip with those its clips show, 3 levels deep; clips cannot show each other (`BAD_EFFECT` with the path). Each clip shown is decoded while it is drawn.
+- `watch target="effect:NAME"` shows the clips as neutral pictures, each in a colour of its own (orange, blue, green, magenta); a transition from orange to blue while `p` goes from 0 to 1. `inspect q=effects` lists transitions with their uses.
+
 ### Packs and files
 
 ```python
@@ -583,7 +612,7 @@ x = talk | blur(5)
 ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects
 ```
 
-Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).
+Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)); texts of a clip an effect shows are judged where it shows them, a transition drawn by an effect as its V1 item (`EFFECT_EMPTY` when it never shows `to`), and a shown clip that ends first is the info `INPUT_HELD`.
 
 ## Loudness target
 

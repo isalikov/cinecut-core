@@ -278,6 +278,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         ));
     }
     effects(p, &mut out);
+    inputs(p, &mut out);
 
     for (ti, track) in p.timeline.tracks.iter().enumerate() {
         if track.kind == TrackKind::Audio && crate::project::audio_track_number(&track.id).is_none()
@@ -474,7 +475,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     };
     for (i, item) in v1.iter().enumerate() {
         match item {
-            Item::Transition { kind, duration } => {
+            Item::Transition { kind, duration, .. } => {
                 let is_clip =
                     |j: Option<usize>| matches!(j.and_then(|j| v1.get(j)), Some(Item::Clip { .. }));
                 if !is_clip(i.checked_sub(1)) || !is_clip(Some(i + 1)) {
@@ -1308,6 +1309,224 @@ fn effects(p: &Project, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// The clips effects show and the effects of transitions: known clips with a picture, within the
+/// limits (`effect::MAX_CLIP_INPUTS`, `MAX_INPUT_DEPTH`), never showing each other in a circle; a
+/// clip drawn by an effect that shows clips plays at normal speed; an info for each shown clip
+/// shorter than what shows it (its last frame holds).
+fn inputs(p: &Project, out: &mut Vec<Diagnostic>) {
+    use crate::project::Clip;
+    let err = |code: &str, object: &str, msg: String| {
+        Diagnostic::new(Severity::Error, code, object.to_string(), msg)
+    };
+    let fps = p.settings.fps;
+    let who = |c: &Clip, of: Option<usize>| match of.and_then(|i| c.fx.get(i)) {
+        Some(u) => format!("{} on clip '{}'", u.effect, c.id),
+        None => format!("the drawing of clip '{}'", c.id),
+    };
+    let pictured = |x: &Clip| {
+        p.assets
+            .get(&x.asset)
+            .is_some_and(|a| a.is_drawn() || a.media.video.is_some())
+    };
+    let shown = p.shown_clips();
+    for c in p.clips.values() {
+        let inputs = p.inputs_of(c);
+        if inputs.is_empty() {
+            continue;
+        }
+        let mut bad = false;
+        for &(of, param, x) in &inputs {
+            match p.clips.get(x) {
+                None => {
+                    bad = true;
+                    out.push(err(
+                        "UNKNOWN_CLIP",
+                        &c.id,
+                        format!(
+                            "{} shows clip '{x}' ({param}=), which does not exist",
+                            who(c, of)
+                        ),
+                    ));
+                }
+                Some(xc) if !pictured(xc) => {
+                    bad = true;
+                    out.push(err(
+                        "BAD_EFFECT",
+                        &c.id,
+                        format!(
+                            "{} shows clip '{x}' ({param}=), which is sound only",
+                            who(c, of)
+                        ),
+                    ));
+                }
+                Some(xc) if shown.contains(c.id.as_str()) => {
+                    // What it shows of the input: from `start`, as many frames as the clip has.
+                    let (start, what) = match of.and_then(|i| c.fx.get(i)) {
+                        Some(u) => (
+                            u.part.map_or(0, |pt| fps.time_to_frames_round(pt.offset)),
+                            u.effect.as_str(),
+                        ),
+                        None => (fps.time_to_frames_round(c.src_in), "its drawing"),
+                    };
+                    let (have, need) = (xc.frames(fps), start + c.frames(fps));
+                    if have < need {
+                        out.push(Diagnostic::new(
+                            Severity::Info,
+                            "INPUT_HELD",
+                            c.id.clone(),
+                            format!(
+                                "clip '{x}' ({}) ends {} before {what} on clip '{}' stops showing it; its last frame holds",
+                                fps.frames_to_time(have.max(0)),
+                                fps.frames_to_time(need - have.max(0)),
+                                c.id
+                            ),
+                        ));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        if inputs.iter().any(|(of, _, _)| of.is_none())
+            && (c.speed != crate::time::Speed::ONE || c.is_paced())
+        {
+            out.push(err(
+                "BAD_EFFECT",
+                &c.id,
+                format!(
+                    "clip '{}' is drawn by an effect that shows clips, which play at their own pace: it plays at normal speed, without speed keys or freezes",
+                    c.id
+                ),
+            ));
+        }
+        if bad {
+            continue;
+        }
+        if let Some(m) = nesting(p, c) {
+            out.push(err("BAD_EFFECT", &c.id, m));
+        }
+    }
+    let unknown_effect = |object: &str, name: &str| {
+        err(
+            "EFFECT_UNKNOWN",
+            object,
+            format!("effect '{name}' is not defined in this project"),
+        )
+    };
+    let main = std::iter::once(("V1".to_string(), &p.main_track().items));
+    for (place, items) in main.chain(
+        p.sequences
+            .iter()
+            .map(|(k, v)| (format!("sequence '{k}'"), v)),
+    ) {
+        for (i, it) in items.iter().enumerate() {
+            let Item::Transition {
+                effect: Some(u), ..
+            } = it
+            else {
+                continue;
+            };
+            let object = format!("item{i}");
+            if !p.effects.contains_key(&u.effect) {
+                out.push(unknown_effect(&object, &u.effect));
+            }
+            if u.part.is_some() {
+                out.push(err(
+                    "BAD_EFFECT",
+                    &object,
+                    format!(
+                        "the transition {} on {place} has a part, which only effects on clips have",
+                        u.effect
+                    ),
+                ));
+            }
+            for (k, v) in &u.args {
+                if let Some(m) = effect::bad_value(v) {
+                    out.push(err(
+                        "BAD_EFFECT",
+                        &object,
+                        format!("{}({k}: {m})", u.effect),
+                    ));
+                }
+                let Some(x) = v.clip() else { continue };
+                match p.clips.get(x) {
+                    None => out.push(err(
+                        "UNKNOWN_CLIP",
+                        &object,
+                        format!("the transition {} on {place} shows clip '{x}' ({k}=), which does not exist", u.effect),
+                    )),
+                    Some(xc) if !pictured(xc) => out.push(err(
+                        "BAD_EFFECT",
+                        &object,
+                        format!("the transition {} on {place} shows clip '{x}' ({k}=), which is sound only", u.effect),
+                    )),
+                    Some(xc) => {
+                        if let Some(m) = nesting(p, xc) {
+                            out.push(err("BAD_EFFECT", &object, m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is wrong with the clips `c` shows and theirs, all the way down: a circle (with its path),
+/// nesting deeper than `effect::MAX_INPUT_DEPTH` (with a path), more than
+/// `effect::MAX_CLIP_INPUTS` clips in all (each is a decoder).
+fn nesting(p: &Project, c: &crate::project::Clip) -> Option<String> {
+    // `done`: clips checked, with the deepest place they were checked from (a clip met deeper has
+    // less room below it, so it is checked again).
+    fn walk<'a>(
+        p: &'a Project,
+        id: &'a str,
+        stack: &mut Vec<&'a str>,
+        done: &mut BTreeMap<&'a str, usize>,
+    ) -> Option<String> {
+        if let Some(i) = stack.iter().position(|s| *s == id) {
+            let mut path = stack[i..].to_vec();
+            path.push(id);
+            return Some(format!("clips show each other: {}", path.join(" -> ")));
+        }
+        if stack.len() > effect::MAX_INPUT_DEPTH {
+            let mut path = stack.clone();
+            path.push(id);
+            return Some(format!(
+                "shown clips nest deeper than {} levels: {}",
+                effect::MAX_INPUT_DEPTH,
+                path.join(" -> ")
+            ));
+        }
+        if done.get(id).is_some_and(|&d| stack.len() <= d) {
+            return None;
+        }
+        let c = p.clips.get(id)?;
+        stack.push(id);
+        for (_, _, x) in p.inputs_of(c) {
+            if let Some(k) = p.clips.get_key_value(x).map(|(k, _)| k.as_str())
+                && let Some(m) = walk(p, k, stack, done)
+            {
+                return Some(m);
+            }
+        }
+        stack.pop();
+        done.insert(id, stack.len());
+        None
+    }
+    let mut done = BTreeMap::new();
+    if let Some(m) = walk(p, &c.id, &mut Vec::new(), &mut done) {
+        return Some(m);
+    }
+    // Every clip reached, besides `c` itself.
+    let all = done.len().saturating_sub(1);
+    (all > effect::MAX_CLIP_INPUTS).then(|| {
+        format!(
+            "clip '{}' shows {all} clips through its effects and theirs, more than {} (each is decoded while it is drawn)",
+            c.id,
+            effect::MAX_CLIP_INPUTS
+        )
+    })
+}
+
 /// Drop suppressed warnings/infos (errors are never suppressed) and dedupe identical lines.
 pub fn apply_policy(p: &Project, diags: &mut Vec<Diagnostic>) {
     let ignore: BTreeSet<&str> = p.settings.lint.ignore.iter().map(|s| s.as_str()).collect();
@@ -1966,6 +2185,7 @@ mod tests {
         let dissolve = |ms| Item::Transition {
             kind: TransitionKind::Dissolve,
             duration: Time::from_millis(ms),
+            effect: None,
         };
         p.main_track_mut().items = vec![clip("x"), dissolve(500), clip("y")];
         assert!(validate(&p).is_empty(), "{:?}", validate(&p));

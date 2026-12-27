@@ -18,7 +18,7 @@ use cinecut_media::probe;
 use cinecut_model::effect::EffectDef;
 use cinecut_model::fx::{ImageFile, LutFile};
 use cinecut_model::plan::Paint;
-use cinecut_model::project::fnv1a64;
+use cinecut_model::project::{PlacedKind, fnv1a64};
 use cinecut_model::text::FontFile;
 use cinecut_model::time::Time;
 use serde_json::json;
@@ -328,23 +328,31 @@ impl cinecut_media::Painter for FxPainter {
         &self,
         n: i64,
         picture: Option<cinecut_media::Picture>,
+        shown: &[cinecut_media::Picture],
         out: &mut [u8],
     ) -> Result<(), String> {
-        let picture = picture.map(|p| cinecut_effects::Picture {
-            planes: Planes {
-                w: p.w,
-                h: p.h,
-                data: p.yuv,
-                alpha: p.alpha,
-            },
-            inside: Rect {
-                x: p.inside.x,
-                y: p.inside.y,
-                w: p.inside.w,
-                h: p.inside.h,
-            },
-        });
-        self.0.paint(n, picture, out).map_err(|e| e.to_string())
+        let shown: Vec<_> = shown.iter().map(|p| effects_picture(*p)).collect();
+        (self.0)
+            .paint_with(n, picture.map(effects_picture), &shown, out)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// A picture as media hands it, as the effects take it.
+fn effects_picture(p: cinecut_media::Picture) -> cinecut_effects::Picture {
+    cinecut_effects::Picture {
+        planes: Planes {
+            w: p.w,
+            h: p.h,
+            data: p.yuv,
+            alpha: p.alpha,
+        },
+        inside: Rect {
+            x: p.inside.x,
+            y: p.inside.y,
+            w: p.inside.w,
+            h: p.inside.h,
+        },
     }
 }
 
@@ -476,7 +484,9 @@ impl Engine {
     /// definition with its source and files.
     pub(crate) fn inspect_effects(&mut self, req: &InspectReq) -> Reply {
         let p = Arc::clone(self.session.project());
-        let uses = |name: &str| -> (Vec<&str>, Vec<&str>) {
+        // Transitions on V1 by their clips, "a -> b".
+        let layout = p.layout();
+        let uses = |name: &str| -> (Vec<&str>, Vec<&str>, Vec<String>) {
             let clips = (p.clips.values())
                 .filter(|c| c.fx.iter().any(|u| u.effect == name))
                 .map(|c| c.id.as_str())
@@ -485,10 +495,25 @@ impl Engine {
                 .filter(|a| a.drawing.as_deref().and_then(|d| d.effect()) == Some(name))
                 .map(|a| a.id.as_str())
                 .collect();
-            (clips, drawings)
+            let transitions = (layout.iter())
+                .filter_map(|x| match &x.kind {
+                    PlacedKind::Transition {
+                        from,
+                        to,
+                        effect: Some(u),
+                        ..
+                    } if u.effect == name => Some(format!("{from} -> {to}")),
+                    _ => None,
+                })
+                .collect();
+            (clips, drawings, transitions)
         };
-        let uses_text = |fx: &Result<Effect, FxError>, clips: &[&str], drawings: &[&str]| {
+        let uses_text = |fx: &Result<Effect, FxError>,
+                         clips: &[&str],
+                         drawings: &[&str],
+                         transitions: &[String]| {
             let kind = match fx {
+                Ok(fx) if fx.is_transition() => "a transition",
                 Ok(fx) if fx.uses_picture() => "on clips",
                 Ok(_) => "a drawing",
                 Err(_) => "",
@@ -499,6 +524,10 @@ impl Engine {
             }
             if !drawings.is_empty() {
                 used.push(format!("drawn as {}", some(drawings, USES_SHOWN)));
+            }
+            if !transitions.is_empty() {
+                let names: Vec<&str> = transitions.iter().map(String::as_str).collect();
+                used.push(some(&names, USES_SHOWN));
             }
             let used = if used.is_empty() {
                 "unused".to_string()
@@ -524,11 +553,11 @@ impl Engine {
                 ));
             };
             let fx = self.compiled.effect(def);
-            let (clips, drawings) = uses(id);
+            let (clips, drawings, transitions) = uses(id);
             let mut t = format!(
                 "{} — {}",
                 signature(id, &fx),
-                uses_text(&fx, &clips, &drawings)
+                uses_text(&fx, &clips, &drawings, &transitions)
             );
             let mut files: Vec<String> = (def.drawings.iter())
                 .map(|(k, s)| format!("drawing {k} ({} bytes, kept in the project)", s.len()))
@@ -562,6 +591,7 @@ impl Engine {
                 "error": fx.as_ref().err().map(|e| e.to_string()),
                 "clips": clips,
                 "drawings": drawings,
+                "transitions": transitions,
                 "source": def.source,
                 "drawing_files": def.drawings,
             });
@@ -572,11 +602,11 @@ impl Engine {
         let mut lines = Vec::new();
         for (name, def) in p.effects.iter().skip(offset).take(limit) {
             let fx = self.compiled.effect(def);
-            let (clips, drawings) = uses(name);
+            let (clips, drawings, transitions) = uses(name);
             lines.push(format!(
                 "{} — {}",
                 signature(name, &fx),
-                uses_text(&fx, &clips, &drawings)
+                uses_text(&fx, &clips, &drawings, &transitions)
             ));
         }
         let mut t = page("effects", p.effects.len(), offset, lines);

@@ -15,7 +15,7 @@ use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
-    Paint, SourcePicture, clip_alone, effect_paint, paint_of, source_picture,
+    Paint, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
 };
 use cinecut_model::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
 use cinecut_model::time::{Rate, Time};
@@ -256,8 +256,10 @@ impl Engine {
         };
         let fx = (self.compiled.effect(&def))
             .map_err(|e| format!("effect {name} does not compile: {e}"))?;
+        // Clip parameters are shown neutral pictures; other values need their defaults.
+        let is_clip = |p: &cinecut_lang::fx::Param| p.kind == Some(cinecut_lang::fx::Kind::Clip);
         let missing: Vec<String> = (fx.params().iter())
-            .filter(|p| p.default.is_none())
+            .filter(|p| p.default.is_none() && !is_clip(p))
             .map(|p| format!("'{}'", p.name))
             .collect();
         if !missing.is_empty() {
@@ -271,23 +273,37 @@ impl Engine {
         let fps = self.project().settings.fps;
         let frames = fps.time_to_frames_round(Time::from_secs(EFFECT_SECONDS));
         let picture = fx.uses_picture();
-        let paint = effect_paint(self.project(), name, frames, picture)
-            .ok_or_else(|| format!("no effect '{name}'"))?;
-        let defaults: Vec<String> = (fx.params().iter())
-            .map(|p| format!("{}={}", p.name, p.default.as_deref().unwrap_or_default()))
+        let shown: Vec<(String, bool)> = (fx.inputs().iter())
+            .map(|n| (n.clone(), fx.params().iter().any(|p| &p.name == n)))
             .collect();
+        let paint = effect_paint_showing(self.project(), name, frames, picture, &shown)
+            .ok_or_else(|| format!("no effect '{name}'"))?;
+        // Each clip it shows is a neutral picture of its own colour.
+        let colour = |n: &str| {
+            let k = fx.inputs().iter().position(|i| i == n).unwrap_or(0);
+            NEUTRAL_TINTS[k % NEUTRAL_TINTS.len()].0
+        };
+        let defaults: Vec<String> = (fx.params().iter())
+            .map(|p| match is_clip(p) {
+                true => format!("{}={}", p.name, colour(&p.name)),
+                false => format!("{}={}", p.name, p.default.as_deref().unwrap_or_default()),
+            })
+            .collect();
+        let over = if fx.is_transition() {
+            format!(
+                " from {} to {}, p from 0 to 1",
+                colour("from"),
+                colour("to")
+            )
+        } else if picture {
+            " over a neutral picture".to_string()
+        } else {
+            String::new()
+        };
         Ok(Subject::Drawn {
             id: format!("effect:{name}"),
             label: format!("effect:{name}"),
-            what: format!(
-                "{name}({}){}",
-                defaults.join(", "),
-                if picture {
-                    " over a neutral picture"
-                } else {
-                    ""
-                }
-            ),
+            what: format!("{name}({}){over}", defaults.join(", ")),
             len: fps.frames_to_time(frames),
             paint,
             neutral: picture,
@@ -762,9 +778,19 @@ impl Engine {
                                 "gap".to_string(),
                                 json!({ "gap": true, "item": placed.index + 1 }),
                             ),
-                            PlacedKind::Transition { kind, from, to } => (
+                            PlacedKind::Transition {
+                                kind,
+                                from,
+                                to,
+                                effect,
+                            } => (
                                 format!("{from}>{to}"),
-                                json!({ "transition": kind.name(), "from": from, "to": to, "item": placed.index + 1 }),
+                                json!({
+                                    "transition": effect.as_deref().map_or(kind.name(), |u| u.effect.as_str()),
+                                    "from": from,
+                                    "to": to,
+                                    "item": placed.index + 1
+                                }),
                             ),
                         },
                         None => ("end".to_string(), Value::Null),
@@ -853,16 +879,39 @@ impl Engine {
                 frames[k] = Some(img);
             }
         }
-        if let Subject::Drawn { paint, neutral, .. } = subject {
+        if let Subject::Drawn {
+            id,
+            label,
+            paint,
+            neutral,
+            ..
+        } = subject
+        {
             let ns: Vec<i64> = picks
                 .iter()
                 .map(|p| fps.time_to_frames_floor(p.t))
                 .collect();
-            for (k, img) in self
-                .draw_drawn(paint, &ns, (w, h), *neutral)?
-                .into_iter()
-                .enumerate()
-            {
+            // A drawing that shows clips is drawn over their footage, decoded as renders do.
+            let images = if paint.clips.is_empty() || id.starts_with("effect:") {
+                self.draw_drawn(paint, &ns, (w, h), *neutral)?
+            } else if label != id {
+                self.painted_frames(label, true, None, &ns, (w, h), cancel)?
+                    .0
+            } else {
+                let clips: Vec<&str> = (self.project().clips.values())
+                    .filter(|c| &c.asset == id)
+                    .map(|c| c.id.as_str())
+                    .collect();
+                return Err(format!(
+                    "drawing '{id}' shows clips: watch a clip of it ({})",
+                    if clips.is_empty() {
+                        "it has none".to_string()
+                    } else {
+                        clips.join(", ")
+                    }
+                ));
+            };
+            for (k, img) in images.into_iter().enumerate() {
                 frames[k] = Some(img);
             }
         }
@@ -881,7 +930,18 @@ impl Engine {
                     fps.frames_to_time(*total).clock_short()
                 ));
             }
-            let (images, proxy) = self.painted_frames(subject, &ns, (w, h), cancel)?;
+            let Subject::Painted {
+                asset,
+                overlay,
+                display,
+                crop,
+                ..
+            } = subject
+            else {
+                return Err("not a clip with effects".into());
+            };
+            let proxy = Some((asset.as_str(), *display, *crop));
+            let (images, proxy) = self.painted_frames(id, *overlay, proxy, &ns, (w, h), cancel)?;
             for (k, img) in images.into_iter().enumerate() {
                 frames[k] = Some(img);
             }
@@ -962,7 +1022,8 @@ impl Engine {
 
     /// Clip frames `ns` of a drawing at `size`, drawn as renders draw them (through the
     /// planes of a render, with alpha), on neutral grey where they are transparent. `neutral`:
-    /// the neutral picture is the clip's own.
+    /// the neutral picture is the clip's own. The clips a definition shows are neutral pictures
+    /// of their own colours ([`NEUTRAL_TINTS`]).
     fn draw_drawn(
         &mut self,
         paint: &Paint,
@@ -978,41 +1039,52 @@ impl Engine {
             alpha: true,
             inside: Rect { x: 0, y: 0, w, h },
         });
-        self.draw_frames(paint, ns, (w, h), true, &vec![picture; ns.len()])
+        let tinted: Vec<Vec<u8>> = (0..paint.shown_footage().len())
+            .map(|k| neutral_input(w, h, NEUTRAL_TINTS[k % NEUTRAL_TINTS.len()].1))
+            .collect();
+        let shown: Vec<Picture> = (tinted.iter())
+            .map(|yuv| Picture {
+                w,
+                h,
+                yuv,
+                alpha: false,
+                inside: Rect { x: 0, y: 0, w, h },
+            })
+            .collect();
+        let n = ns.len();
+        self.draw_frames(paint, ns, (w, h), true, &vec![picture; n], &vec![shown; n])
     }
 
-    /// Clip frames `ns` of the clip of footage with effects `subject` at `size`: its own picture
-    /// as a render hands it to its effects (`pictures`, from a plan of the clip alone), drawn by
-    /// them. Frames are decoded in one run per group of nearby frames, or in one run from the
-    /// clip's in point when its footage cannot be seeked to a frame; from a proxy when the frames
-    /// fit into it (then the second value is true).
+    /// Clip frames `ns` of clip `id` with effects at `size` (`overlay`: as on V2, with alpha): its
+    /// own picture and those of the clips its effects show as a render hands them to its effects
+    /// (`pictures`, from a plan of the clip alone), drawn by them. Frames are decoded in one run
+    /// per group of nearby frames, or in one run from the clip's in point when some footage
+    /// cannot be seeked to a frame; with `proxy` (its asset, display size and crop) from proxies
+    /// when the frames fit into the clip's (then the second value is true).
     fn painted_frames(
         &mut self,
-        subject: &Subject,
+        id: &str,
+        overlay: bool,
+        proxy: Option<(&str, (u32, u32), [f64; 4])>,
         ns: &[i64],
         (w, h): (u32, u32),
         cancel: &CancelToken,
     ) -> Result<(Vec<Image>, bool), String> {
-        let Subject::Painted {
-            id,
-            asset,
-            overlay,
-            display,
-            crop,
-            ..
-        } = subject
-        else {
-            return Err("not a clip with effects".into());
-        };
         let backend = self.backend().ok_or("media backend unavailable")?.clone();
         let project = std::sync::Arc::clone(self.session_project());
         let fps = project.settings.fps;
         let seekable = (project.clips.get(id))
             .and_then(|c| paint_of(&project, c))
-            .and_then(|p| p.inputs.first().map(|i| i.seekable))
-            .unwrap_or(false);
-        let proxy = (project.assets.get(asset)).is_some_and(|a| self.proxy_of(a).is_some())
-            && proxy_fits(*display, *crop, (w, h));
+            .is_some_and(|p| {
+                let shown = p.shown_footage();
+                (p.inputs.iter())
+                    .chain(shown.iter().flat_map(|s| &s.paint.inputs))
+                    .all(|i| i.seekable)
+            });
+        let proxy = proxy.is_some_and(|(asset, display, crop)| {
+            (project.assets.get(asset)).is_some_and(|a| self.proxy_of(a).is_some())
+                && proxy_fits(display, crop, (w, h))
+        });
         let gap = fps.time_to_frames_round(Time::from_secs(PICTURE_GAP_SECONDS));
         let mut out: Vec<Option<Image>> = (0..ns.len()).map(|_| None).collect();
         for (lo, hi) in frame_ranges(ns, seekable, gap) {
@@ -1020,7 +1092,7 @@ impl Engine {
                 .filter(|&k| ns[k] >= lo && ns[k] < hi)
                 .collect();
             let want: Vec<i64> = at.iter().map(|&k| ns[k]).collect();
-            let mut plan = clip_alone(&project, id, *overlay, (lo, hi)).map_err(|d| {
+            let mut plan = clip_alone(&project, id, overlay, (lo, hi)).map_err(|d| {
                 (d.iter().map(|d| d.message.as_str()))
                     .collect::<Vec<_>>()
                     .join("; ")
@@ -1032,9 +1104,9 @@ impl Engine {
                 cinecut_media::pictures::pictures(&backend, &plan, (w, h), &want, cancel)
                     .map_err(|e| e.to_string())?;
             let paint = (plan.paints().next().cloned()).ok_or("the clip has no effects")?;
-            let under: Vec<Option<Picture>> = (pictures.frames.iter())
-                .map(|yuv| {
-                    Some(Picture {
+            let under: Vec<Option<Picture>> = (0..want.len())
+                .map(|k| {
+                    pictures.frames.get(k).map(|yuv| Picture {
                         w,
                         h,
                         yuv,
@@ -1043,7 +1115,22 @@ impl Engine {
                     })
                 })
                 .collect();
-            let images = self.draw_frames(&paint, &want, (w, h), pictures.alpha, &under)?;
+            let shown: Vec<Vec<Picture>> = (0..want.len())
+                .map(|k| {
+                    (pictures.shown.iter())
+                        .filter_map(|(inside, frames)| {
+                            Some(Picture {
+                                w,
+                                h,
+                                yuv: frames.get(k)?,
+                                alpha: false,
+                                inside: *inside,
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+            let images = self.draw_frames(&paint, &want, (w, h), pictures.alpha, &under, &shown)?;
             for (k, img) in at.into_iter().zip(images) {
                 out[k] = Some(img);
             }
@@ -1055,7 +1142,8 @@ impl Engine {
     }
 
     /// Frames `ns` of `paint` at `size` through the renders' painter, each over its picture in
-    /// `under` (planes with alpha when `alpha`), on neutral grey where they are transparent.
+    /// `under` (planes with alpha when `alpha`) with the pictures of the clips it shows in
+    /// `shown`, on neutral grey where they are transparent.
     fn draw_frames(
         &mut self,
         paint: &Paint,
@@ -1063,6 +1151,7 @@ impl Engine {
         (w, h): (u32, u32),
         alpha: bool,
         under: &[Option<Picture>],
+        shown: &[Vec<Picture>],
     ) -> Result<Vec<Image>, String> {
         let prepared = self.shelf.prepare(&self.fs, &self.base_dir, [paint])?;
         let painters = crate::fx::FxPainters::new(prepared);
@@ -1071,8 +1160,9 @@ impl Engine {
         let mut canvas = cinecut_effects::Canvas::new(w, h);
         let mut out = Vec::with_capacity(ns.len());
         for (k, &n) in ns.iter().enumerate() {
+            let others = shown.get(k).map_or(&[][..], |s| &s[..]);
             painter
-                .paint(n, under.get(k).copied().flatten(), &mut planes)
+                .paint(n, under.get(k).copied().flatten(), others, &mut planes)
                 .map_err(|e| format!("frame {n}: {e}"))?;
             let p = cinecut_effects::Planes {
                 w,
@@ -1278,6 +1368,30 @@ fn encode_image(img: &Image, fmt: Format) -> Result<ImageOut, String> {
         width: img.w,
         height: img.h,
     })
+}
+
+/// The colours of the neutral pictures of the clips a definition shows, in the order it shows
+/// them (`Effect::inputs`), and their chroma (Cb, Cr).
+const NEUTRAL_TINTS: [(&str, (u8, u8)); 4] = [
+    ("orange", (98, 168)),
+    ("blue", (168, 98)),
+    ("green", (98, 98)),
+    ("magenta", (168, 168)),
+];
+
+/// A neutral picture of a clip that a definition shows: `w` x `h`, yuv420p, the squares of the
+/// own neutral picture (smaller) in colour `(cb, cr)`.
+fn neutral_input(w: u32, h: u32, (cb, cr): (u8, u8)) -> Vec<u8> {
+    let (wu, hu) = (w as usize, h as usize);
+    let side = (hu / 6).max(1);
+    let mut data = Vec::with_capacity(cinecut_effects::yuv::frame_len(w, h, false));
+    for y in 0..hu {
+        data.extend((0..wu).map(|x| NEUTRAL[(x / side + y / side) % 2]));
+    }
+    let chroma = wu.div_ceil(2) * hu.div_ceil(2);
+    data.resize(data.len() + chroma, cb);
+    data.resize(data.len() + chroma, cr);
+    data
 }
 
 /// The neutral picture of `w` x `h`, yuva420p: two greys in squares, opaque.

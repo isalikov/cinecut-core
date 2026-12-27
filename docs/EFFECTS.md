@@ -1,12 +1,12 @@
 # Effects and drawings
 
-How to make titles, lower thirds, looks and simple motion graphics with Cinecut Core. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with a clip `talk.mp4` (a test runs them).
+How to make titles, lower thirds, looks, split screens, transitions and simple motion graphics with Cinecut Core. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with the clips `talk.mp4` and `cam.mp4` (a test runs them).
 
-## What you can make, and what not yet
+## What you can make
 
 A **drawing** is SVG made into a clip without sound: a title card, a lower third, a chart. An **effect** is a stack of layers, written in Cine-Pipe, that a clip shows instead of its picture: the picture graded, moved, scaled, turned, cropped, masked, blurred, sharpened, pixelated, with grain or colour channels apart, laid over the others in a blend mode; fills; drawings. Any value can change over time. Previews and exports show the same frames.
 
-Not possible yet: two clips in one effect (split screen); effects as transitions. These are planned, not built. Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
+An effect can also show other clips beside the picture (a split screen), or stand between two clips as a transition of its own (both in the examples below). Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
 
 ## The shortest drawing and effect
 
@@ -190,6 +190,43 @@ bar = place(progress(dur=end(two)), at=0s, track="V3")
 
 `end(two)` is where the film ends: the bar runs across the cut from `one` to `two`.
 
+### Two cameras side by side
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+cam = load("cam.mp4")
+effect side_by_side(right, gap=0.01) {
+  fill("#111111")
+  picture | transform(scale=0.5 - gap, pos=(0.25, 0.5))
+  right   | transform(scale=0.5 - gap, pos=(0.75, 0.5))
+}
+cam_take = cam | trim(4s, 7s)
+both = talk | trim(1s, 4s) | side_by_side(right=cam_take)
+timeline(both)
+```
+
+`right` is used as a layer, so it takes a clip: a named one, or `cam | trim(4s, 7s)` written in the call. The clip is shown as it would look alone (its speed, look, crop and effects), starting with the effect: frame k of `both` shows frame k of `cam_take`, and its last frame stays if it is shorter. Length and sound are those of `both`. `cam_take = cam | trim(5s, 8s)` later changes what `both` shows. `watch target="effect:side_by_side"` shows the clip as an orange checkerboard beside the grey one.
+
+### A transition of your own
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+cam = load("cam.mp4")
+effect reveal(edge="#f5c400") {
+  x = w * ease(p)
+  from
+  to | mask("""<svg viewBox="0 0 {w} {h}"><rect width="{x}" height="{h}" fill="white"/></svg>""")
+  draw("""<svg viewBox="0 0 {w} {h}"><rect x="{x - 3}" width="6" height="{h}" fill="{edge}"/></svg>""")
+}
+a = talk | trim(0s, 3s)
+b = cam | trim(4s, 7s)
+timeline(a, reveal(dur=0.6s), b)
+```
+
+An effect that shows `from` and `to` is a transition: `from` is the end of the clip before it, `to` the start of the next, and `p` goes from 0 to 1 over the transition. It stands where `dissolve(0.6s)` could, with the same length, rules and crossfade of the sound; only the picture is its own. `watch target="effect:reveal"` plays it from orange to blue.
+
 ## A file of effects for several projects
 
 A pack is a `.cine` file of effect definitions and comments. [examples/effects.cine](../examples/effects.cine) holds the examples as effects; copy it into a project as `packs/effects.cine`:
@@ -198,12 +235,14 @@ A pack is a `.cine` file of effect definitions and comments. [examples/effects.c
 project(fps=25, size=(1280,720))
 talk = load("talk.mp4")
 import("packs/effects.cine")
+cam = load("cam.mp4")
 a = talk | trim(0s, 3s) | viewfinder(label="CAM 1")
 b = talk | trim(3s, 6s) | dusk(amount=0.8) | push_in()
 c = talk | trim(6s, 8s) | inset(size=0.7) | glitch(amount=0.5)
-timeline(a, b, c)
+d = talk | trim(0s, 2s) | side_by_side(right=cam | trim(2s, 4s))
+timeline(a, b, c, reveal(dur=0.5s), d)
 who = place(lower_third(name="Ann Lee", role="Director", dur=3s), at=1s, track="V2")
-bar = place(progress(dur=end(c)), at=0s, track="V3")
+bar = place(progress(dur=end(d)), at=0s, track="V3")
 ```
 
 To share a pack, keep it in a folder the server may read (`--read-root`) and import it by its path; paths inside it are relative to it. A project stores each definition's text, so a changed pack changes an edit only when its `import` runs again.
@@ -245,7 +284,7 @@ Lint warnings do not stop a run; `BAD_EFFECT` is an error:
 
 ## Cost
 
-Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Operations on a layer add little to that: at 1080p on one thread a blur takes 9 to 24 ms per frame at any radius, a transform 5 to 34 ms, the rest less, and the frames are computed on several threads (8 s of 1080p with a rounded frame over a blurred copy, a glitch or a push-in: 3.2 to 4.3 s). Long clips cost in proportion to their length, also footage at another frame rate than the film's or at another speed: 5 minutes of 1080p at 59.94 fps under an effect in a 30 fps film export in about 92 s. Other clips cost what they did.
+Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Operations on a layer add little to that: at 1080p on one thread a blur takes 9 to 24 ms per frame at any radius, a transform 5 to 34 ms, the rest less, and the frames are computed on several threads (8 s of 1080p with a rounded frame over a blurred copy, a glitch or a push-in: 3.2 to 4.3 s). Long clips cost in proportion to their length, also footage at another frame rate than the film's or at another speed: 5 minutes of 1080p at 59.94 fps under an effect in a 30 fps film export in about 92 s. Each clip an effect shows is decoded and drawn as well: 10 s of 1080p side by side with a second 1080p clip exported in about 5 s, against 3.6 s with one picture made smaller and 2.7 s without an effect; a transition drawn by an effect costs about what a dissolve does (measured on a busy machine). Other clips cost what they did.
 
 ## Details
 

@@ -108,6 +108,7 @@ fn plain(v: &FxValue) -> Value {
         FxValue::List(items) => items.iter().map(plain).collect(),
         FxValue::Image(f) => json!(f.path),
         FxValue::Font(f) => json!(f.path),
+        FxValue::Clip(id) => json!(id),
     }
 }
 
@@ -324,8 +325,14 @@ fn v1_items(p: &Project) -> Vec<Value> {
                 ));
             }
             PlacedKind::Gap => out.push(gap(rt_frames(x.frames, fps))),
-            PlacedKind::Transition { kind, .. } => {
+            PlacedKind::Transition { kind, effect, .. } => {
                 let h = x.frames / 2;
+                // One drawn by an effect stays a dissolve of its length here; the effect goes
+                // into the metadata.
+                let mut meta = json!({ "kind": kind.name() });
+                if let Some(u) = effect {
+                    meta["effect"] = json!(u);
+                }
                 out.push(json!({
                     "OTIO_SCHEMA": "Transition.1",
                     "name": kind.name(),
@@ -338,7 +345,7 @@ fn v1_items(p: &Project) -> Vec<Value> {
                     "out_offset": rt_frames(x.frames - h, fps),
                     "parameters": {},
                     "enabled": true,
-                    "metadata": { "cinecut": { "kind": kind.name() } }
+                    "metadata": { "cinecut": meta }
                 }));
             }
         }
@@ -517,6 +524,7 @@ mod tests {
             Item::Transition {
                 kind: TransitionKind::Dissolve,
                 duration: Time::from_millis(500),
+                effect: None,
             },
             Item::Clip { clip: "c2".into() },
         ];

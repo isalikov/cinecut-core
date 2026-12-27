@@ -67,7 +67,7 @@ effect tag(label="LIVE") {
 live = a | trim(2s, 6s) | tag(label="ON AIR")
 ```
 
-Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take `transform`, `mask`, `blend`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain` and `shift`. No split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
+Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take `transform`, `mask`, `blend`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain` and `shift`. A parameter used as a layer takes another clip (split screen); an effect that shows `from` and `to` is a transition, `timeline(a, NAME(dur=0.5s), b)`. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
 
 ## Rules that save turns
 

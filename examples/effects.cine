@@ -58,3 +58,18 @@ effect glitch(amount=1) {
   picture | shift(r=(w * 0.006 * hit, 0), b=(-w * 0.006 * hit, 0))
   picture | transform(pos=(0.5 + 0.02 * hit, 0.5)) | mask("""<svg viewBox="0 0 {w} {h}"><rect y="{band}" width="{w}" height="{h * 0.07}" fill="white"/></svg>""")
 }
+
+# Side by side: the picture on the left, another clip on the right. On a clip: clip | side_by_side(right=cam | trim(2s, 4s)).
+effect side_by_side(right, gap=0.01) {
+  fill("#111111")
+  picture | transform(scale=0.5 - gap, pos=(0.25, 0.5))
+  right | transform(scale=0.5 - gap, pos=(0.75, 0.5))
+}
+
+# Reveal: a transition; the next clip slides in from the left behind a coloured edge. Between two clips: timeline(a, reveal(dur=0.5s), b).
+effect reveal(edge="#f5c400") {
+  x = w * ease(p)
+  from
+  to | mask("""<svg viewBox="0 0 {w} {h}"><rect width="{x}" height="{h}" fill="white"/></svg>""")
+  draw("""<svg viewBox="0 0 {w} {h}"><rect x="{x - 3}" width="6" height="{h}" fill="{edge}"/></svg>""")
+}

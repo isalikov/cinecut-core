@@ -157,7 +157,13 @@ impl Painters for Recorder {
 }
 
 impl Painter for Recording<'_> {
-    fn paint(&self, n: i64, picture: Option<Picture>, out: &mut [u8]) -> Result<(), String> {
+    fn paint(
+        &self,
+        n: i64,
+        picture: Option<Picture>,
+        _shown: &[Picture],
+        out: &mut [u8],
+    ) -> Result<(), String> {
         let p = picture.ok_or("footage has a picture")?;
         out.copy_from_slice(p.yuv);
         let frames = &mut self.r.frames.lock().map_err(|e| e.to_string())?;

@@ -677,3 +677,70 @@ effect strap(name="") {
         );
     }
 }
+
+/// The texts of a clip an effect shows are judged where it shows them: smaller when it shows
+/// the clip smaller, outside the title-safe area when it moves them there.
+#[test]
+fn texts_of_shown_clips_are_judged_where_they_are_shown() {
+    let dir = dir_for("shown");
+    let mut e = engine(&dir);
+    eval(
+        &mut e,
+        r##"project(fps=25, size=(640,360))
+card = draw("""<svg viewBox="0 0 {w} {h}">
+<rect width="{w}" height="{h}" fill="#123"/>
+<text x="200" y="180" font-size="20" fill="#fff">Caption</text>
+</svg>""", dur=2s)
+bg = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#345"/></svg>""", dur=2s)
+effect beside(other, s=0.5, x=0.75) {
+  picture
+  other | transform(scale=s, pos=(x, 0.5))
+}
+timeline(card)
+"##,
+    );
+    let l = lint(&mut e);
+    assert!(with(&l, "TEXT_TOO_SMALL").is_empty(), "{l}");
+    eval(&mut e, "x = bg | beside(other=card)\ntimeline(x)");
+    let l = lint(&mut e);
+    let small = with(&l, "TEXT_TOO_SMALL");
+    assert_eq!(small.len(), 1, "{l}");
+    assert!(
+        small[0].contains(" x ")
+            && small[0].contains("text \"Caption\" (drawing of clip 'card', line 3:50 of its SVG)"),
+        "{}",
+        small[0]
+    );
+    // Full size but moved right: the text leaves the title-safe area.
+    eval(
+        &mut e,
+        "x = bg | beside(other=card, s=1, x=1.1)\ntimeline(x)",
+    );
+    let l = lint(&mut e);
+    assert!(with(&l, "TEXT_TOO_SMALL").is_empty(), "{l}");
+    assert_eq!(with(&l, "TEXT_OUTSIDE_SAFE_AREA").len(), 1, "{l}");
+    // A frame of the shown clip that cannot be drawn is the error of the clip that shows it,
+    // named where it is.
+    let lenient = EvalOpts {
+        strict: false,
+        ..EvalOpts::default()
+    };
+    let r = e.eval(
+        r##"bad = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="{if(t >= 0.4 and t < 0.6, "nonsense", "#123")}"/></svg>""", dur=2s)
+x = bg | beside(other=bad)
+timeline(x)"##,
+        &lenient,
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+    let l = lint(&mut e);
+    let bad = with(&l, "BAD_EFFECT");
+    assert_eq!(bad.len(), 1, "{l}");
+    assert!(
+        bad[0].contains("BAD_EFFECT x ")
+            && bad[0].contains("of the clip cannot be drawn (drawing of clip 'bad', line 1:")
+            && bad[0].contains("of its SVG)"),
+        "{}",
+        bad[0]
+    );
+}

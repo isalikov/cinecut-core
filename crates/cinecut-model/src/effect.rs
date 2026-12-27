@@ -26,6 +26,12 @@ pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Most items in a list value.
 pub const MAX_LIST_ITEMS: usize = 2_000;
+/// Clips one effect may show besides `picture` (`from` and `to` count): each is a decoder.
+pub const MAX_EFFECT_INPUTS: usize = 4;
+/// Clips one clip may show through all its effects and theirs, nested ones included.
+pub const MAX_CLIP_INPUTS: usize = 8;
+/// How deep shown clips may nest: a clip shows a clip whose effect shows a clip, and so on.
+pub const MAX_INPUT_DEPTH: usize = 3;
 
 /// An effect definition, kept in the project with every text it needs, so that a changed or lost
 /// file never changes an old film. Images, fonts and LUTs stay files with fingerprints.
@@ -110,6 +116,7 @@ fn written(v: &FxValue) -> String {
         }
         FxValue::Image(f) => format!("image({})", quoted(&f.path)),
         FxValue::Font(f) => format!("font({})", quoted(&f.path)),
+        FxValue::Clip(id) => id.clone(),
     }
 }
 
@@ -208,22 +215,17 @@ pub struct NamedFile {
 }
 
 /// The files the render of `p` reads to draw: those named by the drawn clips and the clips with
-/// effects shown on a video track, and by every definition they need. Each once per object.
+/// effects that it shows (`Project::shown_clips`), by the effects of transitions, and by every
+/// definition they need. Each once per object.
 pub fn named_files(p: &crate::project::Project) -> Vec<NamedFile> {
-    use crate::project::PlacedKind;
-    let mut shown: BTreeSet<&str> = (p.layout().into_iter())
-        .filter_map(|x| match x.kind {
-            PlacedKind::Clip { clip, .. } => p.clips.get_key_value(&clip).map(|(k, _)| k.as_str()),
-            _ => None,
-        })
-        .collect();
-    let overlays = p.overlay_layout();
-    shown.extend(
-        (overlays.iter()).filter_map(|o| p.clips.get_key_value(&o.clip).map(|(k, _)| k.as_str())),
-    );
+    let shown = p.shown_clips();
     let mut out: BTreeSet<NamedFile> = BTreeSet::new();
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let mut drawn: BTreeSet<&str> = BTreeSet::new();
+    for u in p.transition_effects() {
+        names.insert(&u.effect);
+        values("transition", u.args.values(), &mut out);
+    }
     for c in shown.iter().filter_map(|id| p.clips.get(*id)) {
         for u in &c.fx {
             names.insert(&u.effect);
@@ -333,6 +335,7 @@ pub fn bad_value(v: &FxValue) -> Option<String> {
             items.len()
         )),
         FxValue::List(items) => items.iter().find_map(bad_value),
+        FxValue::Clip(id) if id.is_empty() => Some("a clip without a name".into()),
         _ => None,
     }
 }

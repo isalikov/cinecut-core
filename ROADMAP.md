@@ -53,7 +53,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Long clips under an effect decoded once instead of once per part (docs/PLAN.md, P12.5b)
 - ✅ Picture operations in effects: transform, mask, blend, blur, sharpen, pixelate, vignette, grain, channel shift, all over time (P12.6)
 - ✅ Freeze frames and speed ramps (`freeze()`, `speed(keys=)`: source-time keys, constant acceleration, sound stretched by Cinecut along the map, frame-exact ranges and splits) (P12.7)
-- ⬜ Clips as effect parameters (split screen) and effects as transitions (P12.8)
+- ✅ Clips as effect parameters (split screen) and effects as transitions between V1 clips, with the frames and sound of a dissolve (P12.8)
 
 ## Milestone 4 — Professional workflow ⬜
 - ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`)

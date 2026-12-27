@@ -17,6 +17,19 @@ pub enum FxValue {
     List(Vec<FxValue>),
     Image(ImageFile),
     Font(FontFile),
+    /// A clip of the project, by name: a picture an effect shows (a clip parameter). Kept by name,
+    /// so an edit of that clip changes what the effect shows.
+    Clip(String),
+}
+
+impl FxValue {
+    /// The clip it names, when it is a clip.
+    pub fn clip(&self) -> Option<&str> {
+        match self {
+            FxValue::Clip(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// A picture file, as it was when it was chosen.

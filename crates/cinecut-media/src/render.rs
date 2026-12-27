@@ -814,6 +814,19 @@ fn build(
             graph.push(format!("{a}[a{i}]"));
             concat_in.push_str(&format!("[a{i}]"));
         }
+        // A transition drawn by an effect: its painted picture, which `join_dissolves` puts
+        // between the two clips.
+        if video && seg.overlap.is_some() && seg.dissolve_in > 0 {
+            let file = pictures.painted.get(&At::Overlap(i)).ok_or_else(|| {
+                MediaError::Unsupported(format!(
+                    "the painted transition into segment {i} was not made"
+                ))
+            })?;
+            args.extend(painted_input(file));
+            input += 1;
+            let chain = painted::overlap_chain(input - 1, plan, seg.dissolve_in);
+            graph.push(format!("{chain}[o{i}]"));
+        }
     }
     let master = plan.master.filter(|_| master && sound);
     // Label of the mix before the master stage.
@@ -1533,7 +1546,18 @@ fn join_dissolves(
             Some((av, aa, af)) => {
                 let seg = &plan.segments[lo];
                 let d = seg.dissolve_in;
-                if let (true, Some(c)) = (video, seg.transition.dip()) {
+                if video && seg.overlap.is_some() {
+                    // A transition drawn by an effect replaces the overlap: the outgoing run
+                    // without its last frames, the painted picture, the incoming run without its
+                    // first; the same frame count as a dissolve of that length.
+                    graph.push(format!("[{av}]trim=end_frame={}[ta{r}]", af - d));
+                    graph.push(format!(
+                        "[{v}]trim=start_frame={d},setpts=PTS-STARTPTS[tb{r}]"
+                    ));
+                    graph.push(format!(
+                        "[ta{r}][o{lo}][tb{r}]concat=n=3:v=1:a=0,settb=expr={tb}[xv{r}]"
+                    ));
+                } else if let (true, Some(c)) = (video, seg.transition.dip()) {
                     // Half the overlap each: the end of the outgoing run fades to the colour,
                     // the incoming run (its first half dropped) fades in from it.
                     let (d1, d2) = (d / 2, d - d / 2);
@@ -2416,6 +2440,7 @@ mod tests {
                     look: None,
                     clip_frame: 0,
                     paint: None,
+                    overlap: None,
                 },
                 Segment {
                     timeline_start: 60,
@@ -2439,6 +2464,7 @@ mod tests {
                     look: None,
                     clip_frame: 0,
                     paint: None,
+                    overlap: None,
                 },
             ],
             audio_layers: Vec::new(),

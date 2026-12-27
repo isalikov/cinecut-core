@@ -65,6 +65,8 @@ impl V {
             )?,
             FxValue::Image(f) => V::Image(Arc::new(f.clone())),
             FxValue::Font(f) => V::Font(Arc::new(f.clone())),
+            // A clip is shown as a layer, never computed with (`Kind::Clip`).
+            FxValue::Clip(id) => return Err(format!("clip '{id}' is not a value")),
         })
     }
 
@@ -93,6 +95,7 @@ pub(crate) fn a(kind: Kind) -> &'static str {
         Kind::List => "a list",
         Kind::Image => "an image",
         Kind::Font => "a font",
+        Kind::Clip => "a clip",
     }
 }
 

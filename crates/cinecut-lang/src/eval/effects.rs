@@ -8,10 +8,10 @@
 use super::{Args, ClipVal, Ev, FUNCTIONS, PIPE_OPS, TextFile, Val};
 use crate::ast::{Call, EffectDecl, ExprKind, Span, StmtKind};
 use crate::error::LangError;
-use crate::fx::{self, Bound, Effect, Files, FxError, Stage};
+use crate::fx::{self, Bound, Effect, Files, FxError, Kind, Stage};
 use cinecut_model::effect::{self, Drawing, DrawingSource, EffectDef, EffectUse, MAX_CLIP_EFFECTS};
 use cinecut_model::fx::{FxValue, LutFile};
-use cinecut_model::project::{Asset, Clip, Project};
+use cinecut_model::project::{Asset, Clip, Item, Project, TransitionKind};
 use cinecut_model::text::FaceChoice;
 use cinecut_model::time::Time;
 use std::collections::BTreeMap;
@@ -78,6 +78,21 @@ fn compile_def(def: &EffectDef) -> Result<Effect, FxError> {
         luts: &def.luts,
     };
     Effect::compile(&def.source, &files)
+}
+
+/// The transitions drawn by effects, on V1 and in sequences, with their lengths.
+fn transitions_of(p: &Project) -> Vec<(&EffectUse, Time)> {
+    (std::iter::once(&p.main_track().items).chain(p.sequences.values()))
+        .flatten()
+        .filter_map(|i| match i {
+            Item::Transition {
+                duration,
+                effect: Some(u),
+                ..
+            } => Some((&**u, *duration)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Frames `0`, the middle one and the last one of `frames`.
@@ -328,6 +343,57 @@ impl Ev<'_> {
         }
     }
 
+    /// A clip given to an effect that shows it (a clip parameter): a named clip by its name, so an
+    /// edit of the clip changes what the effect shows; another clip (`asset | trim(…)`, an asset:
+    /// the whole file) is kept under a new name.
+    fn clip_arg(&mut self, v: &Val, sp: Span, what: &str) -> Result<FxValue, LangError> {
+        let clip = match v {
+            Val::Clip(cv) => match &cv.id {
+                Some(id) if self.p.clips.get(id) == Some(&cv.clip) => {
+                    self.pictured(&cv.clip, Some(id), sp, what)?;
+                    return Ok(FxValue::Clip(id.clone()));
+                }
+                _ => cv.clip.clone(),
+            },
+            Val::Asset(aid) => {
+                let len = self.asset(aid).video_duration();
+                Clip::new("", aid.clone(), Time::ZERO, len)
+            }
+            other => {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "{what} takes a clip (a named clip, or asset | trim(…)), got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        self.pictured(&clip, None, sp, what)?;
+        let id = self.fresh("clip");
+        let mut clip = clip;
+        clip.id = id.clone();
+        self.p.clips.insert(id.clone(), clip);
+        Ok(FxValue::Clip(id))
+    }
+
+    /// An error unless clip `c` (named `id`, or unnamed) has a picture.
+    fn pictured(&self, c: &Clip, id: Option<&str>, sp: Span, what: &str) -> Result<(), LangError> {
+        match self.p.assets.get(&c.asset) {
+            Some(a) if !a.is_drawn() && a.media.video.is_none() => {
+                let which = match id {
+                    Some(id) => format!("clip '{id}' is sound only ('{}')", a.id),
+                    None => format!("'{}' is sound only", a.id),
+                };
+                Err(LangError::new(
+                    sp,
+                    format!("{what}: {which}; an effect shows clips with a picture"),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// `image("logo.png")`: a picture file as a value for a drawing or an effect.
     pub(super) fn image(&mut self, a: Args) -> Result<Val, LangError> {
         a.check(1, &["file"])?;
@@ -363,11 +429,13 @@ impl Ev<'_> {
     /// name; `skip` are names that are not values (`dur`). With the place of each.
     #[allow(clippy::type_complexity)]
     fn effect_args(
-        &self,
+        &mut self,
         e: &Effect,
         a: &Args,
         skip: &[&str],
     ) -> Result<(BTreeMap<String, FxValue>, BTreeMap<String, Span>), LangError> {
+        let clip =
+            |name: &str| (e.params().iter()).any(|p| p.name == name && p.kind == Some(Kind::Clip));
         let params = e.params();
         let mut args = BTreeMap::new();
         let mut spans = BTreeMap::new();
@@ -384,7 +452,11 @@ impl Ev<'_> {
             ));
         }
         for ((v, sp), p) in a.pos.iter().zip(params) {
-            args.insert(p.name.clone(), self.fx_value(v, *sp, &p.name)?);
+            let value = match p.kind {
+                Some(Kind::Clip) => self.clip_arg(v, *sp, &p.name)?,
+                _ => self.fx_value(v, *sp, &p.name)?,
+            };
+            args.insert(p.name.clone(), value);
             spans.insert(p.name.clone(), *sp);
         }
         for (k, v, sp) in &a.kw {
@@ -397,7 +469,12 @@ impl Ev<'_> {
                     format!("{}(): '{k}' is given twice", e.name()),
                 ));
             }
-            args.insert(k.clone(), self.fx_value(v, *sp, k)?);
+            let value = if clip(k) {
+                self.clip_arg(v, *sp, k)?
+            } else {
+                self.fx_value(v, *sp, k)?
+            };
+            args.insert(k.clone(), value);
             spans.insert(k.clone(), *sp);
         }
         Ok((args, spans))
@@ -572,18 +649,31 @@ impl Ev<'_> {
         Ok(self.drawn_clip(drawing, dur, call.span, Some(compiled)))
     }
 
-    /// `name(args, dur=)`: a drawn clip from an effect that shows no picture.
+    /// `name(args, dur=)`: a drawn clip from an effect that shows no picture (without `dur=` as
+    /// long as the shortest clip it shows, when it shows clips), or a transition drawn by an
+    /// effect that shows `from` and `to`.
     pub(super) fn effect_clip(&mut self, call: &Call, a: Args) -> Result<Val, LangError> {
         let name = &call.name;
         let e = self.effect(name, call.span)?;
+        if e.is_transition() {
+            return self.transition(call, &e, a);
+        }
         if e.uses_picture() {
             return Err(LangError::new(
                 call.span,
                 format!("effect {name} treats a picture: put it on a clip, clip | {name}(…)"),
             ));
         }
-        let dur = self.length(&a, call.span, name)?;
         let (args, spans) = self.effect_args(&e, &a, &["dur"])?;
+        let fps = self.fps();
+        let shortest = (args.values())
+            .filter_map(|v| self.p.clips.get(v.clip()?))
+            .map(|c| c.frames(fps))
+            .min();
+        let dur = match (a.kw("dur"), shortest) {
+            (None, Some(n)) if n >= 1 => fps.frames_to_time(n),
+            _ => self.length(&a, call.span, name)?,
+        };
         let frames = self.fps().time_to_frames_round(dur);
         e.bind(&args, self.stage(frames)).map_err(|err| {
             self.bind_error(&format!("{name}()"), Some(name), &err, &spans, call.span)
@@ -593,6 +683,36 @@ impl Ev<'_> {
             args,
         };
         Ok(self.drawn_clip(drawing, dur, call.span, None))
+    }
+
+    /// `name(args, dur=)` of an effect that shows `from` and `to`: a dissolve of that length whose
+    /// picture the effect draws, for `timeline()`, `append()` and `insert()`.
+    fn transition(&mut self, call: &Call, e: &Effect, a: Args) -> Result<Val, LangError> {
+        let name = &call.name;
+        let Some((v, sp)) = a.kw("dur") else {
+            return Err(LangError::new(
+                call.span,
+                format!(
+                    "{name}() is a transition: it needs dur=, its length, e.g. timeline(a, {name}(dur=0.5s), b)"
+                ),
+            ));
+        };
+        let dur = self.to_time(&v, sp, "dur (e.g. 0.5s)")?;
+        if dur <= Time::ZERO || self.fps().time_to_frames_round(dur) < 1 {
+            return Err(LangError::new(sp, "dur= must be at least one frame"));
+        }
+        let (args, spans) = self.effect_args(e, &a, &["dur"])?;
+        let frames = self.fps().time_to_frames_round(dur);
+        e.bind(&args, self.stage(frames)).map_err(|err| {
+            self.bind_error(&format!("{name}()"), Some(name), &err, &spans, call.span)
+        })?;
+        let u = EffectUse::new(name.clone(), args);
+        self.fx.used_at.push((u.clone(), call.span));
+        Ok(Val::Transition(
+            TransitionKind::Dissolve,
+            dur,
+            Some(Box::new(u)),
+        ))
     }
 
     // ---- effects on clips ----
@@ -606,6 +726,14 @@ impl Ev<'_> {
     ) -> Result<Val, LangError> {
         let name = &op.name;
         let e = self.effect(name, op.span)?;
+        if e.is_transition() {
+            return Err(LangError::new(
+                op.span,
+                format!(
+                    "effect {name} is a transition (it shows from and to): put it between two clips, timeline(a, {name}(dur=0.5s), b)"
+                ),
+            ));
+        }
         if !e.uses_picture() {
             return Err(LangError::new(
                 op.span,
@@ -716,6 +844,14 @@ impl Ev<'_> {
                 }
             }
         }
+        let before = transitions_of(base);
+        let moves: Vec<(EffectUse, Time)> = (transitions_of(p).into_iter())
+            .filter(|(u, d)| {
+                !(same_frame && same_def(&u.effect) && before.contains(&(*u, *d)))
+                    && p.effects.contains_key(&u.effect)
+            })
+            .map(|(u, d)| (u.clone(), d))
+            .collect();
         for (id, a) in drawn {
             let Some(d) = a.drawing.as_deref() else {
                 continue;
@@ -780,6 +916,20 @@ impl Ev<'_> {
                 LangError::new(span, format!("{who}: {}", self.inner(Some(&u.effect), &e)))
             })?;
             self.check_frames(&bound, offset, frames, span, &who, Some(&u.effect))?;
+        }
+        for (u, d) in moves {
+            let span = (self.fx.used_at.iter().rev())
+                .find(|(x, _)| *x == u)
+                .map(|(_, s)| *s)
+                .or_else(|| self.fx.origins.get(&u.effect).map(|o| o.report))
+                .unwrap_or(first);
+            let who = format!("the transition {}", u.effect);
+            let frames = fps.time_to_frames_round(d).max(1);
+            let e = self.effect(&u.effect, span)?;
+            let bound = e.bind(&u.args, self.stage(frames)).map_err(|e| {
+                LangError::new(span, format!("{who}: {}", self.inner(Some(&u.effect), &e)))
+            })?;
+            self.check_frames(&bound, Time::ZERO, frames, span, &who, Some(&u.effect))?;
         }
         Ok(())
     }
