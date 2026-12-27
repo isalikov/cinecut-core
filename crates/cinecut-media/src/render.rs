@@ -944,13 +944,16 @@ fn build(
                     args.extend(stretched::input(file));
                     input += 1;
                     format!(
-                        "[{}:a:0]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={s},atrim=end_sample={s},asetpts=PTS-STARTPTS",
+                        "[{}:a:0]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={s},atrim=end_sample={s},asetpts=N/SR/TB",
                         input - 1
                     )
                 } else if *has_audio {
+                    // Timed by counting samples: a clip from after the end of its source's sound
+                    // is all padding, which has no first timestamp to count from, and `concat`
+                    // of FFmpeg before 9 refuses sound without timestamps.
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
-                        "[{k}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        "[{k}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=N/SR/TB",
                         lead.audio.filters(),
                         lead_trim(off, sr),
                         atempo(seg.speed),

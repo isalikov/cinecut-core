@@ -860,7 +860,7 @@ fn sound_of_clips_from_transport_and_program_streams_starts_at_its_sample() {
 }
 
 /// Sound-only Ogg beside the footage, 13 s: Vorbis (two noises at its best quality, pages of up
-/// to 10 s), FLAC (24 bits) and Opus (two noises at 256 kb/s, pages of up to 20 s), most of whose
+/// to 10 s), FLAC and Opus (two noises at 256 kb/s, pages of up to 20 s), most of whose
 /// pages begin with the rest of a packet, and Opus as FFmpeg writes it by default.
 fn ogg_sound(dir: &Path) {
     let two = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7[l];anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=8[r];[l][r]amerge=inputs=2";
@@ -899,18 +899,30 @@ fn ogg_sound(dir: &Path) {
                 continue;
             }
             s.spawn(move || {
-                let r = Command::new("ffmpeg")
-                    .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
-                    .args(["-filter_complex", sound])
-                    .args(opts)
-                    .arg(dir.join(file))
-                    .output()
-                    .unwrap();
-                assert!(
-                    r.status.success(),
-                    "{file}: {}",
-                    String::from_utf8_lossy(&r.stderr)
-                );
+                let make = |more: &[&str]| {
+                    let r = Command::new("ffmpeg")
+                        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+                        .args(["-filter_complex", sound])
+                        .args(opts)
+                        .args(more)
+                        .arg(dir.join(file))
+                        .output()
+                        .unwrap();
+                    assert!(
+                        r.status.success(),
+                        "{file}: {}",
+                        String::from_utf8_lossy(&r.stderr)
+                    );
+                };
+                make(&[]);
+                // Which FLAC gets such pages depends on how FFmpeg fills them: with 24 bits a
+                // sample 9.1 makes them, with 32 bits (experimental) 8.0 does.
+                if file == "flac.ogg" {
+                    let (continued, pages) = continued_pages(&dir.join(file));
+                    if 2 * continued <= pages {
+                        make(&["-strict", "-2"]);
+                    }
+                }
             });
         }
     });

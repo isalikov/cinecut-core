@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the CI checks inside Ubuntu 24.04 with the distribution's FFmpeg (6.1), the same
-# environment as GitHub's ubuntu-latest job, so Linux-only failures show up before pushing.
+# environment as CI's ubuntu-24.04 job, so Linux-only failures show up before pushing.
 #
 #   scripts/ci_linux.sh                 # fmt + clippy + tests
 #   scripts/ci_linux.sh cargo test -p cinecut-media    # any command inside the container
