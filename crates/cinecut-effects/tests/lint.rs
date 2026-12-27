@@ -8,7 +8,7 @@
 
 use cinecut_effects::{Composer, Facts, Library, Part, Shows};
 use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_model::plan::{Paint, PaintInput, SourcePicture};
+use cinecut_model::plan::{Paint, PaintInput, Seek, SourcePicture};
 use cinecut_model::time::{Rate, Speed, Time};
 use cinecut_perception::video::flashes;
 use std::collections::BTreeMap;
@@ -58,7 +58,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
             pace: None,
             size: FRAME,
             picture: SourcePicture::default(),
-            seekable: true,
+            seek: Seek::Frame,
         }],
         look: None,
         crop: [0.0; 4],

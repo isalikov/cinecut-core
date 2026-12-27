@@ -810,14 +810,24 @@ transparency from any tool still goes in through `place()`.
 
 ### P13 — After the effects (opened 2026-12-26)
 
-- [ ] **P13.1 Exact seeking of footage at a constant rate.** Footage at another constant rate than the
-  timeline's is decoded from the clip's start, because a seek does not say which frame it lands on.
-  The plan knows both rates, so it can compute the source frame shown at each timeline frame and
-  start there, with timestamps relative to the clip. That ends the repeated decoding of P12.5b's
-  leftovers (plain overlays, plain clips split by a render with effects, sound) and the slow start of
-  a range inside such a clip. Changed speeds and variable rates stay as they are. Accept: frames
-  equal to today's, bit by bit, for 24, 25, 29.97, 50 and 59.94 fps footage in films of 24, 25, 30
-  and 60 fps, ranges and parts included.
+- [x] **P13.1 Exact seeking of footage at a constant rate.** Done; decision D56. Footage at another
+  constant rate than the timeline's (normal speed, no time map, 2 fps or more) in MP4/MOV or
+  Matroska/WebM keeps the graph that decodes it from the in point, but its input is sought up to a
+  second (and a key frame) before the frames needed, `-itsoffset` putting every timestamp back where
+  that graph has it, and the frames before them are dropped right after `fps` (`plan::Seek::Kept`,
+  `render::later`, `render::timed`): computing the frame shown from both rates was not enough, as
+  `-ss` is truncated to microseconds and Matroska and 90 kHz MP4 put frames on the ties of `fps`.
+  Every frame equal to today's, bit for bit, for 24, 25, 29.97, 50 and 59.94 fps footage in films of
+  24, 25, 30 and 60 fps, as MP4 (its muxer's and a 90 kHz time base), MOV and Matroska, with
+  B-frames, an open GOP and a single key frame, overlays with keys and fades, painted pictures,
+  shown clips, ranges and parts (tests `cinecut-media/tests/seek.rs`, which fail when the frames are
+  timed from the later point, and `cinecut-engine/tests/other_rates.rs`). Transport streams (no
+  index: a seek landed after the frame), variable rates, speeds, speed keys and freezes stay decoded
+  from the in point, and so does all sound (Opus and AC-3 were not exact when sought). Under an
+  effect each part seeks instead of continuing a decoder: as fast for a whole render (19.54 s against
+  19.57 s), faster for a range (0.90 s against 2.05 s); continued decoders stay for the rest. A 2 s
+  range at the end of a 5 min 59.94 fps clip in a 30 fps film: 0.78 s instead of 3.93 s.
+  `FRAMES_PER_SINGLE` re-measured with such footage and kept at 90.
 - [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),

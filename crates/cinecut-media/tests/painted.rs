@@ -20,7 +20,7 @@ use cinecut_media::{Backend, CancelToken, MediaError};
 use cinecut_model::Project;
 use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
 use cinecut_model::look::{Grade, Look};
-use cinecut_model::plan::{Paint, RenderPlan, cache_parts_within, parts_within, plan};
+use cinecut_model::plan::{Paint, RenderPlan, Seek, cache_parts_within, parts_within, plan};
 use cinecut_model::project::{Asset, Clip, Item, Transform, TransitionKind};
 use cinecut_model::time::{Rate, Speed, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -899,7 +899,13 @@ fn painted_overlays_that_cannot_be_seeked_are_the_same_in_parts() {
             at: ms(300),
         });
         let whole = plan(&p, None).expect("a plan");
-        assert!(!whole.overlays[0].seekable, "{id}");
+        // Sped: decoded from the item's start; 25 fps: from near the frames, their times kept.
+        let seek = if id == "fast" {
+            Seek::Start
+        } else {
+            Seek::Kept
+        };
+        assert_eq!(whole.overlays[0].seek, seek, "{id}");
         assert_eq!(whole.total_frames, 60);
         // The overlay is at 9..45: cut inside its fade in, in the middle, inside its fade out.
         let want = graph_frames(&b, &whole, &dir, &Test::new(Mode::Identity));
@@ -1288,8 +1294,10 @@ fn unseekable(b: &Backend, dir: &Path, dissolve: bool) -> Project {
     v.speed = Speed::new(3, 2).expect("a speed");
     let mut w = Clip::new("w", "vfr", ms(300), ms(1300));
     w.fx = fx();
-    let mut o = Clip::new("o", "pal", ms(0), ms(1200));
+    // 25 fps footage at 1.25x: at normal speed it would be sought near its frames (`Seek::Kept`).
+    let mut o = Clip::new("o", "pal", ms(0), ms(1500));
     o.fx = fx();
+    o.speed = Speed::new(5, 4).expect("a speed");
     o.fade_in = ms(200);
     o.fade_out = ms(200);
     o.transform = Some(Transform {
@@ -1401,10 +1409,10 @@ fn footage_that_cannot_be_seeked_is_decoded_once_across_parts() {
         let unseekable = |paint: &Option<Box<Paint>>| {
             paint
                 .as_ref()
-                .is_some_and(|p| p.inputs.iter().all(|i| !i.seekable))
+                .is_some_and(|p| p.inputs.iter().all(|i| i.seek == Seek::Start))
         };
         assert!(whole.segments.iter().all(|s| unseekable(&s.paint)));
-        assert!(!whole.overlays[0].seekable);
+        assert_eq!(whole.overlays[0].seek, Seek::Start);
         let plans: Vec<RenderPlan> = cuts
             .iter()
             .map(|&c| plan(&p, Some(c)).expect("a part"))
@@ -1447,11 +1455,13 @@ fn footage_that_cannot_be_seeked_is_decoded_once_across_parts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 25 fps footage with an effect on the 30 fps timeline: 60 frames on V1, as `v`.
-fn rate_converted(b: &Backend, dir: &Path) -> Project {
+/// 25 fps footage at 1.25x with an effect on the 30 fps timeline: 60 frames on V1, as `v`,
+/// decoded from the clip's start (at normal speed it would be sought near its frames).
+fn sped_up(b: &Backend, dir: &Path) -> Project {
     let mut p = project(b, dir);
-    let mut v = Clip::new("v", "pal", ms(0), ms(2000));
+    let mut v = Clip::new("v", "pal", ms(0), ms(2500));
     v.fx = fx();
+    v.speed = Speed::new(5, 4).expect("a speed");
     add(&mut p, v);
     p.main_track_mut().items = vec![Item::Clip { clip: "v".into() }];
     p
@@ -1462,7 +1472,7 @@ fn a_cached_part_passes_the_frames_of_a_decoder_on_or_ends_it() {
     let Some(b) = backend() else { return };
     let dir = workdir("pass");
     let (logged, log) = logging(&b, &dir);
-    let p = rate_converted(&b, &dir);
+    let p = sped_up(&b, &dir);
     let cancel = CancelToken::new();
     let plans = |cuts: &[(i64, i64)]| -> Vec<RenderPlan> {
         cuts.iter()
@@ -1549,8 +1559,8 @@ fn decoders_waiting_between_parts_are_bounded() {
     let Some(b) = backend() else { return };
     let dir = workdir("bound");
     let (logged, log) = logging(&b, &dir);
-    // V1: footage at 1.5x; V2 to V6: 25 fps footage, small, side by side. Six clips that cannot be
-    // seeked to a frame cross both part boundaries, two more than may wait at once.
+    // V1: footage at 1.5x; V2 to V6: 25 fps footage at 1.25x, small, side by side. Six clips
+    // decoded from their start cross both part boundaries, two more than may wait at once.
     let mut p = project(&b, &dir);
     let mut v = Clip::new("v", "red", ms(0), ms(3000));
     v.fx = fx();
@@ -1559,8 +1569,9 @@ fn decoders_waiting_between_parts_are_bounded() {
     p.main_track_mut().items = vec![Item::Clip { clip: "v".into() }];
     for k in 0..5 {
         let id = format!("o{k}");
-        let mut o = Clip::new(&id, "pal", ms(0), ms(2000));
+        let mut o = Clip::new(&id, "pal", ms(0), ms(2500));
         o.fx = fx();
+        o.speed = Speed::new(5, 4).expect("a speed");
         o.transform = Some(Transform {
             scale: 0.2,
             x: 0.1 + 0.2 * k as f64,
@@ -1610,9 +1621,9 @@ fn decoders_waiting_between_parts_are_bounded() {
 fn a_decoder_waiting_between_parts_ends_with_the_render() {
     let Some(b) = backend() else { return };
     let dir = workdir("waiting");
-    // V1 (25 fps) and V2 (BT.709 footage at 1.5x) across two parts: the V1 decoder waits for the
-    // second part while the overlay's picture is made.
-    let mut p = rate_converted(&b, &dir);
+    // V1 (25 fps at 1.25x) and V2 (BT.709 footage at 1.5x) across two parts: the V1 decoder
+    // waits for the second part while the overlay's picture is made.
+    let mut p = sped_up(&b, &dir);
     let mut o = Clip::new("o", "hd", ms(0), ms(3000));
     o.fx = fx();
     o.speed = Speed::new(3, 2).expect("a speed");

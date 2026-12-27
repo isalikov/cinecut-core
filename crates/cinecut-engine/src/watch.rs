@@ -15,7 +15,7 @@ use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
-    Paint, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
+    Paint, Seek, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
 };
 use cinecut_model::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
 use cinecut_model::time::{Rate, Time};
@@ -1074,9 +1074,9 @@ impl Engine {
     /// Clip frames `ns` of clip `id` with effects at `size` (`overlay`: as on V2, with alpha): its
     /// own picture and those of the clips its effects show as a render hands them to its effects
     /// (`pictures`, from a plan of the clip alone), drawn by them. Frames are decoded in one run
-    /// per group of nearby frames, or in one run from the clip's in point when some footage
-    /// cannot be seeked to a frame; with `proxy` (its asset, display size and crop) from proxies
-    /// when the frames fit into the clip's (then the second value is true).
+    /// per group of nearby frames, or in one run from the clip's in point when decoding some
+    /// footage cannot start near a frame (`Seek::Start`); with `proxy` (its asset, display size
+    /// and crop) from proxies when the frames fit into the clip's (then the second value is true).
     fn painted_frames(
         &mut self,
         id: &str,
@@ -1095,7 +1095,7 @@ impl Engine {
                 let shown = p.shown_footage();
                 (p.inputs.iter())
                     .chain(shown.iter().flat_map(|s| &s.paint.inputs))
-                    .all(|i| i.seekable)
+                    .all(|i| i.seek != Seek::Start)
             });
         let proxy = proxy.is_some_and(|(asset, display, crop)| {
             (project.assets.get(asset)).is_some_and(|a| self.proxy_of(a).is_some())
@@ -1445,9 +1445,9 @@ fn placement(p: &Project, id: &str) -> (bool, String) {
     }
 }
 
-/// Ranges of clip frames `[lo, hi)` to decode for `ns`: one for all when the footage cannot be
-/// seeked to a frame (it is decoded from the clip's in point anyway), else one per run of frames
-/// at most `gap` apart.
+/// Ranges of clip frames `[lo, hi)` to decode for `ns`: one for all when decoding the footage
+/// cannot start near a frame (it is decoded from the clip's in point anyway), else one per run of
+/// frames at most `gap` apart.
 fn frame_ranges(ns: &[i64], seekable: bool, gap: i64) -> Vec<(i64, i64)> {
     let mut sorted = ns.to_vec();
     sorted.sort_unstable();

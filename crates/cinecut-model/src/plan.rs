@@ -12,11 +12,13 @@
 //! track order, with their source sound (unless muted) as extra `AudioLayer`s whose sample
 //! positions follow the same cumulative frame positions as V1.
 //!
-//! A range that starts inside a clip seeks into it only when that is frame-exact (normal
-//! speed, source at the timeline rate); otherwise the clip is decoded from its start through
-//! the same graph as a full render and `skip` frames are dropped after resampling, so a range
-//! shows exactly the frames of the full render. A clip with speed keys or freezes carries its
-//! time map (`pace`) and is always decoded from its start.
+//! A range that starts inside a clip seeks to its frame only when that is frame-exact (normal
+//! speed, source at the timeline rate); otherwise the clip is decoded through the same graph as a
+//! full render, from its start, and `skip` frames are dropped after resampling, so a range shows
+//! exactly the frames of the full render. Footage at another constant rate in a container sought
+//! through its index starts decoding near the frame needed all the same, every frame keeping the
+//! time that graph gives it (`Seek::Kept`). A clip with speed keys or freezes carries its time map
+//! (`pace`) and is always decoded from its start.
 //!
 //! A dissolve makes a segment overlap the previous one (`dissolve_in`). A range render never
 //! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
@@ -113,6 +115,9 @@ pub struct Segment {
     /// range starting inside a sped or rate-converted clip).
     pub skip: i64,
     pub skip_samples: i64,
+    /// How its picture reaches its first frame: `Frame` has moved `src_in` there (`skip` is 0),
+    /// `Kept` may start decoding near frame `skip` (the sound is still decoded from `src_in`).
+    pub seek: Seek,
     /// Volume keyframes (clip-local times; they replace `gain_db`) and the clip-local time of
     /// the segment's first frame.
     pub volume_keys: Vec<Key>,
@@ -231,9 +236,9 @@ pub struct PaintInput {
     /// Display size of the source.
     pub size: (u32, u32),
     pub picture: SourcePicture,
-    /// Seeking to a clip frame is frame-exact (normal speed, source at the timeline rate);
-    /// otherwise frames are decoded from `src_in` and the first ones dropped.
-    pub seekable: bool,
+    /// How decoding reaches a clip frame: sought to it, or through the graph from `src_in` with
+    /// the first frames dropped (`Kept`: decoding starts near the frame all the same).
+    pub seek: Seek,
 }
 
 impl Paint {
@@ -463,7 +468,7 @@ fn footage_of(
             pace: pace.clone(),
             size: (v.display_width, v.display_height),
             picture: source_picture(a),
-            seekable: pace.is_none() && seekable(project, &a.id, c.speed),
+            seek: seek_of(project, &a.id, c.speed, pace),
         }],
         _ => Vec::new(),
     }
@@ -679,7 +684,7 @@ pub fn effect_paint_showing(
         pace: None,
         size: frame,
         picture: SourcePicture::default(),
-        seekable: true,
+        seek: Seek::Frame,
     };
     // Clip parameters are given neutral clips; `from` and `to` are not parameters.
     let args: BTreeMap<String, FxValue> = (shown.iter())
@@ -912,8 +917,8 @@ pub struct PlannedOverlay {
     pub speed: Speed,
     /// The clip's time map when it has speed keys or freezes that act.
     pub pace: Option<Box<Pace>>,
-    /// Seeking into the item is frame-exact (normal speed, source at the timeline rate).
-    pub seekable: bool,
+    /// How decoding reaches an item frame (see `PaintInput::seek`).
+    pub seek: Seek,
     pub picture: SourcePicture,
     /// Scale, position and opacity keyframes at item-local times.
     pub keys: Keys,
@@ -930,16 +935,45 @@ fn paced(p: &Pace) -> Option<Box<Pace>> {
     (!p.is_plain()).then(|| Box::new(p.clone()))
 }
 
-/// Seeking a source to a timeline frame lands on the frame a full render shows there only at
-/// normal speed with a constant-rate source at the timeline rate.
-fn seekable(project: &Project, asset: &str, speed: Speed) -> bool {
+/// How a render reaches a frame inside a clip's footage, so that it shows the frame a render of
+/// the whole clip shows there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Seek {
+    /// Decoded from the clip's in point through one graph and the first frames dropped: changed
+    /// speed, a time map, a variable rate, a container not known to seek to a key frame.
+    #[default]
+    Start,
+    /// Sought to the frame: normal speed, a constant rate equal to the timeline's.
+    Frame,
+    /// Through the graph from the in point, as `Start`, but decoding starts near the frame (from
+    /// the key frame before the second before it), each frame keeping the time that graph gives it
+    /// (D56): normal speed, another constant rate of at least 2 frames a second, MP4/MOV or
+    /// Matroska/WebM, whose demuxers seek through their index to a key frame at or before the
+    /// time asked for.
+    Kept,
+}
+
+/// FFmpeg's names of the containers whose footage is `Seek::Kept`: their demuxers seek to the key
+/// frame at or before a time through an index (measured; MPEG-TS has none and lands after it).
+const INDEXED: &[&str] = &["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"];
+
+/// How a render reaches a frame inside footage of `asset` played at `speed` (with a time map
+/// that acts: from its start).
+fn seek_of(project: &Project, asset: &str, speed: Speed, pace: &Option<Box<Pace>>) -> Seek {
     let fps = project.settings.fps;
-    speed.is_one()
-        && project
-            .assets
-            .get(asset)
-            .and_then(|a| a.media.video.as_ref())
-            .is_some_and(|v| v.rate == fps && !v.vfr)
+    let Some(a) = project.assets.get(asset) else {
+        return Seek::Start;
+    };
+    match a.media.video.as_ref() {
+        Some(v) if !speed.is_one() || pace.is_some() || v.vfr => Seek::Start,
+        Some(v) if v.rate == fps => Seek::Frame,
+        Some(v)
+            if v.rate.num >= 2 * v.rate.den && INDEXED.contains(&a.media.container.as_str()) =>
+        {
+            Seek::Kept
+        }
+        _ => Seek::Start,
+    }
 }
 
 /// Master stage of the mix: one gain, then a sample-peak limiter.
@@ -1249,6 +1283,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         // Sample counts from cumulative positions relative to the render start.
         let samples = pos(b) - pos(a);
         let mut skip = 0;
+        let mut seek = Seek::Start;
         let mut seg_pace = None;
         let mut fade_out_after = 0;
         let (source, clip, fade_in, fade_out, gain_db, mute, speed) = match &placed.kind {
@@ -1272,7 +1307,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                     fade_out_after = tail;
                 }
                 seg_pace = paced(pace);
-                let seek = if seg_pace.is_none() && seekable(project, asset, c.speed) {
+                seek = seek_of(project, asset, c.speed, &seg_pace);
+                let moved = if seek == Seek::Frame {
                     head
                 } else {
                     skip = head;
@@ -1282,7 +1318,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                     SegmentSource::Media {
                         asset: asset.clone(),
                         path: at.path.clone(),
-                        src_in: src_in.saturating_add(fps.frames_to_time(seek)),
+                        src_in: src_in.saturating_add(fps.frames_to_time(moved)),
                         has_audio: at.media.audio.is_some(),
                         picture: source_picture(at),
                     },
@@ -1332,6 +1368,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             skip,
             skip_samples: fps.frames_to_samples(placed.start + skip, sr)
                 - fps.frames_to_samples(placed.start, sr),
+            seek,
             volume_keys,
             key_offset: fps.frames_to_time(head),
             look,
@@ -1415,7 +1452,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_out_frames: fo,
             speed: c.speed,
             pace: pace.clone(),
-            seekable: pace.is_none() && seekable(project, &x.asset, c.speed),
+            seek: seek_of(project, &x.asset, c.speed, &pace),
             picture: source_picture(a),
             keys: Keys {
                 volume: Vec::new(),
@@ -1979,6 +2016,76 @@ mod tests {
         assert_eq!(plan(&p, Some((10, 25))).unwrap().segments[0].skip, 10);
         // A whole render never skips.
         assert!(plan(&p, None).unwrap().segments.iter().all(|s| s.skip == 0));
+    }
+
+    fn media(p: &mut Project) -> &mut MediaInfo {
+        &mut p.assets.get_mut("a").unwrap().media
+    }
+
+    #[test]
+    fn footage_at_another_constant_rate_keeps_its_times_where_an_index_seeks_it() {
+        use crate::effect::{EffectDef, EffectUse};
+        use crate::time::Speed;
+        let mut p = project();
+        p.effects
+            .insert("vf".into(), EffectDef::new("effect vf() {\n  picture\n}"));
+        let mut pip = Clip::new("pip", "a", Time::from_secs(2), Time::from_secs(4));
+        pip.fx = vec![EffectUse::new("vf", BTreeMap::new())];
+        p.clips.insert("pip".into(), pip);
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: "pip".into(),
+            at: Time::ZERO,
+        });
+        // Every place footage is read: V1, the overlay and the picture its effect paints.
+        let seeks = |p: &Project| {
+            let r = plan(p, Some((10, 25))).unwrap();
+            let o = &r.overlays[0];
+            let paint = o.paint.as_deref().unwrap();
+            [r.segments[0].seek, o.seek, paint.inputs[0].seek]
+        };
+        // At the timeline's rate: sought to the frame, the in point moved to it.
+        assert_eq!(seeks(&p), [Seek::Frame; 3]);
+        let s0 = &plan(&p, Some((10, 25))).unwrap().segments[0];
+        assert_eq!(s0.skip, 0);
+        // At another constant rate, from a container sought through its index: through the graph
+        // from the in point, which stays, the frames before the range counted in `skip`.
+        media(&mut p).video.as_mut().unwrap().rate = Rate::fps(25);
+        for container in ["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"] {
+            media(&mut p).container = container.into();
+            assert_eq!(seeks(&p), [Seek::Kept; 3], "{container}");
+            let s0 = &plan(&p, Some((10, 25))).unwrap().segments[0];
+            assert_eq!(s0.skip, 10);
+            assert!(
+                matches!(&s0.source, SegmentSource::Media { src_in, .. } if *src_in == Time::from_secs(1))
+            );
+            let whole = plan(&p, None).unwrap();
+            let clips = whole.segments.iter().filter(|s| s.clip.is_some());
+            assert!(clips.clone().count() == 2 && clips.clone().all(|s| s.skip == 0));
+            assert!(
+                clips.clone().all(|s| s.seek == Seek::Kept),
+                "the gap reads nothing"
+            );
+        }
+        // Two frames a second at least (a source frame lies within the second kept before the
+        // frame needed).
+        media(&mut p).video.as_mut().unwrap().rate = Rate::fps(2);
+        assert_eq!(seeks(&p), [Seek::Kept; 3]);
+        media(&mut p).video.as_mut().unwrap().rate = Rate::new(3, 2).unwrap();
+        assert_eq!(seeks(&p), [Seek::Start; 3]);
+        media(&mut p).video.as_mut().unwrap().rate = Rate::fps(25);
+        // Other containers (a transport stream has no index), a variable rate, another speed.
+        for container in ["mpegts", "avi", "mp4"] {
+            media(&mut p).container = container.into();
+            assert_eq!(seeks(&p), [Seek::Start; 3], "{container}");
+        }
+        media(&mut p).container = "matroska,webm".into();
+        media(&mut p).video.as_mut().unwrap().vfr = true;
+        assert_eq!(seeks(&p), [Seek::Start; 3]);
+        media(&mut p).video.as_mut().unwrap().vfr = false;
+        for c in ["c1", "pip"] {
+            p.clips.get_mut(c).unwrap().speed = Speed::new(3, 2).unwrap();
+        }
+        assert_eq!(seeks(&p), [Seek::Start; 3]);
     }
 
     #[test]

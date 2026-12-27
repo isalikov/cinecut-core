@@ -14,7 +14,7 @@ use cinecut_effects::{
 };
 use cinecut_lang::fx::{Effect, Files, Stage};
 use cinecut_model::effect::{EffectDef, EffectUse};
-use cinecut_model::plan::{Paint, PaintInput, SourcePicture};
+use cinecut_model::plan::{Paint, PaintInput, Seek, SourcePicture};
 use cinecut_model::time::{FLICKS, Rate, Speed, Time};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -384,7 +384,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
             pace: None,
             size: FRAME,
             picture: SourcePicture::default(),
-            seekable: true,
+            seek: Seek::Frame,
         }],
         look: None,
         crop: [0.0; 4],

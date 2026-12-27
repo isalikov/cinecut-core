@@ -40,7 +40,7 @@ use crate::error::MediaError;
 use crate::process::{self, CancelToken, Decoder, Frames, Limits};
 use crate::render::{self, LookFiles, PartCache, Profile, SDR709};
 use cinecut_model::plan::{
-    Paint, PlannedOverlay, RenderPlan, Segment, SegmentSource, ShownFootage, SourcePicture,
+    Paint, PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, ShownFootage, SourcePicture,
 };
 use cinecut_model::project::OverlayRect;
 use cinecut_model::time::Time;
@@ -251,10 +251,9 @@ impl Graph<'_> {
                 look,
             } => {
                 let cut = render::Cut {
-                    speed: seg.speed,
-                    pace: seg.pace.as_deref(),
                     skip: first,
                     end,
+                    ..render::Cut::of(seg)
                 };
                 segment_decode(plan, cut, *src_in, path, picture, size, look)
             }
@@ -297,7 +296,7 @@ pub(crate) fn jobs<'a>(
                 let cut = render::Cut::of(seg);
                 let decode = segment_decode(plan, cut, *src_in, path, picture, size, &look);
                 // Decoded from the clip's start, `skip` being the segment's first clip frame.
-                let unseekable = paint.inputs.first().is_some_and(|p| !p.seekable);
+                let unseekable = paint.inputs.first().is_some_and(|p| p.seek == Seek::Start);
                 let graph = unseekable.then(|| Graph::Segment {
                     plan,
                     seg,
@@ -364,7 +363,7 @@ pub(crate) fn jobs<'a>(
                 w: r.w,
                 h: r.h,
             };
-            let graph = (!o.seekable).then_some(Graph::Overlay { plan, o, r, look });
+            let graph = (o.seek == Seek::Start).then_some(Graph::Overlay { plan, o, r, look });
             (Some(raw_out(head(args), true)), inside, graph)
         };
         let mut streams = Vec::new();
@@ -442,7 +441,7 @@ fn shown_streams<'a>(
         let look = render::look_filter(shown.paint.look.as_ref(), looks, false)?;
         let (decode, dropped) = shown_decode(plan, &shown, first, first + count, size, &look);
         let from = shown.start.saturating_add(first).min(shown.last).max(0);
-        let graph = (!input.seekable).then(|| Graph::Shown {
+        let graph = (input.seek == Seek::Start).then(|| Graph::Shown {
             plan,
             shown,
             look: look.clone(),
@@ -504,7 +503,7 @@ fn shown_decode(
         .min(shown.last + 1)
         .max(a + 1);
     let fps = plan.fps;
-    let (src_in, skip) = if input.seekable {
+    let (src_in, skip) = if input.seek == Seek::Frame {
         (input.src_in.saturating_add(fps.frames_to_time(a)), 0)
     } else {
         (input.src_in, a)
@@ -514,8 +513,9 @@ fn shown_decode(
         pace: input.pace.as_deref(),
         skip,
         end: skip + (b - a),
+        kept: input.seek == Seek::Kept,
     };
-    let (mut args, off) = render::segment_input(plan, cut, src_in, &input.path);
+    let (mut args, lead) = render::segment_input(plan, cut, src_in, &input.path);
     let picture = &input.picture;
     let fit = match shown
         .paint
@@ -542,15 +542,15 @@ fn shown_decode(
         "-filter_complex".into(),
         format!(
             "[0:v:0]{}{}{fit},{}{look}setsar=1,format=yuv420p,{SDR709},trim={}end_frame={},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}[p]",
-            render::timing(plan, input.speed, input.pace.as_deref(), off),
+            render::timed(plan, input.speed, input.pace.as_deref(), lead),
             render::stretch(picture),
             render::tonemap(picture),
-            if skip > 0 {
-                format!("start_frame={skip}:")
+            if skip > lead.cut {
+                format!("start_frame={}:", skip - lead.cut)
             } else {
                 String::new()
             },
-            cut.end,
+            cut.end - lead.cut,
         )
         .into(),
     ]);
@@ -568,8 +568,8 @@ fn segment_decode(
     size: (u32, u32),
     look: &str,
 ) -> Vec<OsString> {
-    let (mut args, off) = render::segment_input(plan, cut, src_in, path);
-    let chain = render::segment_picture(0, plan, cut, picture, off, size, look);
+    let (mut args, lead) = render::segment_input(plan, cut, src_in, path);
+    let chain = render::segment_picture(0, plan, cut, picture, lead, size, look);
     args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
     raw_out(head(args), false)
 }
@@ -612,13 +612,17 @@ fn overlay_decode(
     look: &str,
 ) -> Vec<OsString> {
     let from = render::overlay_skip(o).min(skip);
-    let (mut args, off) = render::overlay_input(plan, o, from, skip - from + count);
+    let (mut args, lead) = render::overlay_input(plan, o, from, skip - from + count);
     let trim = if skip > from {
         format!(
             "trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS",
             skip - from,
             skip - from + count
         )
+    } else if lead.cut > 0 {
+        // The frames kept after `fps` keep their timestamps (`render::timed`); a raw output
+        // would repeat the first frame from 0 up to them.
+        format!("trim=end_frame={count},setpts=PTS-STARTPTS")
     } else {
         format!("trim=end_frame={count}")
     };
@@ -627,7 +631,7 @@ fn overlay_decode(
         "-filter_complex".into(),
         format!(
             "[0:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,{trim}[p]",
-            render::timing(plan, o.speed, o.pace.as_deref(), off),
+            render::timed(plan, o.speed, o.pace.as_deref(), lead),
             render::stretch(&o.picture),
             r.w,
             r.h,

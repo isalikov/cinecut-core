@@ -9,7 +9,7 @@ use cinecut_effects::{Composer, Library, Picture, Planes, Rect, yuv};
 use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
 use cinecut_model::fx::LutFile;
 use cinecut_model::look::{Grade, Look, Lut};
-use cinecut_model::plan::{Paint, PaintInput, SourcePicture};
+use cinecut_model::plan::{Paint, PaintInput, Seek, SourcePicture};
 use cinecut_model::time::{Rate, Speed, Time};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
             pace: None,
             size: (64, 36),
             picture: SourcePicture::default(),
-            seekable: true,
+            seek: Seek::Frame,
         }],
         look: None,
         crop: [0.0; 4],

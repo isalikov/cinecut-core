@@ -5,7 +5,7 @@
 use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectPart, EffectUse};
 use cinecut_model::fx::{FxValue, ImageFile, LutFile};
 use cinecut_model::look::{Grade, Look};
-use cinecut_model::plan::{Paint, RenderPlan, clip_alone, plan};
+use cinecut_model::plan::{Paint, RenderPlan, Seek, clip_alone, plan};
 use cinecut_model::project::{
     Asset, AudioInfo, Clip, Item, MediaInfo, PROJECT_VERSION, Transform, TransitionKind, VideoInfo,
 };
@@ -532,8 +532,8 @@ fn plans_say_who_applies_the_look_and_where_paint_draws() {
     assert_eq!(paint.inputs.len(), 1);
     let input = &paint.inputs[0];
     assert_eq!(
-        (input.path.as_str(), input.src_in, input.seekable),
-        ("/m/a.mp4", Time::ZERO, true)
+        (input.path.as_str(), input.src_in, input.seek),
+        ("/m/a.mp4", Time::ZERO, Seek::Frame)
     );
     assert_eq!(paint.effects.keys().collect::<Vec<_>>(), ["vf"]);
     let card = seg("card");
@@ -554,7 +554,7 @@ fn plans_say_who_applies_the_look_and_where_paint_draws() {
         matches!(&card.source, cinecut_model::SegmentSource::Media { path, has_audio: false, .. } if path.is_empty())
     );
     assert!(
-        !c2.paint.as_deref().unwrap().inputs[0].seekable,
+        c2.paint.as_deref().unwrap().inputs[0].seek == Seek::Start,
         "25 fps at 1.5x"
     );
     // Overlays: the transform applies to the painted frame, of the frame's size.

@@ -21,7 +21,9 @@ use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use crate::stretched::{self, Of, StretchedFiles};
 use cinecut_model::pace::Pace;
-use cinecut_model::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
+use cinecut_model::plan::{
+    PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
+};
 use cinecut_model::project::{Curve, Ease, Key, PosKey};
 use cinecut_model::time::{Speed, Time, div_round};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
@@ -176,6 +178,60 @@ pub(crate) fn seek_point(at: Time) -> (Time, Time) {
     (e, at.saturating_sub(e))
 }
 
+/// How a graph reads its source: `off`, how far before the in point its input is sought (`setpts`
+/// takes it away), and `cut`, the frames it drops right after `fps`. Footage at another constant
+/// rate (`Seek::Kept`) is read through the graph from its in point, but from later; the frames of
+/// that graph before those kept are dropped there, where they cost least (D56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lead {
+    pub off: Time,
+    pub cut: i64,
+}
+
+/// How much later than the seek point of a graph whose frame 0 shows source time `at` its input
+/// may be sought to read its frames from source time `first` on (D56): a whole number of
+/// milliseconds that leaves a second before `first` (the frame shown at `first` lies at most a
+/// source frame of `Seek::Kept` footage, half a second, before it; the demuxer lands on the key
+/// frame at or before the time asked for), none when that is not later. `-itsoffset` puts the
+/// timestamps back by as much (`input`), so every frame keeps the one the graph from the seek point
+/// gives it, and `setpts` and `fps` round it as there, ties included. `-ss`, `-itsoffset` and
+/// `-t` are read to the microsecond, truncated: a seek point plus whole milliseconds truncates to
+/// that point's microseconds plus them.
+fn later(at: Time, first: Time) -> Time {
+    let (seek, _) = seek_point(at);
+    let ms = Time::from_millis(1).0;
+    let x = (first.0 - 2 * SEEK_LEAD.0 - seek.0).max(0);
+    Time(x / ms * ms)
+}
+
+/// An input of `path` for a graph whose frame 0 shows source time `at` and which plays `len` of
+/// source from there: sought `SEEK_LEAD` before `at` (`seek_point`), `later` than that with the
+/// timestamps put back by as much, and cut half a second after its end; with how far before `at`
+/// the seek point lies. With `-t`, FFmpeg keeps the frames that start within that long of the
+/// first frame it keeps: from later on, never fewer.
+fn input(path: &str, at: Time, len: Time, later: Time) -> (Vec<OsString>, Time) {
+    let (seek, off) = seek_point(at);
+    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.push(seek.saturating_add(later).decimal_secs().into());
+    if later > Time::ZERO {
+        args.push("-itsoffset".into());
+        args.push(later.decimal_secs().into());
+    }
+    args.push("-t".into());
+    args.push(
+        len.saturating_add(off)
+            .saturating_add(Time::from_millis(500))
+            .decimal_secs()
+            .into(),
+    );
+    args.push("-i".into());
+    args.push(Backend::input(Path::new(path)));
+    (args, off)
+}
+
 /// `setpts` that puts source time `at` (`off` after the seek point) at 0 and plays at `speed`
 /// (an exact ratio). Timestamps stay relative to `at`, not to the first decoded frame, so the
 /// `fps` stage (`start_time=0`) picks the source frame nearest to `at + k · speed / fps`
@@ -276,6 +332,21 @@ pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, off: 
             plan.fps.den,
             plan.fps.num,
             holds.concat()
+        ));
+    }
+    out
+}
+
+/// `timing` for a graph read as `lead` says, then the frames it drops right after `fps`: the last
+/// frame is repeated first, so that a run starting past the source's end gets it too. The frames
+/// kept keep their timestamps, so expressions of time (an overlay's keys) give what they give in
+/// the graph from the in point, bit for bit.
+pub(crate) fn timed(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead: Lead) -> String {
+    let mut out = timing(plan, speed, pace, lead.off);
+    if lead.cut > 0 {
+        out.push_str(&format!(
+            "tpad=stop_mode=clone:stop=-1,trim=start_frame={},",
+            lead.cut
         ));
     }
     out
@@ -492,15 +563,17 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
 }
 
 /// The frames a run keeps of a segment's graph: `skip..end` after resampling, of a source played
-/// at `speed` (or along its time map, `pace`). A segment's own are `Cut::of`; footage that cannot
-/// be seeked to a frame is decoded through one graph from the clip's start whatever frames a part
-/// keeps (`painted::link`).
+/// at `speed` (or along its time map, `pace`); with `kept` (footage that keeps its times,
+/// `Seek::Kept`), decoded from near frame `skip`. A segment's own are `Cut::of`; footage that
+/// cannot be seeked to a frame is decoded through one graph from the clip's start whatever frames
+/// a part keeps (`painted::link`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cut<'a> {
     pub speed: Speed,
     pub pace: Option<&'a Pace>,
     pub skip: i64,
     pub end: i64,
+    pub kept: bool,
 }
 
 impl<'a> Cut<'a> {
@@ -510,6 +583,7 @@ impl<'a> Cut<'a> {
             pace: seg.pace.as_deref(),
             skip: seg.skip,
             end: seg.skip + seg.frames,
+            kept: seg.seek == Seek::Kept,
         }
     }
 
@@ -523,32 +597,29 @@ impl<'a> Cut<'a> {
     }
 }
 
-/// The input of a segment's source, seeked before the first frame it needs, and how far
-/// before its in point the seek lands.
+/// The input of a segment's source for the frames `cut` keeps of its graph from `src_in`, sought
+/// before the first frame it needs, and how the graph reads it: footage that keeps its times
+/// (`cut.kept`) starts decoding near frame `cut.skip` and drops the frames before it right after
+/// `fps` (`Lead`).
 pub(crate) fn segment_input(
     plan: &RenderPlan,
     cut: Cut<'_>,
     src_in: Time,
     path: &str,
-) -> (Vec<OsString>, Time) {
-    let (seek, off) = seek_point(src_in);
-    let seg_len = cut.src_len(plan.fps);
-    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
-        .iter()
-        .map(OsString::from)
-        .collect();
-    args.push(seek.decimal_secs().into());
-    args.push("-t".into());
-    args.push(
-        seg_len
-            .saturating_add(off)
-            .saturating_add(Time::from_millis(500))
-            .decimal_secs()
-            .into(),
-    );
-    args.push("-i".into());
-    args.push(Backend::input(Path::new(path)));
-    (args, off)
+) -> (Vec<OsString>, Lead) {
+    let cut_early = if cut.kept { cut.skip.max(0) } else { 0 };
+    let later = match cut_early {
+        0 => Time::ZERO,
+        n => later(src_in, src_in.saturating_add(plan.fps.frames_to_time(n))),
+    };
+    let (args, off) = input(path, src_in, cut.src_len(plan.fps), later);
+    (
+        args,
+        Lead {
+            off,
+            cut: cut_early,
+        },
+    )
 }
 
 /// A segment's picture from input `k`: resampled to the timeline rate, stretched, fitted and
@@ -559,36 +630,39 @@ pub(crate) fn segment_picture(
     plan: &RenderPlan,
     cut: Cut<'_>,
     picture: &SourcePicture,
-    off: Time,
+    lead: Lead,
     (w, h): (u32, u32),
     look: &str,
 ) -> String {
+    let skip = cut.skip - lead.cut;
     format!(
         "[{k}:v:0]{}{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-        timing(plan, cut.speed, cut.pace, off),
+        timed(plan, cut.speed, cut.pace, lead),
         stretch(picture),
         convert(picture),
         tonemap(picture),
-        if cut.skip > 0 {
-            format!("start_frame={}:", cut.skip)
+        if skip > 0 {
+            format!("start_frame={skip}:")
         } else {
             String::new()
         },
-        cut.end
+        cut.end - lead.cut
     )
 }
 
 /// The frame of an overlay item its picture is decoded from: its start when a fade reaches
-/// into the shown part (fades are on the full length) or seeking is not frame-exact (speed,
-/// rate conversion), otherwise the first frame shown.
+/// into the shown part (fades are on the full length) or decoding cannot start near a frame
+/// (speed, a time map, a variable rate), otherwise the first frame shown. Footage that keeps its
+/// times (`Seek::Kept`) is read through the graph from the item's start all the same, from later
+/// (`overlay_input`).
 pub(crate) fn overlay_skip(o: &PlannedOverlay) -> i64 {
-    skip_for(o, o.seekable)
+    skip_for(o, o.seek != Seek::Start)
 }
 
 /// The item frame of an overlay's first frame in the graph: `overlay_skip`, except for a
 /// painted picture, which holds only the frames the fades need however its source is decoded.
 pub(crate) fn graph_skip(o: &PlannedOverlay) -> i64 {
-    skip_for(o, o.seekable || o.paint.is_some())
+    skip_for(o, o.seek != Seek::Start || o.paint.is_some())
 }
 
 fn skip_for(o: &PlannedOverlay, seekable: bool) -> i64 {
@@ -603,39 +677,40 @@ fn skip_for(o: &PlannedOverlay, seekable: bool) -> i64 {
     skip
 }
 
-/// The input of an overlay's source from item frame `skip`, for `needed` frames, and how far
-/// before that frame the seek lands.
+/// The input of an overlay's source from item frame `skip`, for `needed` frames, and how the
+/// graph reads it: footage sought to a frame from that frame, footage that keeps its times
+/// (`Seek::Kept`) through the graph from the item's start, from later, the frames before `skip`
+/// dropped right after `fps`.
 pub(crate) fn overlay_input(
     plan: &RenderPlan,
     o: &PlannedOverlay,
     skip: i64,
     needed: i64,
-) -> (Vec<OsString>, Time) {
-    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
-        .iter()
-        .map(OsString::from)
-        .collect();
+) -> (Vec<OsString>, Lead) {
     let f = |k: i64| plan.fps.frames_to_time(k);
     // A paced overlay is never sought (`skip` is 0): its whole source from the in point.
-    let (from, len) = match &o.pace {
-        Some(p) => (p.src_in, p.src(f(needed)).saturating_sub(p.src_in)),
+    let (from, len, later, cut) = match &o.pace {
+        Some(p) => (
+            p.src_in,
+            p.src(f(needed)).saturating_sub(p.src_in),
+            Time::ZERO,
+            0,
+        ),
+        None if o.seek == Seek::Kept && skip > 0 => (
+            o.src_in,
+            o.speed.src(f(skip + needed)),
+            later(o.src_in, o.src_in.saturating_add(o.speed.src(f(skip)))),
+            skip,
+        ),
         None => (
             o.src_in.saturating_add(o.speed.src(f(skip))),
             o.speed.src(f(needed)),
+            Time::ZERO,
+            0,
         ),
     };
-    let (seek, off) = seek_point(from);
-    args.push(seek.decimal_secs().into());
-    args.push("-t".into());
-    args.push(
-        len.saturating_add(off)
-            .saturating_add(Time::from_millis(500))
-            .decimal_secs()
-            .into(),
-    );
-    args.push("-i".into());
-    args.push(Backend::input(Path::new(&o.path)));
-    (args, off)
+    let (args, off) = input(&o.path, from, len, later);
+    (args, Lead { off, cut })
 }
 
 /// The input of a painted picture (an intermediate file).
@@ -734,14 +809,23 @@ fn build(
                     None => video || heard,
                     Some(_) => sound && heard,
                 };
-                let (k, off) = if need {
-                    let (a, off) = segment_input(plan, Cut::of(seg), *src_in, path);
+                // Only a picture run starts decoding near the frame (`Seek::Kept`): the sound is
+                // decoded from `src_in`, the same there for every codec (Opus and AC-3 were not
+                // when sought).
+                let cut = Cut {
+                    kept: Cut::of(seg).kept && !sound,
+                    ..Cut::of(seg)
+                };
+                let (k, lead) = if need {
+                    let (a, lead) = segment_input(plan, cut, *src_in, path);
                     args.extend(a);
                     input += 1;
-                    (input - 1, off)
+                    (input - 1, lead)
                 } else {
-                    (usize::MAX, seek_point(*src_in).1)
+                    let off = seek_point(*src_in).1;
+                    (usize::MAX, Lead { off, cut: 0 })
                 };
+                let off = lead.off;
                 let look = if video {
                     look_filter(seg.look.as_ref(), looks, false)?
                 } else {
@@ -753,7 +837,7 @@ fn build(
                         input += 1;
                         painted::segment_chain(input - 1, plan, seg, &look)
                     }
-                    None => segment_picture(k, plan, Cut::of(seg), picture, off, (w, h), &look),
+                    None => segment_picture(k, plan, cut, picture, lead, (w, h), &look),
                 };
                 let a = if let Some(file) = stretched {
                     args.extend(stretched::input(file));
@@ -1033,23 +1117,28 @@ fn build(
         };
         let skip = graph_skip(o);
         let needed = o.head - skip + o.frames;
-        let off = match painted {
+        let lead = match painted {
             Some(file) => {
                 args.extend(painted_input(file));
-                Time::ZERO
+                Lead {
+                    off: Time::ZERO,
+                    cut: 0,
+                }
             }
             None => {
-                let (a, off) = overlay_input(plan, o, skip, needed);
+                let (a, lead) = overlay_input(plan, o, skip, needed);
                 args.extend(a);
-                off
+                lead
             }
         };
         let k = input;
         input += 1;
         let (cx, cy, cw, ch) = r.crop;
-        // Keyframes: in this chain `t` counts from the first decoded frame (item frame `skip`);
+        // Keyframes: in this chain `t` counts from the graph's first frame (item frame `skip`, or
+        // the item's start when the frames before `skip` were dropped after `fps`, `lead.cut`);
         // in `overlay`, `t` is output time.
-        let decoded = local_t("t", plan.fps.frames_to_time(skip).as_secs_f64());
+        let at = plan.fps.frames_to_time(skip - lead.cut).as_secs_f64();
+        let decoded = local_t("t", at);
         let scale = if o.keys.scale.is_empty() {
             format!("scale={}:{}", r.w, r.h)
         } else {
@@ -1065,10 +1154,7 @@ fn build(
         let opacity = (!o.keys.opacity.is_empty()).then(|| {
             format!(
                 "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*({})'",
-                piecewise(
-                    &key_points(&o.keys.opacity),
-                    &local_t("T", plan.fps.frames_to_time(skip).as_secs_f64())
-                )
+                piecewise(&key_points(&o.keys.opacity), &local_t("T", at))
             )
         });
         // The alpha filters: fades (counted from the first decoded frame), then the opacity.
@@ -1113,7 +1199,7 @@ fn build(
         let mut c = match painted {
             None => format!(
                 "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{before}{early}{scale}:flags=bicubic{conv},{after}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-                timing(plan, o.speed, o.pace.as_deref(), off),
+                timed(plan, o.speed, o.pace.as_deref(), lead),
                 stretch(&o.picture),
             ),
             // The painted picture has the frame's size and is converted; only a drawing
@@ -2498,6 +2584,7 @@ mod tests {
                     pace: None,
                     skip: 0,
                     skip_samples: 0,
+                    seek: Seek::Start,
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
                     look: None,
@@ -2523,6 +2610,7 @@ mod tests {
                     pace: None,
                     skip: 0,
                     skip_samples: 0,
+                    seek: Seek::Start,
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
                     look: None,
@@ -2839,7 +2927,7 @@ mod tests {
             fade_out_frames: fade_out,
             speed: Speed::ONE,
             pace: None,
-            seekable: true,
+            seek: Seek::Frame,
             picture: Default::default(),
             keys: Default::default(),
             look: None,
@@ -2971,6 +3059,85 @@ mod tests {
     }
 
     #[test]
+    fn footage_that_keeps_its_times_is_read_from_near_a_range_by_picture_runs() {
+        let mut p = plan();
+        // 100 frames into a clip from 1.5 s, at another constant rate.
+        p.segments[0].seek = Seek::Kept;
+        p.segments[0].skip = 100;
+        p.segments[0].skip_samples = 160_000;
+        let inputs = |args: &[OsString]| -> Vec<String> {
+            let joined: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let i = joined.iter().position(|a| a == "-i").unwrap();
+            let from = joined
+                .iter()
+                .position(|a| a == "-protocol_whitelist")
+                .unwrap();
+            joined[from + 2..i].to_vec()
+        };
+        let looks = LookFiles::new();
+        let picture = compile_part_picture(
+            &p,
+            Profile::Final,
+            "libx264",
+            Path::new("/o.mp4"),
+            &[],
+            &looks,
+        )
+        .unwrap();
+        // The graph from 1.0 s (0.5 s before the in point), sought 2.833 s later: a second
+        // before frame 100 (4.833 s), whole milliseconds; the times put back by as much.
+        assert_eq!(
+            inputs(&picture),
+            [
+                "-ss",
+                "3.833000000",
+                "-itsoffset",
+                "2.833000000",
+                "-t",
+                "6.333333333"
+            ]
+        );
+        let g = graph_of(&picture);
+        assert!(
+            g.contains("[0:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,tpad=stop_mode=clone:stop=-1,trim=start_frame=100,scale="),
+            "{g}"
+        );
+        assert!(
+            g.contains("tpad=stop_mode=clone:stop=-1,trim=end_frame=60,setpts=PTS-STARTPTS"),
+            "{g}"
+        );
+        // The sound is read from the in point as before.
+        let sound = compile_part_sound(&p, Path::new("/o.wav")).unwrap();
+        assert_eq!(inputs(&sound), ["-ss", "1.000000000", "-t", "6.333333333"]);
+        // So is the picture of a range that starts within a second of the seek point (its frames
+        // before the range dropped all the same), and of a whole render.
+        for (skip, early) in [(15, ",trim=start_frame=15,"), (0, "")] {
+            p.segments[0].skip = skip;
+            p.segments[0].skip_samples = skip * 1600;
+            let picture = compile_part_picture(
+                &p,
+                Profile::Final,
+                "libx264",
+                Path::new("/o.mp4"),
+                &[],
+                &looks,
+            )
+            .unwrap();
+            assert_eq!(
+                inputs(&picture)[..3],
+                ["-ss", "1.000000000", "-t"],
+                "{skip}"
+            );
+            let g = graph_of(&picture);
+            let start = format!("fps=30/1:start_time=0,tpad=stop_mode=clone:stop=-1{early}");
+            assert_eq!(g.contains(&start), skip > 0, "{g}");
+        }
+    }
+
+    #[test]
     fn keyframes_become_piecewise_linear_expressions() {
         use cinecut_model::project::{Key, Keys, PosKey};
         let k = |at: i64, v: f64| Key::new(Time::from_millis(at), v);
@@ -3005,7 +3172,7 @@ mod tests {
             fade_out_frames: 0,
             speed: Speed::ONE,
             pace: None,
-            seekable: true,
+            seek: Seek::Frame,
             picture: Default::default(),
             look: None,
             paint: None,
