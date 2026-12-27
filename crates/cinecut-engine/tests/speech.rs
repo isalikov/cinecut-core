@@ -1,7 +1,8 @@
 //! Using transcripts, with a mock `Transcriber` that returns fixed words (no speech model):
 //! `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch mode=audio` (source and rendered
-//! timeline, also where its clips are not transcribed), `inspect q=search`, and the
-//! behaviour without a backend.
+//! timeline, also where its clips are not transcribed), `inspect q=search`, the line of
+//! `inspect q=lint` that names the sound it could not check, and the behaviour without a
+//! backend.
 
 #![allow(
     clippy::unwrap_used,
@@ -138,7 +139,24 @@ fn transcripts_drive_phrase_lint_watch_and_search() {
         ),
         "{t}"
     );
+    // inspect q=lint says which sound of V1 it cannot judge for cuts in speech.
+    let unheard = |e: &mut Engine| {
+        let l = inspect(e, "lint", None, None);
+        assert!(l.ok, "{}", l.text);
+        l.text
+            .lines()
+            .find(|x| x.starts_with("cuts in speech"))
+            .map(String::from)
+    };
+    assert_eq!(
+        unheard(&mut e).as_deref(),
+        Some("cuts in speech: not checked (no transcript of red, blue)")
+    );
     assert!(inspect(&mut e, "transcript", Some("red"), None).ok);
+    assert_eq!(
+        unheard(&mut e).as_deref(),
+        Some("cuts in speech: not checked (no transcript of blue)")
+    );
     let t = watch_audio_in(&mut e, "timeline", Some(("3.2s", "4.5s")));
     assert!(
         t.contains(
@@ -154,6 +172,7 @@ fn transcripts_drive_phrase_lint_watch_and_search() {
     );
     assert!(inspect(&mut e, "transcript", Some("blue"), None).ok);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(unheard(&mut e), None);
 
     // phrase() picks the spoken words; a trim ending inside "sky" is flagged.
     let r = e.eval(

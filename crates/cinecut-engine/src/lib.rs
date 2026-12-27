@@ -583,14 +583,17 @@ impl Engine {
             !matches!(&x.kind, PlacedKind::Transition { kind, effect, .. } if *kind != cinecut_model::project::TransitionKind::Dissolve || effect.is_some())
         });
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
-        let music = p.audio_layout().len();
+        let music: String = audio_counts(p)
+            .iter()
+            .map(|(track, n)| format!("; {track}: {n} item{}", if *n == 1 { "" } else { "s" }))
+            .collect();
         let titles = p.title_layout().len();
         let overlays: String = overlay_counts(p)
             .iter()
             .map(|(track, n)| format!("; {track}: {n} clip{}", if *n == 1 { "" } else { "s" }))
             .collect();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{overlays}{}{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{overlays}{music}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -611,11 +614,6 @@ impl Engine {
                     },
                     if dissolves == 1 { "" } else { "s" }
                 )
-            } else {
-                String::new()
-            },
-            if music > 0 {
-                format!("; A2: {music} item{}", if music == 1 { "" } else { "s" })
             } else {
                 String::new()
             },
@@ -998,7 +996,7 @@ impl Engine {
         Ok(match (f, t) {
             (None, None) => None,
             (a, b) => Some((
-                a.map(|x| fps.time_to_frames_floor(x)).unwrap_or(0),
+                a.map(|x| fps.frame_named(x)).unwrap_or(0),
                 b.map(|x| fps.time_to_frames_round(x)).unwrap_or(total),
             )),
         })
@@ -1238,7 +1236,7 @@ impl Engine {
 
     /// The project state, the range, and any font or image file whose content is no longer the
     /// one the project recorded (`FONT_CHANGED` and `IMAGE_CHANGED` are warnings, so such a
-    /// preview is rendered).
+    /// preview is rendered). The cache adds the renderer's version.
     fn preview_key(&self, range: Option<(i64, i64)>) -> String {
         let p = self.project();
         let mut key = p.content_id();
@@ -1452,6 +1450,36 @@ impl Engine {
         Ok(l)
     }
 
+    /// The assets whose sound V1 plays and that have no transcript: CUT_IN_SPEECH cannot
+    /// judge the cuts in them.
+    fn untranscribed(&self, p: &Project) -> Vec<String> {
+        let key = self.transcriber.as_ref().map(|t| t.key());
+        let mut out: Vec<String> = Vec::new();
+        for placed in p.layout() {
+            let PlacedKind::Clip { clip, asset, .. } = &placed.kind else {
+                continue;
+            };
+            let (Some(c), Some(a)) = (p.clips.get(clip), p.assets.get(asset)) else {
+                continue;
+            };
+            if c.mute || a.media.audio.is_none() || out.contains(asset) {
+                continue;
+            }
+            if key
+                .and_then(|k| self.cache.transcript(&a.fingerprint, k))
+                .is_none()
+            {
+                out.push(asset.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether the preview of all of the current revision is in the cache.
+    pub(crate) fn whole_preview_made(&self) -> bool {
+        self.cache.preview_file(&self.preview_key(None)).is_file()
+    }
+
     /// Ensure a preview of the current state (or of a frame range) exists; returns its path.
     pub(crate) fn ensure_preview(
         &mut self,
@@ -1552,12 +1580,10 @@ impl Engine {
                             extra.extend(key_flags(c));
                             if c.mute {
                                 extra.push("mute".to_string());
-                            }
-                            if c.gain_db != 0.0 {
-                                extra.push(format!("{:+.1}dB", c.gain_db));
-                            }
-                            if let Some(l) = c.level {
+                            } else if let Some(l) = c.level {
                                 extra.push(format!("loudness {l} LUFS"));
+                            } else if c.gain_db != 0.0 && c.keys.volume.is_empty() {
+                                extra.push(format!("{:+.1}dB", c.gain_db));
                             }
                             if c.fade_in.0 > 0 {
                                 extra.push(format!("fade_in {}", c.fade_in));
@@ -1651,9 +1677,9 @@ impl Engine {
                         }
                     }
                 }
-                if !audio.is_empty() {
-                    t.push_str(&format!("\n{}: {}", audio[0].track, audio.len()));
-                    for (i, x) in audio.iter().enumerate() {
+                for (track, n) in audio_counts(&p) {
+                    t.push_str(&format!("\n{track}: {n}"));
+                    for (i, x) in audio.iter().filter(|x| x.track == track).enumerate() {
                         let c = &p.clips[&x.clip];
                         t.push_str(&format!(
                             "\n{}. {} T {}-{} <- {} {}-{} [{}]",
@@ -1851,9 +1877,19 @@ impl Engine {
                     .and_then(|t| hearing::coverage(&p, &self.cache, t.key()))
                     .map(|line| format!("{line}\n"))
                     .unwrap_or_default();
+                // Not a finding: says what "clean" does not cover.
+                let unheard = self.untranscribed(&p);
+                let unheard = if unheard.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "cuts in speech: not checked (no transcript of {})\n",
+                        unheard.join(", ")
+                    )
+                };
                 Reply::ok(
                     format!(
-                        "lint: {}\n{compared}{}",
+                        "lint: {}\n{compared}{unheard}{}",
                         validate::summary(&diags),
                         lines.join("\n")
                     )
@@ -1975,6 +2011,14 @@ impl Engine {
                         })
                         .collect();
                     t.push_str(&format!("\ngradual: {}", g.join(", ")));
+                    // A dissolve is read from frame statistics alone (docs/PERCEPTION.md).
+                    let dissolve = cinecut_perception::video::GradualKind::Dissolve;
+                    if v.gradual.iter().any(|g| g.kind == dissolve) {
+                        t.push_str(
+                            " (dissolves are estimates: a steady change within one take, like \
+                             something large entering the frame, can look like one)",
+                        );
+                    }
                 }
                 if !v.frozen.is_empty() {
                     t.push_str(&format!("\nfrozen: {}", ranges(&v.frozen)));
@@ -2356,16 +2400,19 @@ fn key_flags(c: &cinecut_model::Clip) -> Vec<String> {
     f
 }
 
+/// What sets an audio item's level, and how it plays: only what applies (a loudness target
+/// replaces the constant gain, and keeps the keys' shape; muted, neither counts).
 fn audio_flags(c: &cinecut_model::Clip) -> Vec<String> {
-    let mut f = vec![if c.mute {
-        "mute".to_string()
+    let mut f = Vec::new();
+    if c.mute {
+        f.push("mute".to_string());
     } else if !c.keys.volume.is_empty() {
-        key_flags(c).remove(0)
-    } else {
-        format!("{:+.1}dB", c.gain_db)
-    }];
+        f.push(key_flags(c).remove(0));
+    } else if c.level.is_none() {
+        f.push(format!("{:+.1}dB", c.gain_db));
+    }
     f.extend(c.pace_label());
-    if let Some(l) = c.level {
+    if let Some(l) = c.level.filter(|_| !c.mute) {
         f.push(format!("loudness {l} LUFS"));
     }
     if c.fade_in.0 > 0 {
@@ -2408,6 +2455,18 @@ fn markers_line(p: &Project) -> Option<String> {
             String::new()
         }
     ))
+}
+
+/// Items per audio track, in track order: `[("A2", 3), ("A3", 1)]`.
+fn audio_counts(p: &Project) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for x in p.audio_layout() {
+        match out.last_mut() {
+            Some((t, n)) if *t == x.track => *n += 1,
+            _ => out.push((x.track, 1)),
+        }
+    }
+    out
 }
 
 /// Overlay items per track, in drawing order: `[("V2", 2), ("V3", 1)]`.
@@ -2454,7 +2513,9 @@ fn overlay_flags(c: &cinecut_model::Clip) -> Vec<String> {
     f.extend(key_flags(c));
     if c.mute {
         f.push("mute".into());
-    } else if c.gain_db != 0.0 {
+    } else if let Some(l) = c.level {
+        f.push(format!("loudness {l} LUFS"));
+    } else if c.gain_db != 0.0 && c.keys.volume.is_empty() {
         f.push(format!("{:+.1}dB", c.gain_db));
     }
     if c.fade_in.0 > 0 {

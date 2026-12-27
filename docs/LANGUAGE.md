@@ -19,7 +19,7 @@ timeline(intro, gap(1s), outro)          # V1 in order
 |---|---|
 | `2.5s`, `500ms`, `1.5min` | time (exact decimal → flicks) |
 | `48f` | 48 frames at the project frame rate (whole numbers only) |
-| `01:15.5`, `1:02:03.250` | `MM:SS(.fff)` / `H:MM:SS(.fff)` — the format printed on contact sheets |
+| `01:15.5`, `1:02:03.250` | `MM:SS(.fff)` / `H:MM:SS(.fff)` — the format printed on contact sheets; a printed time names its frame again (in `trim`, `at=`, `split` and `watch`; D55) |
 | `12.4` | bare numbers are seconds where a time is expected |
 | `-6db`, `50%` | numbers (gain in dB; percent → 0.5) |
 | `"text"` | string (`\n \t \\ \" \'` escapes) |
@@ -36,7 +36,7 @@ Arithmetic: `+ -` on times; `*` `/` between a time and a number; `time / time` g
 - a `clip` — stored as a clip with a **stable id** = the name; re-assigning the name updates the clip in place, and the timeline (which refers to ids) follows;
 - a time/number/string — a named value that persists in the project.
 
-Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, clips, annotations and values share one namespace; effects have names of their own.
+Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; the error offers a free name (`use another, such as place_1`) and lists them all, as `spec topic=editing` does (one line generated from the functions and operations, so it cannot fall behind). Names that came later (`draw`, `image`, `font`, `import`, `min`, `max`, `remove_effects`, `freeze`) may still be assigned, so older scripts keep working. Assets, clips, annotations and values share one namespace; effects have names of their own.
 
 ## Functions (statements)
 
@@ -85,7 +85,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` / `volume(keys=[(t, db), ...])` | clip/asset | gain in dB (−100..40), or linear gain keyframes; see [Keyframes](#keyframes) |
 | `loudness(lufs)` / `loudness(false)` | clip/asset | bring the clip's sound to a loudness: renders measure its whole source range (BS.1770, gated) and set the gain to the target, replacing `volume(db)` (volume keys keep their shape around it); the gain never lifts the source's sample peak above −1 dBFS. Measured within 0.6 LU of −30 and −24 on rendered clips (`BAD_LEVEL` outside −60..−5) |
-| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade); the sound alone fades with volume keys, `volume(keys=[(0s, 0db), (3s, 0db), (4s, -40db)])` |
+| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact, also in a range render or a single watched frame that cuts into it (on overlay tracks: an alpha fade); the sound alone fades with volume keys, `volume(keys=[(0s, 0db), (3s, 0db), (4s, -40db)])` |
 | `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
 | `speed(factor)` / `speed(keys=[(t, v), ...])` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half), or change speed smoothly between keys at **source** times; see [Speed](#speed) |
 | `freeze(at=t, dur=d)` / `freeze(dur=d)` / `freeze(false)` | clip/asset | hold the frame shown at source time `t` (without `at`: the last frame) for `d` of timeline; freezes add up, `freeze(false)` removes them; see [Freeze](#freeze) |
@@ -280,7 +280,19 @@ remove_music(bed)                                                      # off its
 - Tracks `A2`..`A9` are mixed together; beds on different tracks may overlap, so two beds crossfade with `fade_out` on one and `fade_in` on the other track. `music(..., track=)` moves a bed between tracks.
 - Rules (validated): items on one track must not overlap (`AUDIO_OVERLAP`); audio track ids are `A2`..`A9` (`BAD_TRACK`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
-- Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
+- Observations show each track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`, with only the level that applies (a `loudness()` target replaces the gain; `mute` both); the first line counts each track's items (`A2: 2 items; A3: 1 item`), and `inspect q=timeline` lists the items of each track under its own heading.
+
+Sound across a hard cut of the picture (a J or L cut): mute the V1 clips and lay their sound on two tracks, overlapping the cut, faded over the overlap. Anchored to the clips (`at=start(b) - 0.5s`), it follows them through V1 edits:
+
+```python
+a  = street | trim(0s, 3.4s) | mute
+b  = hall | trim(2.4s, 5.6s) | mute
+timeline(a, b)
+sa = music(street | trim(0s, 3.9s), at=start(a), volume=0db, fade_out=1s)                # a's sound goes on 0.5 s past the cut
+sb = music(hall | trim(1.9s, 5.6s), at=start(b) - 0.5s, volume=0db, fade_in=1s, track="A3")  # b's starts 0.5 s before it
+```
+
+The fades are linear in amplitude: two unrelated sounds are each at −6 dB half way, together about 3 dB below either alone, so a long overlap dips audibly in the middle (one operation for this is an idea in ROADMAP.md, not planned).
 
 ## Overlay tracks (V2–V9)
 
@@ -540,14 +552,14 @@ effect strap(name, role="") {
 
 The same expressions as Cine-Pipe, computed for every frame:
 
-- Values: numbers (a time is a number of seconds: `2s` is 2, `500ms` is 0.5, `10f` is 10 frames at the project's rate, `50%` is 0.5), texts, `true`/`false`, lists `[…]`, `image(…)`, `font(…)`.
-- Names: `t`, `dur`, `p`, `frame`, `fps`, `w`, `h`, `pi`, the parameters and the locals.
+- Values: numbers (a time is a number of seconds: `2s` is 2, `500ms` is 0.5, `10f` is 10 frames at the project's rate, `50%` is 0.5), texts, `true`/`false`, lists `[…]` of any of these, lists too (`item(item(rows, 1), 0)`; `==` compares lists; `min`, `max` and `join` take lists of plain values), `image(…)`, `font(…)`.
+- Names: `t`, `dur`, `p`, `frame`, `fps`, `w`, `h`, `pi`, the parameters and the locals. A parameter may be called `at` (not `dur`, which every effect has).
 - Operators: `+ - * /` (`"text" + x` joins), `== !=` (one kind), `< <= > >=` (numbers), `and or not`, `if(cond, a, b)`. There is no `%`: `mod(a, b)`.
 
 | function | gives |
 |---|---|
 | `min(a, b, …)`, `max(…)` (also of one list), `abs`, `sign`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos` (radians), `pow(x, y)`, `atan2(y, x)` | numbers |
-| `round(x, digits=0)`, `mod(a, b)` (the sign of `b`), `clamp(x, lo=0, hi=1)`, `lerp(a, b, k)` | numbers |
+| `round(x, digits=0)`, `mod(a, b)` (the sign of `b`: `mod(-1, 3)` is 2), `clamp(x, lo=0, hi=1)`, `lerp(a, b, k)` | numbers |
 | `ramp(x, from, to)` | progress of `x` from `from` to `to`, 0..1 |
 | `ease(x)`, `ease_in(x)`, `ease_out(x)`, or `(x, from, to)` | the curves of keyframes over a progress 0..1 |
 | `keys([(0s, 0), (1s, 1, "ease_out")], x=t)` | the value at `x` between keys (numbers or lists of numbers); a key's ease (`linear`, `ease`, `ease_in`, `ease_out`, `hold`) shapes the way to the next |
@@ -556,7 +568,7 @@ The same expressions as Cine-Pipe, computed for every frame:
 | `noise(x, seed=0)` | smooth noise, −1..1 |
 | `timecode(x)` | `HH:MM:SS:FF` at the project's rate |
 | `fixed(x, digits)`, `pad(n, width)` | `fixed(2.5, 2)` is `2.50`, `pad(7, 3)` is `007` |
-| `upper`, `lower`, `len` (text or list), `words`, `chars`, `lines`, `slice(x, from, to)`, `join(list, sep="")`, `item(list, i)`, `range(n)`, `range(a, b)` | texts and lists; positions from 0, negative ones count from the end |
+| `upper`, `lower`, `len` (text or list), `words`, `chars`, `lines`, `slice(x, from, to)`, `join(list, sep="")`, `item(list, i)`, `range(n)`, `range(a, b)` | texts and lists; positions from 0, negative ones count from the end; `range(a, b)` counts whole numbers from `a` up to `b - 1`, below zero too (`range(-2, 2)` is `[-2, -1, 0, 1]`) |
 | `text_width(text, size, weight=400, font=)`, `wrap(text, width, size, weight=, font=)` | the width in pixels of the frame, and the lines that fit, for Inter (400, 500, 600, 700) or a font file; a text with line breaks is as wide as its widest line, so `text_width(join(wrap(…), "\n"), size)` is the width of a wrapped text |
 | `mix("#ffffff", "#000000", k)` | the colour between two colours |
 
@@ -564,6 +576,7 @@ Templates (the SVG of `draw()`):
 
 - `{expr}` inserts a value: numbers with up to 4 decimals, `true`/`false` as 1/0, texts with `& < > " '` escaped for XML, images and fonts as their references.
 - `{for x in list}…{end}`, `{for i, x in list}…{end}` (i from 0), `{if cond}…{else}…{end}`; `{{` and `}}` are literal braces (CSS in `<style>` needs them).
+- Loops nest, each with names of its own (`{for row in rows}{for x in row}…{end}{end}`; a list of lists gives lists, which only a loop or `item` can show). Inside a loop no other value can be named: write the expression where it is needed (a name there is an idea in ROADMAP.md, not planned).
 
 ```python
 effect bars(values=[3, 5, 2], color="#f5c400") {

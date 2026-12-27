@@ -160,6 +160,15 @@ pub fn title_images(
 /// shown at the start (which may lie before it) is decoded too.
 const SEEK_LEAD: Time = Time(352_800_000);
 
+/// The version of what renders show. Raise it whenever the same project would now give another
+/// picture or sound. It keys what is kept of renders under the project's content instead of
+/// under FFmpeg's arguments (previews, the measured loudness of mixes and renders), so that none
+/// made before is used after the change; parts, painted pictures and stretched sounds are kept
+/// under their arguments and drawn content and follow by themselves.
+/// 2: growing overlays held at their first size, and fades of V1 started again inside ranges
+/// and parts (P12.9b).
+pub const RENDER_VERSION: u32 = 2;
+
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
 pub(crate) fn seek_point(at: Time) -> (Time, Time) {
@@ -779,24 +788,47 @@ fn build(
         };
         let mut v = vsrc;
         let mut a = asrc;
-        if seg.fade_in_frames > 0 {
-            v.push_str(&format!(
-                ",fade=t=in:start_frame=0:nb_frames={}",
-                seg.fade_in_frames
-            ));
-            let ns = plan.fps.frames_to_samples(seg.fade_in_frames, sr).max(1);
-            a.push_str(&format!(",afade=t=in:start_sample=0:nb_samples={ns}"));
+        // The fades lie on the clip (see `Segment::fade_in_frames`). When a range starts
+        // inside one, the frames before the segment are padded (black, silent), faded with the
+        // rest and cut off again: FFmpeg's fades cannot start before the first frame they get.
+        let (fi, fo) = (seg.fade_in_frames, seg.fade_out_frames);
+        let out_at = n + seg.fade_out_after - fo;
+        let lead = if fi > 0 { seg.clip_frame } else { 0 }.max(if fo > 0 { -out_at } else { 0 });
+        let first = plan.start_frame - plan.pre_roll;
+        let pos = |k: i64| plan.fps.frames_to_samples(k - first, sr);
+        let at = seg.timeline_start;
+        let lead_samples = pos(at) - pos(at - lead);
+        if lead > 0 {
+            v.push_str(&format!(",tpad=start={lead}:start_mode=add:color=black"));
+            a.push_str(&format!(",adelay=delays={lead_samples}S:all=1"));
         }
-        if seg.fade_out_frames > 0 {
+        if fi > 0 {
             v.push_str(&format!(
-                ",fade=t=out:start_frame={}:nb_frames={}",
-                n - seg.fade_out_frames,
-                seg.fade_out_frames
+                ",fade=t=in:start_frame={}:nb_frames={fi}",
+                lead - seg.clip_frame
             ));
-            let ns = plan.fps.frames_to_samples(seg.fade_out_frames, sr).max(1);
+            let ns = plan.fps.frames_to_samples(fi, sr).max(1);
+            a.push_str(&format!(
+                ",afade=t=in:start_sample={}:nb_samples={ns}",
+                lead_samples - (pos(at) - pos(at - seg.clip_frame))
+            ));
+        }
+        if fo > 0 {
+            v.push_str(&format!(
+                ",fade=t=out:start_frame={}:nb_frames={fo}",
+                lead + out_at
+            ));
+            let ns = plan.fps.frames_to_samples(fo, sr).max(1);
+            let after = pos(at + n + seg.fade_out_after) - pos(at + n);
             a.push_str(&format!(
                 ",afade=t=out:start_sample={}:nb_samples={ns}",
-                (s - ns).max(0)
+                (lead_samples + s + after - ns).max(0)
+            ));
+        }
+        if lead > 0 {
+            v.push_str(&format!(",trim=start_frame={lead},setpts=PTS-STARTPTS"));
+            a.push_str(&format!(
+                ",atrim=start_sample={lead_samples},asetpts=PTS-STARTPTS"
             ));
         }
         if seg.mute {
@@ -1030,8 +1062,6 @@ fn build(
             )
         };
         // Opacity keys: `lut` has no time variable, so geq scales the alpha plane per frame.
-        // geq keeps the frame size it started with, so with animated scale it runs before
-        // `scale` (on the constant-size crop).
         let opacity = (!o.keys.opacity.is_empty()).then(|| {
             format!(
                 "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*({})'",
@@ -1041,18 +1071,50 @@ fn build(
                 )
             )
         });
-        let early = match &opacity {
-            Some(g) if !o.keys.scale.is_empty() => format!("format=yuva420p,{g},"),
-            _ => String::new(),
+        // The alpha filters: fades (counted from the first decoded frame), then the opacity.
+        let mut alpha = String::new();
+        if o.fade_in_frames > 0 && skip == 0 {
+            alpha.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
+        }
+        let fade_out_at = o.total_frames - o.fade_out_frames - skip;
+        if o.fade_out_frames > 0 && fade_out_at < needed {
+            alpha.push_str(&format!(
+                ",fade=t=out:s={fade_out_at}:n={}:alpha=1",
+                o.fade_out_frames
+            ));
+        }
+        if let Some(g) = &opacity {
+            alpha.push_str(&format!(",{g}"));
+        } else if o.transform.opacity < 1.0 {
+            alpha.push_str(&format!(",lut=a=val*{:.4}", o.transform.opacity.max(0.0)));
+        }
+        // With an animated scale they run before it, on the constant-size crop: `geq` keeps the
+        // size it started with (it froze the scale), and `fade` and `lut` copy frames into
+        // buffers of that size (FFmpeg 9 failed with "Invalid argument").
+        let early = if o.keys.scale.is_empty() || alpha.is_empty() {
+            String::new()
+        } else {
+            format!("format=yuva420p{alpha},")
+        };
+        // So does what changes the colours (tone mapping, the look): a `scale` that converts
+        // without `eval=frame` keeps the size of the first frame it gets, and the look has two.
+        // The conversion of the source then happens at the crop's size, before them.
+        let look = look_filter(o.look.as_ref(), looks, true)?;
+        let colours = format!("{}{look}", tonemap(&o.picture));
+        let (before, conv, after) = if o.keys.scale.is_empty() || colours.is_empty() {
+            (String::new(), convert(&o.picture), colours)
+        } else {
+            let fit = match convert(&o.picture) {
+                c if c.is_empty() => String::new(),
+                c => format!("scale={cw}:{ch}:flags=bicubic{c},"),
+            };
+            (format!("{fit}{colours}"), String::new(), String::new())
         };
         let mut c = match painted {
             None => format!(
-                "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+                "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{before}{early}{scale}:flags=bicubic{conv},{after}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
                 timing(plan, o.speed, o.pace.as_deref(), off),
                 stretch(&o.picture),
-                convert(&o.picture),
-                tonemap(&o.picture),
-                look_filter(o.look.as_ref(), looks, true)?,
             ),
             // The painted picture has the frame's size and is converted; only a drawing
             // without effects keeps its crop (in the picture's pixels) and look here.
@@ -1064,27 +1126,19 @@ fn build(
                     }
                     _ => String::new(),
                 };
+                let (before, after) = if o.keys.scale.is_empty() {
+                    (String::new(), look)
+                } else {
+                    (look, String::new())
+                };
                 format!(
-                    "[{k}:v:0]{},fps={fps}:start_time=0,{crop}{early}{scale}:flags=bicubic,{}setsar=1,format=yuva420p,{SDR709},trim=end_frame={needed}",
+                    "[{k}:v:0]{},fps={fps}:start_time=0,{crop}{before}{early}{scale}:flags=bicubic,{after}setsar=1,format=yuva420p,{SDR709},trim=end_frame={needed}",
                     painted::clock(plan),
-                    look_filter(o.look.as_ref(), looks, true)?,
                 )
             }
         };
-        if o.fade_in_frames > 0 && skip == 0 {
-            c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
-        }
-        let fade_out_at = o.total_frames - o.fade_out_frames - skip;
-        if o.fade_out_frames > 0 && fade_out_at < needed {
-            c.push_str(&format!(
-                ",fade=t=out:s={fade_out_at}:n={}:alpha=1",
-                o.fade_out_frames
-            ));
-        }
-        if let Some(g) = opacity.as_ref().filter(|_| early.is_empty()) {
-            c.push_str(&format!(",{g}"));
-        } else if opacity.is_none() && o.transform.opacity < 1.0 {
-            c.push_str(&format!(",lut=a=val*{:.4}", o.transform.opacity.max(0.0)));
+        if early.is_empty() {
+            c.push_str(&alpha);
         }
         if o.head > skip {
             c.push_str(&format!(",trim=start_frame={}", o.head - skip));
@@ -1117,8 +1171,16 @@ fn build(
             };
             format!("x='2*round((({xs})*W-w/2)/2)':y='2*round((({ys})*H-h/2)/2)':eval=frame")
         };
+        // A growing picture is blended in 4:2:0, the format its frames have: in another (FFmpeg
+        // chose 4:4:4 after a dissolve), FFmpeg converts them with a `scale` of its own, which
+        // kept every frame at the size of the first.
+        let format = if o.keys.scale.is_empty() {
+            "auto"
+        } else {
+            "yuv420"
+        };
         graph.push(format!(
-            "[{base}][o{j}]overlay={pos}:eof_action=pass:format=auto[{next}]"
+            "[{base}][o{j}]overlay={pos}:eof_action=pass:format={format}[{next}]"
         ));
         base = next;
     }
@@ -2426,6 +2488,7 @@ mod tests {
                     clip: Some("c".into()),
                     fade_in_frames: 15,
                     fade_out_frames: 0,
+                    fade_out_after: 0,
                     gain_db: -6.0,
                     mute: false,
                     dissolve_in: 0,
@@ -2450,6 +2513,7 @@ mod tests {
                     clip: None,
                     fade_in_frames: 0,
                     fade_out_frames: 0,
+                    fade_out_after: 0,
                     gain_db: 0.0,
                     mute: false,
                     dissolve_in: 0,
@@ -2985,7 +3049,27 @@ mod tests {
             g.contains("*W-w/2)/2)':y='2*round(((if(lt((t+0.166667),0.000000),0.500000,"),
             "{g}"
         );
-        assert!(g.contains(":eval=frame:eof_action=pass"), "{g}");
+        // A growing picture is blended in 4:2:0, whatever V1 is in; one that only moves or
+        // fades keeps `auto`.
+        assert!(
+            g.contains(":eval=frame:eof_action=pass:format=yuv420[vout]"),
+            "{g}"
+        );
+        p.overlays[0].keys.scale.clear();
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
+        assert!(
+            g.contains(":eval=frame:eof_action=pass:format=auto[vout]"),
+            "{g}"
+        );
+        p.overlays[0].keys.pos.clear();
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
+        assert!(
+            g.contains("scale=1280:720:flags=bicubic,setsar=1,format=yuva420p")
+                && g.ends_with("eof_action=pass:format=auto[vout]"),
+            "{g}"
+        );
     }
 
     #[test]

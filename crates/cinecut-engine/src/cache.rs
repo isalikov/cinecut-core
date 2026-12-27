@@ -54,6 +54,9 @@ pub struct LibraryNote {
 pub struct Cache {
     root: PathBuf,
     backend_tag: String,
+    /// `render::RENDER_VERSION`: what is kept of renders under the project's content (previews,
+    /// measured loudness) was made by a renderer that shows the same.
+    render_tag: String,
 }
 
 /// Version of the cached probe results; entries of another version are probed again
@@ -95,7 +98,15 @@ impl Cache {
         Cache {
             root: root.join("v1"),
             backend_tag: format!("ff{}", if major.is_empty() { "0" } else { &major }),
+            render_tag: format!("g{}", cinecut_media::render::RENDER_VERSION),
         }
+    }
+
+    /// The same cache as a renderer of another version would use it.
+    #[cfg(test)]
+    fn with_render_version(mut self, v: u32) -> Cache {
+        self.render_tag = format!("g{v}");
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -294,8 +305,8 @@ impl Cache {
     fn loudness_path(&self, kind: &str, key: &str) -> PathBuf {
         let safe: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         self.root.join("loudness").join(format!(
-            "{kind}-{safe}-a{AUDIO_ANALYSIS_VERSION}-{}.json",
-            self.backend_tag
+            "{kind}-{safe}-a{AUDIO_ANALYSIS_VERSION}-{}-{}.json",
+            self.render_tag, self.backend_tag
         ))
     }
 
@@ -346,7 +357,7 @@ impl Cache {
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
             .collect();
-        self.root.join("previews").join(format!("{safe}.mp4"))
+        (self.root.join("previews")).join(format!("{safe}-{}.mp4", self.render_tag))
     }
 }
 
@@ -389,6 +400,30 @@ mod tests {
             c.frame("abc-1", Time::from_secs(2), 4, 2, 0).is_none(),
             "decoded another way"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn renders_kept_by_content_belong_to_the_renderer_version() {
+        let d = std::env::temp_dir().join(format!("cinecut-renders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let now = Cache::new(d.clone(), "9.0.2");
+        let next = Cache::new(d.clone(), "9.0.2")
+            .with_render_version(cinecut_media::render::RENDER_VERSION + 1);
+        assert_ne!(now.preview_file("abc1"), next.preview_file("abc1"));
+        let l = Loudness {
+            lufs: Some(-20.0),
+            peak_db: -3.0,
+        };
+        for kind in ["mix", "render"] {
+            now.put_loudness(kind, "abc1", &l).unwrap();
+            assert_eq!(now.loudness(kind, "abc1"), Some(l));
+            assert_eq!(
+                next.loudness(kind, "abc1"),
+                None,
+                "{kind} of the older renderer"
+            );
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

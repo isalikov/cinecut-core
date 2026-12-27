@@ -238,7 +238,7 @@ timeline(loop, count)
     assert!(
         outside[0].contains("TEXT_OUTSIDE_SAFE_AREA loop ")
             && outside[0]
-                .contains("text \"w11\" and 11 more texts of this element (drawing, line 1:"),
+                .contains("text \"w11\" and 11 more texts of this element: \"w0\", \"w1\", \"w2\", … (drawing, line 1:"),
         "{}",
         outside[0]
     );
@@ -246,8 +246,9 @@ timeline(loop, count)
     assert!(x == y && y <= 75, "{}", outside[1]);
     assert!(
         outside[1].contains("TEXT_OUTSIDE_SAFE_AREA count ")
-            && outside[1]
-                .contains("text \"GO\" and 2 more texts of this element (drawing, line 1:"),
+            && outside[1].contains(
+                "text \"GO\" and 2 more texts of this element: \"READY\", \"SET\" (drawing, line 1:"
+            ),
         "{}",
         outside[1]
     );

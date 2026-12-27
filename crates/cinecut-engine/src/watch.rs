@@ -29,6 +29,14 @@ use std::path::{Path, PathBuf};
 pub const MAX_SHEET_FRAMES: u32 = 48;
 pub const MAX_FRAMES_IMAGES: usize = 8;
 const SHEET_MAX_W: u32 = 1600;
+/// Frames of the timeline wanted far apart are rendered one by one, each in a run of its own,
+/// when that is faster than one range from the first to the last: when the range would be
+/// longer than this many frames per frame wanted. Measured (release build, Apple M3 Pro,
+/// 640x360 H.264 footage with a keyframe every second in a 1280x720 project): a frame alone
+/// 0.2-0.45 s, a range 0.2 s + 2.4 ms per frame + 25-30 ms per frame taken from it; the faster
+/// route changed between 60 and 95 frames per frame wanted (40 frames of a 26 s film: 17.6 s
+/// one by one, 2.1 s as a range; of a 127 s film 8.1 s and 9.8 s).
+const FRAMES_PER_SINGLE: i64 = 90;
 /// What shows through where a drawing is transparent.
 const BACKDROP: u8 = 128;
 /// How long `watch target="effect:name"` shows a definition.
@@ -385,6 +393,9 @@ impl Engine {
     ) -> Result<Reply, String> {
         let fps = self.project().settings.fps;
         let snap_floor = |t: Time| rate.frames_to_time(rate.time_to_frames_floor(t));
+        // A time given by hand picks the frame it names: a printed frame start names that
+        // frame again.
+        let snap_named = |t: Time| rate.frames_to_time(rate.frame_named(t));
         // 1. Decide sample times (relative to the subject range start).
         let mut picks: Vec<Shot> = Vec::new();
         let mut header_extra = String::new();
@@ -409,7 +420,7 @@ impl Engine {
                 for v in times {
                     let t = time_arg(v, fps)?;
                     picks.push(Shot {
-                        t: snap_floor(t),
+                        t: snap_named(t),
                         label: String::new(),
                         sub: None,
                         meta: Value::Null,
@@ -693,9 +704,10 @@ impl Engine {
                 (PathBuf::new(), fw, fh, Time::ZERO, None, title)
             }
             Subject::Timeline => {
-                // Only the frames asked for are rendered: one range render when the picks are
-                // close together, otherwise a one-frame render per pick (a sheet over a long
-                // timeline would otherwise render all of it).
+                // Only the frames asked for are rendered, by the faster route: one range
+                // render from the first to the last, or a one-frame render per frame when they
+                // lie far apart (a sheet over a long timeline would otherwise render all of
+                // it). A preview of the whole revision already made serves them all.
                 let total = self.project().total_frames();
                 let ks: Vec<i64> = picks
                     .iter()
@@ -706,12 +718,14 @@ impl Engine {
                     ks.iter().copied().max().unwrap_or(0),
                 );
                 let span = last - first + 1;
+                let distinct = ks.iter().collect::<std::collections::BTreeSet<_>>().len() as i64;
                 // Short timelines are rendered whole (that preview is also the one `tx status`
                 // reports as fresh).
-                let short = total <= fps.time_to_frames_floor(Time::from_secs(20));
-                let (path, origin) = if short || span <= (8 * ks.len() as i64).max(90) {
+                let whole = total <= fps.time_to_frames_floor(Time::from_secs(20))
+                    || self.whole_preview_made();
+                let (path, origin) = if whole || span <= FRAMES_PER_SINGLE * distinct {
                     let range =
-                        (!short && (first > 0 || last + 1 < total)).then_some((first, last + 1));
+                        (!whole && (first > 0 || last + 1 < total)).then_some((first, last + 1));
                     let (path, rendered) = self.ensure_preview(range, cancel)?;
                     if rendered {
                         analysis_note = Some(format!(
@@ -1235,8 +1249,8 @@ impl Engine {
                 // The mix of the requested range only.
                 let total = self.project().total_frames();
                 let fps = self.project().settings.fps;
-                let a = fps.time_to_frames_floor(from).clamp(0, (total - 1).max(0));
-                let b = (fps.time_to_frames_floor(to) + 1).clamp(a + 1, total.max(a + 1));
+                let a = fps.frame_named(from).clamp(0, (total - 1).max(0));
+                let b = (fps.frame_named(to) + 1).clamp(a + 1, total.max(a + 1));
                 let range = (a > 0 || b < total).then_some((a, b));
                 let shift = fps.frames_to_time(range.map_or(0, |r| r.0));
                 let len = fps.frames_to_time(range.map_or(total, |r| r.1 - r.0));

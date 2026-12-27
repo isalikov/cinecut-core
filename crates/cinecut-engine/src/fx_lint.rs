@@ -1394,16 +1394,29 @@ fn judge_texts(
     }
 }
 
-/// " and 2 more texts of this element" when `seen` shows texts other than the one named.
+/// ` and 2 more texts of this element: "READY", "SET"` when `seen` shows texts other than the
+/// one named: the first three, in the order shown, each cut at 24 characters.
 fn more_texts(seen: &[&Seen], named: &Seen) -> String {
-    let others = (seen.iter().map(|v| v.text.as_str()))
-        .filter(|t| *t != named.text)
-        .collect::<BTreeSet<_>>()
-        .len();
-    match others {
+    let mut others: Vec<&str> = Vec::new();
+    for v in seen {
+        if v.text != named.text && !others.contains(&v.text.as_str()) {
+            others.push(&v.text);
+        }
+    }
+    let quoted: Vec<String> = (others.iter().take(3))
+        .map(|t| match t.char_indices().nth(24) {
+            Some((i, _)) => format!("\"{}…\"", &t[..i]),
+            None => format!("\"{t}\""),
+        })
+        .collect();
+    let rest = if others.len() > 3 { ", …" } else { "" };
+    match others.len() {
         0 => String::new(),
-        1 => " and 1 more text of this element".to_string(),
-        n => format!(" and {n} more texts of this element"),
+        1 => format!(" and 1 more text of this element: {}", quoted[0]),
+        n => format!(
+            " and {n} more texts of this element: {}{rest}",
+            quoted.join(", ")
+        ),
     }
 }
 

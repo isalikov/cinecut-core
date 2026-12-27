@@ -90,8 +90,13 @@ pub struct Segment {
     pub source: SegmentSource,
     /// Clip id, when the segment comes from a clip.
     pub clip: Option<String>,
+    /// The clip's fades, whole (0 when the segment shows none of a fade). The fade-in starts
+    /// at the clip's first frame, `clip_frame` frames before the segment's; the fade-out ends
+    /// `fade_out_after` frames after the segment's last (a range that ends inside it), so
+    /// every frame of a range gets the level the whole render gives it.
     pub fade_in_frames: i64,
     pub fade_out_frames: i64,
+    pub fade_out_after: i64,
     pub gain_db: f64,
     pub mute: bool,
     /// Frames and samples this segment overlaps the previous one with a dissolve (0 = cut).
@@ -1245,6 +1250,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let samples = pos(b) - pos(a);
         let mut skip = 0;
         let mut seg_pace = None;
+        let mut fade_out_after = 0;
         let (source, clip, fade_in, fade_out, gain_db, mute, speed) = match &placed.kind {
             PlacedKind::Clip {
                 clip,
@@ -1255,10 +1261,16 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             } => {
                 let c = &project.clips[clip];
                 let at = &project.assets[asset];
-                let fi = fps.time_to_frames_round(c.fade_in);
-                let fo = fps.time_to_frames_round(c.fade_out);
-                // Fades keep their timeline position when a range cuts into the clip.
+                let len = placed.end() - placed.start;
+                let fi = fps.time_to_frames_round(c.fade_in).min(len);
+                let fo = fps.time_to_frames_round(c.fade_out).min(len);
+                // A fade the segment shows any of is planned whole, on the clip, so a range
+                // that cuts into it keeps its shape (frame `fi` of a fade-in is the last one
+                // FFmpeg's fade still dims).
                 let tail = placed.end() - b;
+                if tail < fo {
+                    fade_out_after = tail;
+                }
                 seg_pace = paced(pace);
                 let seek = if seg_pace.is_none() && seekable(project, asset, c.speed) {
                     head
@@ -1275,8 +1287,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                         picture: source_picture(at),
                     },
                     Some(clip.clone()),
-                    (fi - head).max(0),
-                    (fo - tail).max(0),
+                    if head <= fi { fi } else { 0 },
+                    if tail < fo { fo } else { 0 },
                     if c.keys.volume.is_empty() {
                         c.gain_db
                     } else {
@@ -1307,8 +1319,9 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             samples,
             source,
             clip,
-            fade_in_frames: fade_in.min(frames),
-            fade_out_frames: fade_out.min(frames),
+            fade_in_frames: fade_in,
+            fade_out_frames: fade_out,
+            fade_out_after,
             gain_db,
             mute,
             dissolve_in,
@@ -1673,7 +1686,11 @@ mod tests {
         assert_eq!(plan.total_frames, 90);
         let first = &plan.segments[0];
         assert_eq!(first.frames, 50);
-        assert_eq!(first.fade_in_frames, 5, "fade keeps its timeline position");
+        assert_eq!(
+            (first.fade_in_frames, first.clip_frame),
+            (15, 10),
+            "the whole fade, 10 of its frames before the range"
+        );
         match &first.source {
             SegmentSource::Media { src_in, .. } => assert_eq!(
                 *src_in,
@@ -1682,6 +1699,26 @@ mod tests {
             SegmentSource::Gap => panic!("expected media"),
         }
         assert_eq!(plan.segments.iter().map(|s| s.frames).sum::<i64>(), 90);
+    }
+
+    #[test]
+    fn fades_a_range_cuts_into_are_planned_whole() {
+        let mut p = project();
+        // c1: 60 frames, fade-in 15, fade-out 15 (frames 45..60).
+        p.clips.get_mut("c1").unwrap().fade_out = Time::from_millis(500);
+        let fades = |r: (i64, i64)| {
+            let s = &plan(&p, Some(r)).unwrap().segments[0];
+            (s.fade_in_frames, s.fade_out_frames, s.fade_out_after)
+        };
+        assert_eq!(fades((0, 60)), (15, 15, 0));
+        // Ends inside the fade-out: 10 of its frames come after the range.
+        assert_eq!(fades((10, 50)), (15, 15, 10));
+        // Frame 15 still shows the fade-in (FFmpeg's fade dims it a little); 16 does not.
+        assert_eq!(fades((15, 40)), (15, 0, 0));
+        assert_eq!(fades((16, 46)), (0, 15, 14));
+        // Starts inside the fade-out.
+        assert_eq!(fades((50, 51)), (0, 15, 9));
+        assert_eq!(fades((59, 60)), (0, 15, 0));
     }
 
     #[test]

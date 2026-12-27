@@ -1,7 +1,8 @@
 //! Audio tracks A2..A9 against real FFmpeg: two beds on A2 and A3 overlap with a crossfade
 //! (fade out on one, fade in on the other); the mix has each tone at its level, both at −6 dB
 //! half way through the crossfade, and a range starting there continues both fades; OTIO and
-//! FCPXML keep the tracks apart.
+//! FCPXML keep the tracks apart. `inspect q=timeline` lists each track's items under it, with
+//! only the level that applies.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +12,7 @@
 mod common;
 
 use cinecut_engine::fs::FsPolicy;
-use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
+use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::CancelToken;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -129,5 +130,76 @@ two = music(low | trim(0, 3s), at=2s, volume=0db, fade_in=1s, track="A3")"#,
     assert!(
         x.contains("lane=\"-1\" name=\"one\"") && x.contains("lane=\"-2\" name=\"two\""),
         "{x}"
+    );
+}
+
+#[test]
+fn the_timeline_lists_each_audio_track_with_the_level_that_applies() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("audio-listing");
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).unwrap(),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .unwrap();
+    let c = CancelToken::new();
+    let r = e.eval(
+        r#"project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+a = red | trim(0, 2s) | volume(-6db) | loudness(-22)
+timeline(a, blue | trim(0, 2s))
+s1 = music(red | trim(0, 1s) | loudness(-22), at=0s)
+s2 = music(blue | trim(0, 1s), at=0.5s, track="A3")
+s3 = music(red | trim(2s, 3s) | volume(-6db), at=2s)
+s4 = music(blue | trim(1s, 2s) | loudness(-20) | mute, at=3s, track="A3")"#,
+        &EvalOpts::default(),
+        &c,
+    );
+    assert!(r.ok, "{}", r.text);
+    // The eval reply counts each track's items too.
+    assert!(
+        r.text.contains("V1: 2 clips; A2: 2 items; A3: 2 items\n"),
+        "{}",
+        r.text
+    );
+    let t = e.inspect(
+        &InspectReq {
+            q: Some("timeline".into()),
+            ..Default::default()
+        },
+        &c,
+    );
+    assert!(t.ok, "{}", t.text);
+    // A loudness target replaces the constant gain (the bed's default -18 dB, a volume()).
+    assert!(
+        t.text.contains(
+            "a T 00:00.000-00:02.000 (60f) <- red 00:00.000-00:02.000 [loudness -22 LUFS]"
+        ),
+        "{}",
+        t.text
+    );
+    let audio: Vec<&str> = t
+        .text
+        .lines()
+        .skip_while(|l| !l.starts_with("A2:"))
+        .take(6)
+        .collect();
+    assert_eq!(
+        audio,
+        vec![
+            "A2: 2",
+            "1. s1 T 00:00.000-00:01.000 <- red 00:00.000-00:01.000 [loudness -22 LUFS]",
+            "2. s3 T 00:02.000-00:03.000 <- red 00:02.000-00:03.000 [-6.0dB]",
+            "A3: 2",
+            "1. s2 T 00:00.500-00:01.500 <- blue 00:00.000-00:01.000 [-18.0dB]",
+            "2. s4 T 00:03.000-00:04.000 <- blue 00:01.000-00:02.000 [mute]",
+        ],
+        "{}",
+        t.text
     );
 }

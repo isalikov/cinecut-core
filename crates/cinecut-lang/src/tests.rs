@@ -2588,8 +2588,24 @@ fn names_a_script_may_assign() {
     );
     assert_eq!(
         first_err("trim = load(\"talk.mp4\")"),
-        "line 1:1: 'trim' is a built-in name and cannot be assigned"
+        "line 1:1: 'trim' is a built-in name and cannot be assigned: use another, such as trim_1"
     );
+    // The way out names nothing yet, and the error lists the names, as topic editing does.
+    let e = run("place_1 = load(\"talk.mp4\")\nplace = load(\"talk.mp4\")").unwrap_err();
+    assert!(e.contains("such as place_2\n"), "{e}");
+    let line = crate::eval::built_in_names();
+    assert!(e.contains(&line), "{e}");
+    assert!(topic("editing").unwrap().contains(&line), "{line}");
+    for n in ["place", "true", "trim", "end"] {
+        assert!(
+            line.contains(&format!(" {n} ")) || line.ends_with(&format!(" {n}.")),
+            "{n}"
+        );
+    }
+    // Names that came later may still be assigned (old scripts), so they are not listed.
+    for n in ["draw", "image", "min", "freeze"] {
+        assert!(!line.contains(&format!(" {n} ")), "{n}: {line}");
+    }
 }
 
 #[test]
@@ -2903,6 +2919,20 @@ fn a_misspelt_effect_is_corrected() {
         called.contains("unknown function 'glw' (did you mean 'glow'?)"),
         "{called}"
     );
+}
+
+#[test]
+fn an_effect_may_take_a_parameter_called_at() {
+    // Topic effects says so: at= of the effect and at= of place() do not mix.
+    let out = run(
+        "effect mark(at=1) {\n  draw(\"\"\"<svg viewBox=\"0 0 {w} {h}\"><rect width=\"{w * at}\" height=\"{h}\"/></svg>\"\"\")\n}\nm = place(mark(at=0.5, dur=2s), at=1s)",
+    )
+    .unwrap();
+    let m = &out.project.clips["m"];
+    let d = out.project.assets[&m.asset].drawing.as_deref().unwrap();
+    assert_eq!(d.args.get("at"), Some(&FxValue::Number(0.5)));
+    let placed = out.project.overlay_layout();
+    assert_eq!((placed[0].start, placed[0].frames), (30, 60));
 }
 
 #[test]

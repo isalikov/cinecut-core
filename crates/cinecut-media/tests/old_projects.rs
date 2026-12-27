@@ -3,10 +3,12 @@
 //! any FFmpeg version, and a difference shows which filter changed. Nothing here runs FFmpeg or
 //! opens a file, and every path is made up, so the text is the same on every machine.
 //!
-//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced once, after 0.6.0,
-//! when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps). A change
-//! that is meant to alter how existing films look replaces it with the file named in the failure;
-//! nothing else does.
+//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced twice after 0.6.0:
+//! when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps), and
+//! when the growing logo ("mark", with scale keys) was blended in 4:2:0, `format=yuv420` in its
+//! six `overlay` lines (with the transitions on V1, FFmpeg 9 blended it in 4:4:4 and held it at
+//! its first size). A change that is meant to alter how existing films look replaces it with the
+//! file named in the failure; nothing else does.
 
 use cinecut_media::Profile;
 use cinecut_media::render::{LookFiles, TitleImage, compile_part_picture, compile_part_sound};

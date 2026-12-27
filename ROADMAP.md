@@ -74,6 +74,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 
 ## Milestone 5 — Performance and distribution ⬜
 - ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
+- ✅ `watch` of the timeline renders the frames shown by the faster route, measured: one range, or frame by frame when they lie far apart; a preview of the whole revision already made serves them (40 frames of a 26 s film: 2.1 s instead of 17.6 s)
 - ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
 - ⬜ Profiling; native bindings evaluation
 - ✅ One-command install (`install.sh`: FFmpeg, the release binary or a source build, MCP server + skill for Claude Code and Codex)
@@ -81,3 +82,9 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs
 - ✅ Undo history and checkpoints persist next to the project file (size-capped sidecar)
 - ⬜ Stable API and project schema
+
+## Ideas (no promise)
+Things agents missed while working; not planned, kept so they are not forgotten.
+- A name for a value inside a loop of a drawing (today an expression is repeated where it is needed).
+- `keys()` built from two lists (times and values) instead of one list of pairs.
+- One operation for sound that overlaps a cut of the picture (J and L cuts); today it is built from `mute`, `music()` on two tracks and anchors (topic audio).

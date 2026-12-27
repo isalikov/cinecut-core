@@ -442,4 +442,40 @@ fn hdr_is_tone_mapped_or_rejected() {
         "PQ white around it: {:?}",
         [r, g, b]
     );
+
+    // The same picture growing from 20% to 40% over 0.8 s while it fades in over 0.4 s: tone
+    // mapped before the growing scale, it grows (a conversion after the growing scale held it
+    // at its first size) and fades (the tone mapping dropped the fade's alpha).
+    let r = eval(
+        &mut e,
+        "pip = place(hlg | transform(scale=[(0s, 0.2), (0.8s, 0.4)], pos=(0.75, 0.5)) | fade_in(0.4s), at=0s)",
+    );
+    assert!(r.ok, "{}", r.text);
+    export(&mut e, "hdr_grow.mp4");
+    let grow = dir.join("hdr_grow.mp4");
+    let white = frame(&e, &grow, 5, 320, 180).get(240, 20)[1] as f64;
+    let red = frame(&e, &grow, 12, 320, 180).get(240, 90)[1] as f64;
+    for k in [2, 5, 8] {
+        let g = frame(&e, &grow, k, 320, 180).get(240, 90)[1] as f64;
+        let want = white + (red - white) * k as f64 / 10.0;
+        assert!(
+            (g - want).abs() < 20.0,
+            "frame {k} fading in: green {g}, want {want:.0}"
+        );
+    }
+    // Columns of red on row 90: 102, 116 and 128 px wide around x 240 (white around it).
+    for (k, (x0, x1)) in [
+        (12, (190, 291)),
+        (16, (182, 297)),
+        (20, (176, 303)),
+        (24, (176, 303)),
+    ] {
+        let img = frame(&e, &grow, k, 320, 180);
+        let red: Vec<u32> = (160..320).filter(|&x| img.get(x, 90)[1] < 128).collect();
+        let got = red.first().zip(red.last());
+        assert!(
+            got.is_some_and(|(a, b)| a.abs_diff(x0) <= 2 && b.abs_diff(x1) <= 2),
+            "frame {k}: red in columns {got:?}, want ({x0}, {x1})"
+        );
+    }
 }

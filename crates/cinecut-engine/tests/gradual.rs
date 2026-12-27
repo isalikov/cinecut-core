@@ -98,7 +98,7 @@ fn dissolves_and_fades_are_found_where_they_are() {
 
     let text = analysis(&mut e, "dissolve.mp4");
     assert!(
-        text.contains("gradual: dissolve 00:02.000-00:02.533"),
+        text.contains("gradual: dissolve 00:02.000-00:02.533 (dissolves are estimates: "),
         "{text}"
     );
     assert!(text.contains("shots (2):"), "split at the middle: {text}");
@@ -108,6 +108,8 @@ fn dissolves_and_fades_are_found_where_they_are() {
         text.contains("gradual: fade in 00:00.500-00:01.033, fade out 00:03.000-00:03.533"),
         "{text}"
     );
+    // Fades have a black end; only dissolves are marked as estimates.
+    assert!(!text.contains("estimates"), "{text}");
 
     let text = analysis(&mut e, "shots.mp4");
     assert!(!text.contains("gradual:"), "hard cuts only: {text}");

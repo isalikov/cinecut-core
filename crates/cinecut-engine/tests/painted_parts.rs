@@ -108,3 +108,60 @@ fn a_final_split_by_painted_size_has_the_frames_of_the_whole() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Level (dBFS) of red's 440 Hz tone in `[from, from + 0.1)` s.
+fn level(file: &Path, from: f64) -> f64 {
+    common::tone_db(&common::decode_audio(file, from, 0.1), 48_000, 440.0)
+}
+
+#[test]
+fn parts_that_cut_into_fades_go_on_with_them() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    // 2 s of red under an effect that changes nothing, fading in over the first second and
+    // out over the second. A low limit on the painted pictures cuts it into parts inside both
+    // fades; each part used to start its fades again (from black and silence at a cut inside
+    // the fade-in, to black and silence at a cut inside the fade-out).
+    let dir = common::workdir("painted-fades");
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).unwrap(),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .unwrap();
+    let film = "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\neffect keep() {\n  picture\n}\ntimeline(red | trim(0, 2s) | keep() | fade_in(1s) | fade_out(1s))";
+    let r = e.eval(film, &EvalOpts::default(), &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    let whole = export(&mut e, "whole.mp4");
+    assert_eq!(whole.data["parts"], json!(1), "{}", whole.data);
+    e.set_painted_part_limit(1_200_000);
+    let split = export(&mut e, "split.mp4");
+    let n = split.data["parts"].as_u64().unwrap();
+    assert!(n >= 3, "{}", split.data);
+    let (a, b) = (
+        frames(&dir.join("whole.mp4")),
+        frames(&dir.join("split.mp4")),
+    );
+    assert_eq!((a.len(), b.len()), (60, 60));
+    let mut wrong = Vec::new();
+    for (k, (x, y)) in a.iter().zip(&b).enumerate() {
+        let d = mean_diff(x, y);
+        if d >= 1.0 {
+            wrong.push(format!("frame {k}: {d:.2}"));
+        }
+    }
+    for i in 1..19 {
+        let t = i as f64 * 0.1;
+        let (x, y) = (
+            level(&dir.join("whole.mp4"), t),
+            level(&dir.join("split.mp4"), t),
+        );
+        if (x - y).abs() >= 0.5 {
+            wrong.push(format!("sound at {t:.1} s: {y:.1} dB, whole {x:.1} dB"));
+        }
+    }
+    assert!(wrong.is_empty(), "{n} parts:\n{}", wrong.join("\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

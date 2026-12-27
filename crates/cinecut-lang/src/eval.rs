@@ -205,6 +205,18 @@ fn built_in(name: &str) -> bool {
     (FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name)) && !NEW_NAMES.contains(&name)
         || matches!(name, "true" | "false")
 }
+
+/// The names a script cannot assign, in one line (topic editing has it too).
+pub(crate) fn built_in_names() -> String {
+    let mut names: Vec<&str> = (FUNCTIONS.iter().chain(PIPE_OPS))
+        .copied()
+        .chain(["true", "false"])
+        .filter(|n| built_in(n))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    format!("Names a clip or value cannot have: {}.", names.join(" "))
+}
 pub const PIPE_OPS: &[&str] = &[
     "loudness",
     "trim",
@@ -489,7 +501,15 @@ impl Ev<'_> {
             return Ok(());
         }
         let msg = if built_in(name) {
-            format!("'{name}' is a built-in name and cannot be assigned")
+            // A way out that names nothing yet (re-assigning a name would change it).
+            let free = (1..)
+                .map(|k| format!("{name}_{k}"))
+                .find(|n| !self.taken(n))
+                .unwrap_or_default();
+            format!(
+                "'{name}' is a built-in name and cannot be assigned: use another, such as {free}\n{}",
+                built_in_names()
+            )
         } else if name.len() > 64 {
             "names are limited to 64 characters".to_string()
         } else {

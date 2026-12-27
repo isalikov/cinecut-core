@@ -550,7 +550,7 @@ footage.
 correct it and use it in the edit: graphics over footage, full-frame cards between shots, inserts
 with a treated picture, animated text. Cinecut ships the engine; collections are separate files.
 
-**Done** (P12.1 to P12.9, decisions D46 to D54): drawings in SVG over time, effects with parameters
+**Done** (P12.1 to P12.9b, decisions D46 to D55): drawings in SVG over time, effects with parameters
 on clips and as clips of their own, operations on layers, freeze frames and speed ramps, clips as
 parameters and transitions of one's own, packs, `watch` without a render, lint of what they show,
 previews and exports; 0.6.0 was released after P12.5. What follows is the plan as it was carried out.
@@ -777,6 +777,30 @@ shaders (differ between machines).
   shortening a clip kept the meter as long as the film), the other cut a 26 s recap with plain cuts
   and overlapping sound, read topic `effects` and used none. One eval of each failed, for the same
   reason: a clip named `place`.
+- [x] **P12.9b What the two fresh agents found.** Done; decisions in D55. Wrong results, each
+  reproduced first and tested with a test that fails without the fix: a frame watched alone (and a
+  dense range) inside a clip's fade had the wrong level, and a range export restarted the fade of its
+  sound, as did each part of an export in parts cut inside a fade (fades are planned whole and the
+  range padded, faded and trimmed; 36 single frames against the export within 0.69 levels; tests
+  `single_frames`, `painted_parts`); a growing overlay kept its first size over a dissolve, wipe or
+  slide, or with a look or tone mapping (blended in 4:2:0, colours before the growing scale; tests
+  `keys`, `color`), and with a fade or opacity failed to render; previews made by an older build
+  could be shown (`RENDER_VERSION` in their key and in that of measured loudness); a printed time picked the frame before it (`Rate::frame_named` for `watch`
+  times, the timeline's sound and an export's `from`; `trim`, `at=`, `split` unchanged); `inspect
+  q=timeline` put the items of A3 under A2 (and the eval reply counted them as A2); `loudness()` was
+  printed next to the gain it replaces; a take with a shoulder entering the frame was called a
+  dissolve (detector unchanged: `inspect q=asset` says dissolves are estimates, PERCEPTION.md the
+  numbers). Texts: the error for a built-in name offers a free name and lists them all (generated,
+  also in topic `editing`); SPEC says topic `effects` covers draw and effect; topic `effects`: `mod`
+  of negatives, `range` below zero, lists of lists, loops in loops, no names inside a loop, a
+  parameter called `at`; topic `watch`: `size` per frame, where the label lies, the route; `watch`
+  takes the faster route by itself (measured, 90 frames per frame shown; a cached preview of all of
+  it serves; 40 frames of a 26 s film 2.1 s instead of 17.6 s); topic `lint`: the smallest text
+  height, other texts of a finding named (three); `inspect q=lint` names the sound of V1 it could
+  not check for cuts in speech; topic `audio`: overlapping sound at a hard cut and the dip of linear
+  fades. ROADMAP: three ideas without a promise. `SPEC` 1,691 bytes, MCP schema 1,464 o200k tokens.
+  The recorded runs of the 0.5.0 film changed in six lines (`format=yuv420` for its growing logo);
+  the affected films are listed in docs/STATUS.md.
 
 After P12.5 the engine is useful on its own: propose a release to the owner there.
 

@@ -318,6 +318,14 @@ impl Rate {
         (t.0 as i128 * self.num as i128).div_euclid(FLICKS as i128 * self.den as i128) as i64
     }
 
+    /// Index of the frame a time given by hand names: the frame containing `t`, or the next
+    /// one when `t` lies within half a millisecond before it. Times are printed rounded to the
+    /// millisecond, so the printed start of a frame names that frame again (14.033 s is just
+    /// before frame 421 at 30 fps).
+    pub fn frame_named(self, t: Time) -> i64 {
+        self.time_to_frames_floor(t.saturating_add(Time(FLICKS / 2000)))
+    }
+
     /// Duration of one frame (nearest flick).
     pub fn frame_duration(self) -> Time {
         self.frames_to_time(1)
@@ -496,6 +504,28 @@ mod tests {
         }
         // One hour of 29.97 is 107,892.1 frames: nearest is 107,892.
         assert_eq!(r.time_to_frames_round(Time::from_secs(3600)), 107_892);
+    }
+
+    #[test]
+    fn a_printed_frame_start_names_its_frame() {
+        // Every frame of the first ten minutes, and some of the 24th hour, at the usual rates:
+        // the printed start (rounded to the millisecond) read back gives the frame, whether
+        // it is read as a frame (`watch`, export ranges) or rounded (`at=`, `split`).
+        for rate in ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"] {
+            let r = Rate::parse(rate).unwrap();
+            let late = r.time_to_frames_floor(Time::from_secs(23 * 3600));
+            for k in (0..r.time_to_frames_floor(Time::from_secs(600))).chain(late..late + 2000) {
+                let printed = Time::from_millis(r.frames_to_time(k).millis());
+                assert_eq!(r.frame_named(printed), k, "{rate} fps, frame {k}");
+                assert_eq!(r.time_to_frames_round(printed), k, "{rate} fps, frame {k}");
+            }
+        }
+        // A time inside a frame still names that frame.
+        let r = Rate::fps(30);
+        assert_eq!(r.frame_named(Time::from_millis(14_000)), 420);
+        assert_eq!(r.frame_named(Time::from_millis(14_032)), 420);
+        assert_eq!(r.frame_named(Time::from_millis(14_033)), 421);
+        assert_eq!(r.time_to_frames_floor(Time::from_millis(14_033)), 420);
     }
 
     #[test]
