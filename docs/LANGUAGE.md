@@ -70,7 +70,9 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `import("file.cine")` | read effect definitions from a pack |
 | `image("file.png")`, `font("file.ttf", face=)` | a picture or a font, as a value for `draw()` and effects |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
-| `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
+| `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes); `dur()` is the film's length when it runs |
+| `min(a, b, …)`, `max(…)` | the smallest / largest of two or more times or numbers (bare numbers are seconds next to times), or of one list: `max([dur(a), dur(b)])`; an empty list is an error |
+| `start(c)`, `end(c)`, `end()` | the start or end of V1 clip `c`, or the end of V1 (the film's length); they follow later edits in `at=` and in `dur=` of drawings (see below) |
 | `beat(x, n)` | the n-th beat (from 1): of an asset in source time, of a placed clip (a bed on A2..A9, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis |
 
 ## Operations (pipes)
@@ -100,7 +102,8 @@ An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes
 - V1 is magnetic: items butt together. Clip length = `round((to-from) / speed * fps)` frames (ties to even; with speed keys or freezes see [Speed](#speed) and [Freeze](#freeze)); `gap(d)` likewise.
 - Different source frame rates are resampled to the project rate; different sizes/aspects (display aspect, with non-square pixels stretched) are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos). Renders are SDR BT.709: BT.601 and full-range sources are converted, HDR (PQ/HLG) sources tone-mapped where FFmpeg has `zscale` (`HDR_TONEMAPPED` info), otherwise refused (`HDR_UNSUPPORTED`).
 - A source without audio contributes silence (`NO_AUDIO` info).
-- Audio-track items (A2..A9), overlay video items (V2..V9) and titles are positioned, not magnetic; see below. Their `at=` may follow a V1 clip — `at=start(c) + 0.3s`, `at=end(c) - 1s` — and then moves with it whenever V1 changes (trims, inserts, removals, re-ordering), until the item is placed with a plain time. If the clip leaves V1, the item stays where it was and `ANCHOR_LOST` (warning) says so. `start(c)`/`end(c)` used where a plain time is needed give the clip's current time.
+- Audio-track items (A2..A9), overlay video items (V2..V9) and titles are positioned, not magnetic; see below. Their `at=` may follow a V1 clip — `at=start(c) + 0.3s`, `at=end(c) - 1s` — and then moves with it whenever V1 changes (trims, inserts, removals, re-ordering), until the item is placed with a plain time. If the clip leaves V1, the item stays where it was and `ANCHOR_LOST` (warning) says so. `end()` without a clip is the end of V1, so `at=end() - 2s` stays two seconds before the film's end. `start(c)`/`end(c)`/`end()` used where a plain time is needed give the current time (`marker(end(), "x")` stays where it was put); a name cannot hold them.
+- The length of a drawing (`draw(…, dur=)`, an effect clip `NAME(…, dur=)`) follows the same way when `dur=` is `end()` or `end(c)`/`start(c)` plus or minus a time: `place(draw("frame.svg", dur=end()), at=0s)` lasts as long as the film after every later edit. It follows while its clip shows the whole drawing (not trimmed, split, sped or frozen) and is not on V1, whose end would follow itself; `inspect q=timeline` adds `dur follows end()` to such a clip.
 - A script that builds the whole edit can be run with `replace` (MCP `eval` `replace=true`, CLI `--replace`): it runs on the project with its edit cleared — clips, tracks, titles, subtitles, markers, sequences, script values, lint policy, loudness target and frame look — keeping imported assets, annotations, the frame rate and size, so running it again after changing it leaves nothing from earlier runs. MCP `eval` also takes `file=` (a `.cine` file inside the allowed roots) instead of `code`.
 - `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
@@ -469,7 +472,7 @@ framed = talk | trim(2s, 4s) | inset()
 - `clip | NAME(args)` is for effects that show `picture`; values go by position, in the order of the parameters, or by name; up to 8 effects per clip, applied in the order written to the clip's picture after its `grade`, `lut` and `transform(crop=)`; the rest of `transform` (scale, position, opacity) and fades come after. Not on a sequence (put it on its clips) or on sound. `NAME(args, dur=)` makes a clip of an effect without `picture`. `clip | remove_effects()` takes them all off, `remove_effects("NAME")` one.
 - The clock is the clip's: `t` runs from its start. `split` keeps it running over both parts; `trim`, `trim_in`, `trim_out`, `speed`, `freeze`, `slip` and `roll` start it again.
 - A second `effect NAME` replaces the first everywhere; a use that no longer fits stops the run with an error at the definition. The text of a definition and of its drawings is stored in the project, so a changed or lost file never changes an old edit; pictures, fonts and LUTs stay files with fingerprints.
-- A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name, function or operation of the language inside effects (`t`, `frame`, `lower`, `opacity`, `blur`, …); an effect a project already has under the name of a newer operation keeps working there. Effects and clips have separate names.
+- A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name, function or operation of the language inside effects (`t`, `frame`, `lower`, `opacity`, `blur`, …): topic `effects` lists them all in one line, and the error for a taken name repeats it. An effect a project already has under the name of a newer function or operation keeps working there. Effects and clips have separate names.
 - `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
 - `watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it: 3 s with its defaults, over a neutral picture of grey squares when it shows `picture`, otherwise on grey. A parameter without a default is an error there that names it.
 - `watch target=<clip>` of a clip with effects shows it alone with them, without a render: on V1 fitted into the frame, on V2..V9 cropped, with transparency on grey. The timeline's scale, position, opacity and fades are not in it; `watch target="timeline"` shows them. Its times run from the clip's first frame, and the captions also give the source time for `trim()`.
@@ -543,7 +546,7 @@ The same expressions as Cine-Pipe, computed for every frame:
 
 | function | gives |
 |---|---|
-| `min(a, b, …)`, `max(…)`, `abs`, `sign`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos` (radians), `pow(x, y)`, `atan2(y, x)` | numbers |
+| `min(a, b, …)`, `max(…)` (also of one list), `abs`, `sign`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos` (radians), `pow(x, y)`, `atan2(y, x)` | numbers |
 | `round(x, digits=0)`, `mod(a, b)` (the sign of `b`), `clamp(x, lo=0, hi=1)`, `lerp(a, b, k)` | numbers |
 | `ramp(x, from, to)` | progress of `x` from `from` to `to`, 0..1 |
 | `ease(x)`, `ease_in(x)`, `ease_out(x)`, or `(x, from, to)` | the curves of keyframes over a progress 0..1 |
@@ -573,7 +576,7 @@ Limits: 200,000 evaluation steps per frame, lists of 2,000 items, texts of 64 Ki
 
 ### Checks and errors
 
-At the end of a run every drawing and effect use that is new or changed is computed and checked at its first, middle and last frame, so nothing that cannot be drawn is stored. An error points at the call in the script and names the frame and the place inside the definition, the pack (`packs/news.cine line 4:9`) or the SVG file. Errors met most:
+At the end of a run every drawing and effect use that is new or changed is computed and checked at its first, middle and last frame, so nothing that cannot be drawn is stored. An error points at the call in the script and names the frame and the place inside the definition, the pack (`packs/news.cine line 4:9`) or the SVG file. What the SVG renderer finds is placed at the element it is about, also when the element has no `id`; when it is about no element (the drawing as a whole), the message starts with `the whole drawing:` and has no place. Input the renderer would stop on (a pattern tile too small for its position in single-precision coordinates) is refused before it runs, at the shape. Errors met most:
 
 ```text
 c = draw("<svg/>")

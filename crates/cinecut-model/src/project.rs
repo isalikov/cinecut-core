@@ -338,7 +338,8 @@ pub struct Clip {
     pub fx: Vec<EffectUse>,
 }
 
-/// Where a positioned item goes relative to a V1 clip: its start (or end) plus `offset`.
+/// Where a positioned item goes relative to a V1 clip: its start (or end) plus `offset`. The
+/// clip `""` is the whole of V1: its end is the length of the film (`end()`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
     pub clip: String,
@@ -1327,24 +1328,36 @@ impl Project {
         }
     }
 
-    /// Timeline time of the start (or end) of a clip's first placement on V1.
+    /// Timeline time of the start (or end) of a clip's first placement on V1; of clip `""`,
+    /// of V1 itself (its end is the length of the film).
     pub fn clip_edge(&self, clip: &str, end: bool) -> Option<Time> {
         let fps = self.settings.fps;
+        if clip.is_empty() {
+            return Some(if end { self.duration() } else { Time::ZERO });
+        }
         self.layout()
             .iter()
             .find(|x| matches!(&x.kind, PlacedKind::Clip { clip: c, .. } if c == clip))
             .map(|x| fps.frames_to_time(if end { x.end() } else { x.start }))
     }
 
+    /// The time an anchor gives now, if its clip is on V1.
+    pub fn anchor_time(&self, a: &Anchor) -> Option<Time> {
+        Some(self.clip_edge(&a.clip, a.end)?.saturating_add(a.offset))
+    }
+
     /// Move every anchored item to where its V1 clip is now (anchors of items that no longer
-    /// exist are dropped). An anchor whose clip is not on V1 leaves its item where it was;
+    /// exist are dropped), and give drawings whose length follows the cut that length
+    /// (`follow_lengths`). An anchor whose clip is not on V1 leaves its item where it was;
     /// lint reports it (`ANCHOR_LOST`).
     pub fn follow_anchors(&mut self) {
+        self.follow_lengths();
         if self.anchors.is_empty() {
             return;
         }
         let fps = self.settings.fps;
         let mut edges: BTreeMap<String, (Time, Time)> = BTreeMap::new();
+        edges.insert(String::new(), (Time::ZERO, self.duration()));
         for x in self.layout() {
             if let PlacedKind::Clip { clip, .. } = &x.kind {
                 edges
@@ -1381,6 +1394,103 @@ impl Project {
             });
         }
         self.anchors.retain(|id, _| seen.contains(id));
+    }
+
+    /// Give each clip that shows the whole of a drawing whose length follows the cut
+    /// (`Drawing::follows`) a drawing of the length that gives now: the same drawing, a drawn
+    /// asset of that length (one that exists, or a new one). Clips on V1 keep theirs, since the
+    /// end of V1 would follow itself; so do clips trimmed, split, sped or frozen, and clips whose
+    /// anchor is lost or would give less than a frame.
+    fn follow_lengths(&mut self) {
+        let follows = |a: &Asset| a.drawing.as_ref().is_some_and(|d| d.follows.is_some());
+        if !self.assets.values().any(follows) {
+            return;
+        }
+        let fps = self.settings.fps;
+        let on_v1 = self.v1_clips();
+        let ids: Vec<String> = self.clips.keys().cloned().collect();
+        for id in ids {
+            let Some(len) = (self.length_follows(&id, &on_v1)).and_then(|f| self.anchor_time(f))
+            else {
+                continue;
+            };
+            let Some(a) = self.clips.get(&id).and_then(|c| self.assets.get(&c.asset)) else {
+                continue;
+            };
+            let Some(drawing) = a.drawing.as_deref() else {
+                continue;
+            };
+            if len == a.media.duration || fps.time_to_frames_round(len) < 1 {
+                continue;
+            }
+            let made = Asset::drawn("", drawing.clone(), len, &self.settings);
+            let same = (self.assets.iter())
+                .find(|(_, x)| x.fingerprint == made.fingerprint && x.drawing == made.drawing)
+                .map(|(k, _)| k.clone());
+            let asset = match same {
+                Some(k) => k,
+                None => {
+                    let k = loop {
+                        let k = self.next_drawing_id();
+                        if !self.name_in_use(&k) {
+                            break k;
+                        }
+                    };
+                    self.assets.insert(
+                        k.clone(),
+                        Asset {
+                            id: k.clone(),
+                            ..made
+                        },
+                    );
+                    k
+                }
+            };
+            if let Some(c) = self.clips.get_mut(&id) {
+                c.asset = asset;
+                c.src_out = len;
+            }
+        }
+    }
+
+    /// What the length of clip `id` follows: the anchor of its drawing's `dur=` (`end()`,
+    /// `end(c) - 1s`), while the clip shows the whole drawing and is not on V1 (see
+    /// `follow_lengths`); otherwise its length is fixed.
+    pub fn length_anchor(&self, id: &str) -> Option<&Anchor> {
+        self.length_follows(id, &self.v1_clips())
+    }
+
+    fn length_follows(&self, id: &str, on_v1: &BTreeSet<String>) -> Option<&Anchor> {
+        let c = self.clips.get(id)?;
+        let a = self.assets.get(&c.asset)?;
+        let follows = a.drawing.as_ref()?.follows.as_ref()?;
+        let whole = c.src_in == Time::ZERO
+            && c.src_out == a.media.duration
+            && c.speed.is_one()
+            && c.speed_keys.is_empty()
+            && c.freezes.is_empty();
+        (whole && !on_v1.contains(id)).then_some(follows)
+    }
+
+    /// The clips on V1 and in its sequences.
+    fn v1_clips(&self) -> BTreeSet<String> {
+        (self.main_track().items.iter())
+            .chain(self.sequences.values().flatten())
+            .filter_map(|it| match it {
+                Item::Clip { clip } => Some(clip.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether an id names a clip, asset, annotation, title, sequence or script value.
+    fn name_in_use(&self, id: &str) -> bool {
+        self.clips.contains_key(id)
+            || self.assets.contains_key(id)
+            || self.annotations.contains_key(id)
+            || self.titles.contains_key(id)
+            || self.sequences.contains_key(id)
+            || self.values.contains_key(id)
     }
 
     pub fn main_track(&self) -> &Track {

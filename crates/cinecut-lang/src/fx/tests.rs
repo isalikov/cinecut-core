@@ -381,7 +381,7 @@ fn numbers() {
             "min(1)",
             "1:1: min() takes two or more numbers, or one list",
         ),
-        ("min([])", "1:1: the list is empty"),
+        ("min([])", "1:1: min(): the list is empty"),
         (
             "max(1, \"a\")",
             "1:1: each value must be a number, got a text",

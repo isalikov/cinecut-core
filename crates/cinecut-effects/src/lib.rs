@@ -30,6 +30,7 @@ mod look;
 mod names;
 mod net;
 mod paint;
+mod probe;
 mod treat;
 pub mod yuv;
 

@@ -148,7 +148,43 @@ struct Artifact {
     path: PathBuf,
     content_id: String,
     rev: u64,
+    /// Fingerprint of the file as it was written (`probe::fingerprint`): a file at `path` that
+    /// no longer has it is no longer this render.
+    fingerprint: Option<String>,
     report: Option<RenderReport>,
+}
+
+impl Artifact {
+    /// A render of the state `content_id` (revision `rev`) written to `path`, fingerprinted now.
+    fn written(path: &Path, content_id: String, rev: u64, report: Option<RenderReport>) -> Self {
+        Artifact {
+            path: path.to_path_buf(),
+            content_id,
+            rev,
+            fingerprint: cinecut_media::probe::fingerprint(path).ok(),
+            report,
+        }
+    }
+
+    fn file_name(&self) -> String {
+        (self.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Whether the file is still the one written, checked on the disk now: `Err` says what
+    /// happened to it.
+    fn still_there(&self) -> Result<(), &'static str> {
+        // Only a regular file is read: reading a pipe or a device put there might never end.
+        if self.path.exists() && !self.path.is_file() {
+            return Err("changed after it was written");
+        }
+        match cinecut_media::probe::fingerprint(&self.path) {
+            Ok(now) if Some(&now) == self.fingerprint.as_ref() => Ok(()),
+            Ok(_) => Err("changed after it was written"),
+            Err(_) => Err("is gone"),
+        }
+    }
 }
 
 pub struct Engine {
@@ -281,6 +317,7 @@ impl Engine {
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
             let _ = engine.load_history();
+            engine.load_export();
         }
         Ok(engine)
     }
@@ -693,24 +730,37 @@ impl Engine {
         t
     }
 
+    /// `preview: … | export: …`: whether the last whole preview and export show the current
+    /// state. Told from the disk every time, never from memory alone: a file deleted or replaced
+    /// since is no render of anything, and a preview of this state in the cache is fresh
+    /// whichever process made it.
     fn sync_line(&self) -> String {
         let cid = self.project().content_id();
-        let state = |a: &Option<Artifact>| match a {
-            None => "none".to_string(),
-            Some(a) if a.content_id == cid => format!(
-                "fresh ({})",
-                a.path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ),
-            Some(a) => format!("stale (rev {})", a.rev),
+        let there = |a: &Option<Artifact>| a.clone().filter(|a| a.still_there().is_ok());
+        let preview = match there(&self.preview) {
+            Some(a) if a.content_id == cid => format!("fresh ({})", a.file_name()),
+            older => match self.cached_preview() {
+                Some(name) => format!("fresh ({name})"),
+                None => older.map_or_else(|| "none".into(), |a| format!("stale (rev {})", a.rev)),
+            },
         };
-        format!(
-            "preview: {} | export: {}",
-            state(&self.preview),
-            state(&self.export)
-        )
+        let export = match &self.export {
+            None => "none".to_string(),
+            Some(a) => match a.still_there() {
+                Err(what) => format!("none ({} {what})", a.file_name()),
+                Ok(()) if a.content_id == cid => format!("fresh ({})", a.file_name()),
+                Ok(()) => format!("stale ({}, rev {})", a.file_name(), a.rev),
+            },
+        };
+        format!("preview: {preview} | export: {export}")
+    }
+
+    /// The file name of a preview of the current state that is in the cache, if one is.
+    fn cached_preview(&self) -> Option<String> {
+        let path = self.cache.preview_file(&self.preview_key(None));
+        path.is_file()
+            .then(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .flatten()
     }
 
     // ---------------------------------------------------------------- tx
@@ -858,6 +908,7 @@ impl Engine {
         fs::write_atomic(&target, self.saved_json().as_bytes())?;
         if self.project_path.is_none() || path.is_some() {
             self.project_path = Some(target.clone());
+            self.persist_export();
         }
         Ok(format!(
             "OK saved {} (rev={}); later changes autosave there",
@@ -880,6 +931,7 @@ impl Engine {
         self.preview = None;
         self.export = None;
         let restored = self.load_history();
+        self.load_export();
         let opened = Arc::clone(self.session.project());
         let diags = self.lint_now(&opened);
         let mut t = format!(
@@ -1358,16 +1410,15 @@ impl Engine {
                 )?;
             }
         }
-        let art = Artifact {
-            path: out.to_path_buf(),
-            content_id: snapshot.content_id(),
-            rev,
-            report: Some(report.clone()),
-        };
         if range.is_none() {
+            let art = Artifact::written(out, snapshot.content_id(), rev, Some(report.clone()));
             match profile {
                 Profile::Preview => self.preview = Some(art),
-                Profile::Final => self.export = Some(art),
+                Profile::Final => {
+                    self.export = Some(art);
+                    // Kept beside the project file, so that a new process knows it too.
+                    self.persist_export();
+                }
             }
         }
         Ok(report)
@@ -1417,12 +1468,12 @@ impl Engine {
                     .map(|a| a.content_id != self.project().content_id())
                     .unwrap_or(true)
             {
-                self.preview = Some(Artifact {
-                    path: path.clone(),
-                    content_id: self.project().content_id(),
-                    rev: self.rev(),
-                    report: None,
-                });
+                self.preview = Some(Artifact::written(
+                    &path,
+                    self.project().content_id(),
+                    self.rev(),
+                    None,
+                ));
             }
             return Ok((path, false));
         }
@@ -1595,6 +1646,9 @@ impl Engine {
                             overlay_flags(c).join(", ")
                         ));
                         t.push_str(&anchor_note(&p, &x.clip));
+                        if let Some(a) = p.length_anchor(&x.clip) {
+                            t.push_str(&format!(" dur follows {}", anchor_text(a)));
+                        }
                     }
                 }
                 if !audio.is_empty() {
@@ -1679,7 +1733,7 @@ impl Engine {
                     .collect();
                 let data = json!({
                     "v1": v1,
-                    "overlays": overlays.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": secs(x.start), "end": secs(x.end()), "follows": p.anchors.get(&x.clip)})).collect::<Vec<_>>(),
+                    "overlays": overlays.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": secs(x.start), "end": secs(x.end()), "follows": p.anchors.get(&x.clip), "dur_follows": p.length_anchor(&x.clip)})).collect::<Vec<_>>(),
                     "audio": audio.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": x.start.as_secs_f64(), "end": x.end.as_secs_f64(), "follows": p.anchors.get(&x.clip)})).collect::<Vec<_>>(),
                     "titles": titles.iter().map(|x| json!({"title": x.title, "start": secs(x.start), "end": secs(x.start + x.frames), "follows": p.anchors.get(&x.title)})).collect::<Vec<_>>(),
                     "duration": p.duration().as_secs_f64(),
@@ -2717,18 +2771,23 @@ pub fn report_line(r: &RenderReport) -> String {
 /// ` follows start(c3) + 0.3s` for an anchored item, otherwise nothing.
 fn anchor_note(p: &Project, id: &str) -> String {
     match p.anchors.get(id) {
-        Some(a) => format!(
-            " follows {}({}){}",
-            if a.end { "end" } else { "start" },
-            a.clip,
-            match a.offset.0 {
-                0 => String::new(),
-                o if o < 0 => format!(" - {}", Time(-o)),
-                _ => format!(" + {}", a.offset),
-            }
-        ),
+        Some(a) => format!(" follows {}", anchor_text(a)),
         None => String::new(),
     }
+}
+
+/// `start(c3) + 0.3s`, `end() - 1s`.
+fn anchor_text(a: &cinecut_model::project::Anchor) -> String {
+    format!(
+        "{}({}){}",
+        if a.end { "end" } else { "start" },
+        a.clip,
+        match a.offset.0 {
+            0 => String::new(),
+            o if o < 0 => format!(" - {}", Time(-o)),
+            _ => format!(" + {}", a.offset),
+        }
+    )
 }
 
 #[cfg(test)]

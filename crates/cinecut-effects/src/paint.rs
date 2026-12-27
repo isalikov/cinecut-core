@@ -51,7 +51,8 @@ pub fn draw(
         frame,
     };
     let buf = std::mem::take(&mut out.px);
-    out.px = draw::render(job, (out.w, out.h), None, buf).map_err(|f| error(f, drawn, &start()))?;
+    out.px = draw::render(job, (out.w, out.h), None, buf)
+        .map_err(|f| error(f, drawn, &Place::default()))?;
     Ok(())
 }
 
@@ -64,7 +65,7 @@ pub fn check_drawing(drawn: &Drawn, library: &Library, frame: (u32, u32)) -> Res
         library,
         frame,
     };
-    draw::check(job).map_err(|f| error(f, drawn, &start))
+    draw::check(job).map_err(|f| error(f, drawn, &Place::default()))
 }
 
 /// Everything that would make painting the effect fail at `at`, without drawing (for checks at
@@ -131,10 +132,13 @@ pub(crate) fn sizes(frame: (u32, u32), out: (u32, u32)) -> Result<(), String> {
     Ok(())
 }
 
-/// A fault of a drawing as an error at its place in the template, or at the layer.
-fn error(f: Fault, drawn: &Drawn, fallback: &Place) -> FxError {
-    let place = f.byte.map_or_else(|| fallback.clone(), |b| drawn.locate(b));
-    FxError::new(place, f.message)
+/// A fault of a drawing as an error at its place in the template. A fault that names no
+/// element of it says so, at `whole`: the layer that draws it, or no place for a drawn source.
+fn error(f: Fault, drawn: &Drawn, whole: &Place) -> FxError {
+    match f.byte {
+        Some(b) => FxError::new(drawn.locate(b), f.message),
+        None => FxError::new(whole.clone(), format!("the whole drawing: {}", f.message)),
+    }
 }
 
 /// How the drawings of a [`Stack`] land on its canvas.

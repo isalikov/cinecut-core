@@ -156,6 +156,7 @@ fn project(b: &Backend, dir: &Path) -> Project {
             fonts: BTreeMap::new(),
         },
         args: BTreeMap::new(),
+        follows: None,
     };
     let d = Asset::drawn("card", drawing, Time::from_secs(3), &p.settings);
     p.assets.insert("card".into(), d);

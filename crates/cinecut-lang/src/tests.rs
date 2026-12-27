@@ -1887,7 +1887,7 @@ pip = place(city | trim(10s, 11s), at=start(b), track="V2")
     assert!(
         run(&format!("{src}\nx = start(a)"))
             .unwrap_err()
-            .contains("inside at=")
+            .contains("follow the cut only in at=")
     );
     // Rebuilding from the whole script leaves nothing stale.
     let base = Project::new("t");
@@ -2851,4 +2851,169 @@ fn edits_that_treat_dissolves_treat_drawn_transitions_alike() {
         assert!(!d.is_empty(), "{y}");
         assert_eq!(e, d, "{x}");
     }
+}
+
+#[test]
+fn min_and_max_of_times_numbers_and_lists() {
+    let base = run(TRAVEL).unwrap().project;
+    let ev = |src: &str| eval_source(&base, src, &mut FakeHost::new());
+    let p = ev("a = max([dur(intro), dur(outro), 2s])\nb = min(dur(intro), 3)\nc = max([2, 7.5, 3])\nd = min([1.5s])\nlogo = place(sea | trim(0s, dur=max(dur(intro), 6s)), track=\"V2\")")
+        .unwrap()
+        .project;
+    assert_eq!(p.values["a"], Scalar::Time(Time::from_secs(8)));
+    assert_eq!(p.values["b"], Scalar::Time(Time::from_secs(3)));
+    assert_eq!(p.values["c"], Scalar::Number(7.5));
+    assert_eq!(p.values["d"], Scalar::Time(Time::from_millis(1500)));
+    assert_eq!(p.clips["logo"].src_out, Time::from_secs(6));
+    for (src, err) in [
+        ("x = max([])", "1:9: max(): the list is empty"),
+        (
+            "x = min(3s)",
+            "min() takes two or more times or numbers, or one list; got one time",
+        ),
+        (
+            "x = max([2s, \"a\"])",
+            "max() compares times; this value is a string",
+        ),
+        (
+            "x = max(1, intro)",
+            "1:12: max() compares numbers; this value is a clip",
+        ),
+        ("x = max(2s, 1, by=3)", "max() has no argument 'by'"),
+    ] {
+        let e = ev(src).err().unwrap_or_default();
+        assert!(e.contains(err), "{src}: {e}");
+    }
+    // Old scripts may still use the words as names.
+    let p = ev("max = 3s\nmin = 2").unwrap().project;
+    assert_eq!(p.values["max"], Scalar::Time(Time::from_secs(3)));
+}
+
+#[test]
+fn a_misspelt_effect_is_corrected() {
+    let src =
+        "effect glow(k=0.5) {\n  picture | blur(k * 10)\n}\ncard = draw(\"<svg/>\", dur=1s)\n";
+    let piped = run(&format!("{src}x = card | glw()")).unwrap_err();
+    assert!(
+        piped.contains("unknown operation '| glw' (did you mean 'glow'?)"),
+        "{piped}"
+    );
+    let called = run(&format!("{src}x = glw(dur=1s)")).unwrap_err();
+    assert!(
+        called.contains("unknown function 'glw' (did you mean 'glow'?)"),
+        "{called}"
+    );
+}
+
+#[test]
+fn topic_effects_lists_every_taken_name() {
+    let line = crate::eval::taken_names();
+    assert!(topic("effects").unwrap().contains(&line), "{line}");
+    // The error for a taken name gives the same line.
+    for name in ["wipe", "blur", "progress_bar_x"] {
+        let src = format!("effect {name}() {{\n  picture | opacity(0.5)\n}}");
+        let r = eval_source(&Project::new("t"), &src, &mut FakeHost::new());
+        if name == "progress_bar_x" {
+            assert!(r.is_ok());
+        } else {
+            let e = r.err().unwrap_or_default();
+            assert!(
+                e.contains("give the effect another name") && e.contains(&line),
+                "{e}"
+            );
+        }
+    }
+}
+
+/// Where item `id` starts on its track.
+fn item_at(p: &Project, id: &str) -> Option<Time> {
+    (p.timeline.tracks.iter().flat_map(|t| t.items.iter())).find_map(|it| match it {
+        Item::Placed { clip, at } if clip == id => Some(*at),
+        Item::Title { title, at } if title == id => Some(*at),
+        _ => None,
+    })
+}
+
+#[test]
+fn end_of_the_film_follows_later_edits() {
+    let src = r#"project(fps=25, size=(320,180))
+city = load("city.mp4")
+a = city | trim(0s, 4s)
+b = city | trim(10s, 12s)
+timeline(a, b)
+effect bar() {
+  draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w * p}" height="4" fill="white"/></svg>""")
+}
+progress = place(bar(dur=end()), at=0s, track="V3")
+fin = title("The end", at=end() - 1s, dur=1s)
+card = place(draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="red" opacity="{p}"/></svg>""", dur=end(a) - 1s), at=1s)
+fixed = place(bar(dur=dur()), at=0s, track="V4")
+"#;
+    let out = run(src).unwrap();
+    let p = out.project;
+    assert_eq!(p.clips["progress"].src_out, Time::from_secs(6));
+    assert_eq!(p.clips["card"].src_out, Time::from_secs(3));
+    assert_eq!(item_at(&p, "fin"), Some(Time::from_secs(5)));
+    let film = |p: &Project, id: &str| {
+        let c = &p.clips[id];
+        (c.src_out, p.assets[&c.asset].media.duration)
+    };
+    // Later edits: the film grows and a changes; the lengths follow, a fixed one does not.
+    let mut host = FakeHost::new();
+    let p = eval_source(
+        &p,
+        "b = city | trim(10s, 14s)\na = city | trim(0s, 5s)",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    assert_eq!(
+        film(&p, "progress"),
+        (Time::from_secs(9), Time::from_secs(9))
+    );
+    assert_eq!(film(&p, "card"), (Time::from_secs(4), Time::from_secs(4)));
+    assert_eq!(film(&p, "fixed"), (Time::from_secs(6), Time::from_secs(6)));
+    assert_eq!(item_at(&p, "fin"), Some(Time::from_secs(8)));
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    // Drawings no clip uses any more are gone; the following one is written with its anchor.
+    let drawn = p.assets.values().filter(|a| a.is_drawn()).count();
+    assert_eq!(drawn, 3, "{:?}", p.assets.keys().collect::<Vec<_>>());
+    assert!(p.to_json().contains("\"follows\""));
+    // A trimmed copy keeps its length; on V1 the end of the film would follow itself, so a
+    // drawing there keeps the length it had when the line ran.
+    let p = eval_source(
+        &p,
+        "short = place(progress | trim(0s, 2s), at=0s, track=\"V5\")\ntimeline(a, b, bar(dur=end()))\nb = city | trim(10s, 11s)",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    assert_eq!(film(&p, "short").0, Time::from_secs(2));
+    assert_eq!(p.duration(), Time::from_secs(15));
+    assert_eq!(film(&p, "progress").0, Time::from_secs(15));
+    // end() is the end of V1 anywhere a time is; bound to a name it is an error that says how.
+    let e = eval_source(&p, "x = end()", &mut host)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        e.contains("follow the cut only in at= (place, music, title) and in dur= of draw()"),
+        "{e}"
+    );
+    let e = eval_source(&p, "m = marker(start(), \"x\")", &mut host)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        e.contains("start() takes a named clip on V1, start(c); the film starts at 0s"),
+        "{e}"
+    );
+    // Before the film has a clip there is nothing to follow, and the error says so.
+    let e = run(
+        r#"d = draw("""<svg viewBox="0 0 9 9"><rect width="9" height="{h}"/></svg>""", dur=end())"#,
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("V1 is empty here: write timeline(...) before this line"),
+        "{e}"
+    );
 }

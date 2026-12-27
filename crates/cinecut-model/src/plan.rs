@@ -616,6 +616,7 @@ pub fn transition_paint(
                 name: u.effect.clone(),
             },
             args: u.args.clone(),
+            follows: None,
         }),
         fx: Vec::new(),
         effects: effect::needed(&project.effects, std::iter::once(u.effect.as_str())),
@@ -712,6 +713,7 @@ pub fn effect_paint_showing(
         let drawn = Drawing {
             source: effect::DrawingSource::Effect { name: name.into() },
             args,
+            follows: None,
         };
         (Some(drawn), Vec::new(), Vec::new())
     };

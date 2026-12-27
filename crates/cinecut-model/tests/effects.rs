@@ -64,6 +64,7 @@ fn svg(text: &str) -> Drawing {
             fonts: BTreeMap::new(),
         },
         args: [("title".to_string(), FxValue::Text("Day two".into()))].into(),
+        follows: None,
     }
 }
 
@@ -241,6 +242,7 @@ fn a_project_with_drawings_and_effects_reads_back_as_written() {
             name: "plate".into(),
         },
         args: args(&[("name", FxValue::Text("x".into()))]),
+        follows: None,
     };
     p.assets
         .insert(id.clone(), Asset::drawn(&id, d, ms(1500), &p.settings));
@@ -787,6 +789,7 @@ fn validation_knows_effects_and_drawings() {
             name: "nope".into(),
         },
         args: BTreeMap::new(),
+        follows: None,
     };
     q.assets.get_mut("d1").unwrap().drawing = Some(Box::new(d));
     assert!(codes(&q).contains(&"EFFECT_UNKNOWN d1".to_string()));

@@ -742,3 +742,81 @@ fn frames_that_cannot_be_drawn() {
         e.message
     );
 }
+
+/// A pattern in objectBoundingBox units on a shape whose box, in single precision, leaves its
+/// tile no width at its place: `usvg` would panic converting it; it is refused at the shape.
+#[test]
+fn a_tile_too_small_for_its_place_is_refused_at_its_shape() {
+    let pattern = "<defs><pattern id=\"p\" width=\"0.5\" height=\"0.5\"><rect width=\"5\" height=\"5\" fill=\"red\"/></pattern></defs>";
+    for (shape, line, col) in [
+        (
+            "<rect x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\" fill=\"url(#p)\"/>",
+            3,
+            1,
+        ),
+        (
+            "<g fill=\"url(#p)\">\n<rect x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\"/></g>",
+            4,
+            1,
+        ),
+        (
+            "<rect id=\"bar\" x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\" stroke=\"url(#p)\"/>",
+            3,
+            7,
+        ),
+    ] {
+        let (m, l, c) = refuse(&format!("{pattern}\n{shape}"));
+        assert!(
+            m.starts_with("the tile of pattern #p on this shape would be 3.8e-6 x"),
+            "{m}"
+        );
+        assert!(m.contains("too small to be placed so far from 0"), "{m}");
+        assert_eq!((l, c), (line, col), "{shape}: {m}");
+    }
+    // Also in a drawing written without the namespace.
+    let (m, l, c) = refuse_doc(&format!(
+        "<svg viewBox=\"0 0 320 180\">\n{pattern}\n  <rect x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\" fill=\"url(#p)\"/>\n</svg>"
+    ));
+    assert!(m.starts_with("the tile of pattern #p on this shape"), "{m}");
+    assert_eq!((l, c), (3, 3));
+    // A pattern written in percentages and one taken over by href are read as usvg reads them.
+    let (m, ..) = refuse(
+        "<pattern id=\"a\" width=\"50%\" height=\"50%\"><rect width=\"5\" height=\"5\" fill=\"red\"/></pattern><pattern id=\"b\" href=\"#a\"/>\n<rect x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\" fill=\"url(#b)\"/>",
+    );
+    assert!(m.starts_with("the tile of pattern #b on this shape"), "{m}");
+    // Far from 0 but large enough, or in user units: drawn (a tile under a pixel is refused
+    // later, as before).
+    accept(&format!(
+        "{pattern}<rect x=\"100\" y=\"10\" width=\"20\" height=\"20\" fill=\"url(#p)\"/>"
+    ));
+    accept(
+        "<pattern id=\"u\" width=\"4\" height=\"4\" patternUnits=\"userSpaceOnUse\"><rect width=\"2\" height=\"2\" fill=\"red\"/></pattern><rect x=\"100\" y=\"10\" width=\"0.00001\" height=\"0.00001\" fill=\"url(#u)\"/>",
+    );
+}
+
+/// What the renderer resolved is placed at the element it came from, also without an id; what
+/// no element can be named for says that its place is the whole drawing.
+#[test]
+fn faults_of_the_resolved_drawing_name_their_element() {
+    // A shape without an id that reaches far from the frame: line 3, not the start.
+    let (m, l, c) =
+        refuse("<rect width=\"10\" height=\"10\"/>\n  <path d=\"M0 0H900000\" stroke=\"red\"/>");
+    assert!(m.starts_with("a shape crosses the frame"), "{m}");
+    assert_eq!((l, c), (3, 3), "{m}");
+    // Groups drawn apart, nested too deep: at the group that goes over.
+    let deep = format!(
+        "{}\n<g opacity=\"0.5\"><rect width=\"1\" height=\"1\"/></g>{}",
+        "<g opacity=\"0.9\">".repeat(8),
+        "</g>".repeat(8)
+    );
+    let (m, l, c) = refuse(&deep);
+    assert!(m.contains("nested more than 8 deep here"), "{m}");
+    assert_eq!((l, c), (3, 1), "{m}");
+    // No element to name: the whole drawing, without a line.
+    let (m, l, _) = refuse_doc("  ");
+    assert_eq!(
+        m,
+        "the whole drawing: the drawing is empty: it needs an <svg> element"
+    );
+    assert_eq!(l, 0);
+}

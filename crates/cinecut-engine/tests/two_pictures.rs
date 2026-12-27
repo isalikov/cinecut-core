@@ -398,6 +398,31 @@ fn watch_and_lint_see_the_clips_an_effect_shows() {
     let [r2, _, b2] = late.get(20, 90);
     assert!(r1 > b1 + 30, "from on the right early: {r1},{b1}");
     assert!(b2 > r2 + 30, "to on the left late: {r2},{b2}");
+    // A drawing that shows clips is watched as a clip of it; the error says which.
+    eval(
+        &mut e,
+        "effect pair(left, right) {\n  left | transform(scale=0.5, pos=(0.25, 0.5))\n  right | transform(scale=0.5, pos=(0.75, 0.5))\n}\nboth = pair(left=a, right=c, dur=1s)",
+    );
+    let drawn = (e.project().assets.values())
+        .find(|a| a.is_drawn())
+        .map(|a| a.id.clone())
+        .expect("the drawing of both");
+    let r = e.watch(
+        &WatchReq {
+            target: drawn.clone(),
+            ..WatchReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(!r.ok, "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "drawing '{drawn}' shows clips, so it is watched as a clip of it: target=\"both\" (its clips: both)"
+        )),
+        "{}",
+        r.text
+    );
+    watch(&mut e, "both", &["0.5s"]);
     // Lint: a transition that never shows `to`.
     eval(
         &mut e,

@@ -3,13 +3,15 @@
 //! stack chosen here, so that the depth the check allows is far from overflowing it, and so that
 //! a panic inside the SVG libraries ends as an error instead of taking the process down.
 
-use crate::check::{self, Pre};
+use crate::check::{self, Pre, Rewrite};
 use crate::cost;
 use crate::facts::{self, TreeFacts};
 use crate::library::{Fonts, INTER, Library};
 use crate::net;
+use crate::probe;
 use resvg::tiny_skia;
 use resvg::usvg;
+use resvg::usvg::roxmltree::{Document, Node};
 use std::sync::Mutex;
 
 /// The stack of a drawing thread. The check allows `limits::DEPTH` levels; the renderer needs
@@ -102,15 +104,15 @@ struct Out {
 
 fn run(job: Job, want: Want) -> Result<Got, Fault> {
     let svg = job.svg;
+    // What a library panicked with says nothing to the drawing's author, so it is not shown.
     let outcome = guarded(move || net::catch(|| work(job, want)));
-    let (result, warnings) = outcome.map_err(|panic| {
-        let start: String = svg.split_whitespace().collect::<Vec<_>>().join(" ");
-        let start: String = start.chars().take(80).collect();
-        Fault::new(format!(
-            "the SVG renderer stopped while drawing this frame of \"{start}…\" ({panic}); \
-             nothing was drawn. This is a fault of the renderer, not of the drawing: simplify \
-             the drawing around what changed last, and report it"
-        ))
+    let (result, warnings) = outcome.map_err(|_| {
+        Fault::new(
+            "the SVG renderer stopped inside itself while reading or drawing this frame, and \
+             nothing was drawn; this is a fault of the renderer, not something the drawing \
+             breaks: change the drawing around what changed last, and report it"
+                .into(),
+        )
     })?;
     let drawn = result?;
     if let Some(w) = warnings
@@ -164,10 +166,15 @@ fn follows_from_zero(w: &str) -> bool {
         || w.contains("has less than 2 points")
 }
 
-/// The renderer's warning as an error, placed at the value it quotes if that can be found.
+/// The renderer's warning as an error, placed at what it quotes if that can be found: the
+/// element with that id, or the only place the quoted text is written.
 fn warning(svg: &str, w: &str) -> Fault {
-    let quoted = w.split('\'').nth(1).filter(|q| q.len() >= 2);
-    let byte = quoted.and_then(|q| svg.find(q));
+    let quoted = w.split('\'').nth(1).filter(|q| !q.is_empty());
+    let once = |q: &str| {
+        svg.find(q)
+            .filter(|&b| q.len() >= 2 && svg[b + 1..].find(q).is_none())
+    };
+    let byte = quoted.and_then(|q| probe::element(svg, q).or_else(|| once(q)));
     Fault {
         byte,
         message: format!(
@@ -206,32 +213,20 @@ fn options(frame: (u32, u32)) -> Result<usvg::Options, Fault> {
     })
 }
 
-/// The work on the drawing thread.
-fn work(job: Job, want: Want) -> Result<Got, Fault> {
-    let doc = check::parse(job.svg)?;
-    let (pre, rewrites) = check::check(&doc, job.library, job.frame)?;
-    // What the renderer reads: the text itself, or with the rewrites the check asked for.
-    let fixed = (!rewrites.is_empty()).then(|| check::rewritten(job.svg, &rewrites));
-    let fixed_doc = match &fixed {
-        Some(text) => Some(check::parse(text)?),
-        None => None,
-    };
-    let doc = fixed_doc.as_ref().unwrap_or(&doc);
-    let fonts = Fonts::new(job.library);
-    let lost: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let note = |s: String| {
-        if let Ok(mut l) = lost.lock() {
-            l.push(s);
-        }
-    };
-    let library = job.library;
-    let resolvers = usvg::Resolvers {
+/// The resolvers of one parse: pictures from the library, fonts from `fonts`; what cannot be
+/// resolved goes to `note`.
+fn resolvers<'a>(
+    library: &'a Library,
+    fonts: &'a Fonts<'a>,
+    note: &'a (dyn Fn(String) + Sync),
+) -> usvg::Resolvers<'a> {
+    usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|mime, _, _, _| {
+            resolve_data: Box::new(move |mime, _, _, _| {
                 note(format!("a data URL ({mime}) is not read"));
                 None
             }),
-            resolve_string: Box::new(|href, _, _| match library.picture(href) {
+            resolve_string: Box::new(move |href, _, _| match library.picture(href) {
                 Some(p) => Some(usvg::ImageKind::PNG(p.png.clone())),
                 None => {
                     note(format!("the picture {href} is not loaded"));
@@ -239,8 +234,73 @@ fn work(job: Job, want: Want) -> Result<Got, Fault> {
                 }
             }),
         },
-        font: &fonts,
+        font: fonts,
+    }
+}
+
+/// The probe of `doc` (`probe.rs`) as `usvg` resolves it, if it can be read. What it warns
+/// about is left to the real parse.
+fn parse_probe(
+    job: Job,
+    doc: &Document,
+    rewrites: &[Rewrite],
+    bbox: &[(Node, &str)],
+) -> Option<usvg::Tree> {
+    let text = probe::text(doc, rewrites, bbox)?;
+    let (tree, _) = net::catch(|| {
+        let probe = check::parse_unlimited(&text).ok()?;
+        let fonts = Fonts::new(job.library);
+        let ignore = |_: String| {};
+        let resolvers = resolvers(job.library, &fonts, &ignore);
+        usvg::Tree::from_xmltree(&probe, &options(job.frame).ok()?, &resolvers).ok()
+    });
+    tree
+}
+
+/// A fault the first reading could not place, placed by the probe when the probe finds the
+/// same one at an element.
+fn place(
+    job: Job,
+    doc: &Document,
+    rewrites: &[Rewrite],
+    fit: tiny_skia::Transform,
+    f: Fault,
+) -> Fault {
+    let found =
+        parse_probe(job, doc, rewrites, &[]).and_then(|tree| cost::check(&tree, job, fit).err());
+    match found {
+        Some(g) if g.message == f.message && g.byte.is_some() => Fault { byte: g.byte, ..f },
+        _ => f,
+    }
+}
+
+/// The work on the drawing thread.
+fn work(job: Job, want: Want) -> Result<Got, Fault> {
+    let source = check::parse(job.svg)?;
+    let (pre, rewrites) = check::check(&source, job.library, job.frame)?;
+    // A pattern tile the parse would panic on is refused first, at its shape (`probe.rs`).
+    let bbox = probe::bbox_patterns(&source);
+    if !bbox.is_empty() {
+        let ids: Vec<&str> = bbox.iter().map(|(_, id)| *id).collect();
+        if let Some(tree) = parse_probe(job, &source, &rewrites, &bbox) {
+            probe::tiles(&tree, &ids, job.svg)?;
+        }
+    }
+    // What the renderer reads: the text itself, or with the rewrites the check asked for.
+    let fixed = (!rewrites.is_empty()).then(|| check::rewritten(job.svg, &rewrites));
+    let fixed_doc = match &fixed {
+        Some(text) => Some(check::parse(text)?),
+        None => None,
     };
+    let doc = fixed_doc.as_ref().unwrap_or(&source);
+    let fonts = Fonts::new(job.library);
+    let lost: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let note = |s: String| {
+        if let Ok(mut l) = lost.lock() {
+            l.push(s);
+        }
+    };
+    let resolvers = resolvers(job.library, &fonts, &note);
     let tree = usvg::Tree::from_xmltree(doc, &options(job.frame)?, &resolvers)
         .map_err(|e| Fault::new(format!("the SVG cannot be read: {e}")))?;
     drop(resolvers);
@@ -252,7 +312,10 @@ fn work(job: Job, want: Want) -> Result<Got, Fault> {
         usvg::Size::from_wh(job.frame.0 as f32, job.frame.1 as f32).unwrap_or_else(|| tree.size())
     };
     let fit = fit(size, job.frame, pre);
-    cost::check(&tree, job, fit)?;
+    cost::check(&tree, job, fit).map_err(|f| match f.byte {
+        Some(_) => f,
+        None => place(job, &source, &rewrites, fit, f),
+    })?;
     if let Some(p) = fonts.take().into_iter().next() {
         return Err(Fault::new(p));
     }

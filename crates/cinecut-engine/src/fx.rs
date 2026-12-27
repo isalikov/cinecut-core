@@ -312,7 +312,7 @@ impl cinecut_media::Painters for FxPainters {
         alpha: bool,
     ) -> Result<Box<dyn cinecut_media::Painter + '_>, String> {
         let library = Arc::clone(&self.prepared.library);
-        let composer = Composer::new(paint, library, size, alpha).map_err(|e| e.to_string())?;
+        let composer = Composer::new(paint, library, size, alpha).map_err(|e| fx_text(&e))?;
         Ok(Box::new(FxPainter(composer)))
     }
 
@@ -334,7 +334,17 @@ impl cinecut_media::Painter for FxPainter {
         let shown: Vec<_> = shown.iter().map(|p| effects_picture(*p)).collect();
         (self.0)
             .paint_with(n, picture.map(effects_picture), &shown, out)
-            .map_err(|e| e.to_string())
+            .map_err(|e| fx_text(&e))
+    }
+}
+
+/// An error of a paint as text: with its place when it has one (a fault of a drawing as a
+/// whole has none).
+fn fx_text(e: &FxError) -> String {
+    if e.place.span.line == 0 {
+        e.message.clone()
+    } else {
+        e.to_string()
     }
 }
 

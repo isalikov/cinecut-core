@@ -1213,9 +1213,13 @@ fn shown_paint<'a>(paint: &'a Paint, id: &str) -> Option<&'a Paint> {
 }
 
 /// "effect lower, line 4:7 of its definition", "drawing, line 3:12 of its SVG" or "drawing,
-/// cards/card.svg line 3:12" (`part_name` for `clip`).
+/// cards/card.svg line 3:12" (`part_name` for `clip`); only the part when the text could not
+/// be found in the drawing (no place).
 fn whom(paint: &Paint, effect: Option<usize>, place: &Place, clip: Option<&str>) -> String {
     let part = part_name(paint, effect, clip);
+    if place.span.line == 0 {
+        return part;
+    }
     let drawn_by_effect = matches!(
         paint.drawing.as_ref().map(|d| &d.source),
         Some(DrawingSource::Effect { .. })

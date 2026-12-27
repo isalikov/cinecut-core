@@ -336,13 +336,17 @@ impl Cache {
     }
 
     pub fn preview_path(&self, content_id: &str) -> Result<PathBuf, String> {
-        let dir = self.root.join("previews");
-        Self::ensure(&dir)?;
+        Self::ensure(&self.root.join("previews"))?;
+        Ok(self.preview_file(content_id))
+    }
+
+    /// Where the preview of `content_id` is kept, without making the folder.
+    pub fn preview_file(&self, content_id: &str) -> PathBuf {
         let safe: String = content_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
             .collect();
-        Ok(dir.join(format!("{safe}.mp4")))
+        self.root.join("previews").join(format!("{safe}.mp4"))
     }
 }
 

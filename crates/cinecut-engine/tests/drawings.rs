@@ -5,7 +5,7 @@
 //! No FFmpeg: the project is written as a file and opened, and fingerprints are read directly.
 
 use cinecut_engine::fs::FsPolicy;
-use cinecut_engine::{Config, Engine, InspectReq, Reply, WatchReq};
+use cinecut_engine::{Config, Engine, EvalOpts, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::probe::fingerprint;
 use cinecut_model::Project;
@@ -89,6 +89,7 @@ fn film(dir: &Path) -> Project {
             fonts: BTreeMap::new(),
         },
         args: [("title".to_string(), FxValue::Text("День второй".into()))].into(),
+        follows: None,
     };
     let id = p.next_drawing_id();
     let d = Asset::drawn(&id, drawing, Time::from_secs(4), &p.settings);
@@ -310,5 +311,120 @@ fn lint_checks_the_files_drawings_and_effects_name_and_never_a_drawing_path() {
                 && l.ends_with("warm.cube' is missing")),
         "the wording of clip LUTs: {found:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A drawing made with `dur=end()` is as long as the film, and `inspect q=timeline` says so,
+/// in text and data, while its clip follows (whole, not on V1).
+#[test]
+fn a_length_that_follows_the_film_is_shown() {
+    let dir = workdir("follows");
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).expect("a policy"),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .expect("an engine");
+    let c = CancelToken::new();
+    let card = |secs: u32| {
+        format!(
+            "card = draw(\"<svg viewBox='0 0 {{w}} {{h}}'><rect width='{{w}}' height='{{h}}' fill='#123'/></svg>\", dur={secs}s)"
+        )
+    };
+    let script = format!(
+        "project(fps=25, size=(320,180))\n{}\ntimeline(card)\nbar = place(draw(\"<svg viewBox='0 0 {{w}} {{h}}'><rect width='{{w * p}}' height='4' fill='#fff'/></svg>\", dur=end()), at=0s, track=\"V2\")",
+        card(4)
+    );
+    let r = e.eval(&script, &EvalOpts::default(), &c);
+    assert!(r.ok, "{}", r.text);
+    let t = inspect(&mut e, "timeline", None);
+    assert!(
+        t.text
+            .contains("\n1. bar T 00:00.000-00:04.000 (100f) <- d2 00:00.000-00:04.000 [full frame] dur follows end()"),
+        "{}",
+        t.text
+    );
+    assert_eq!(t.data["overlays"][0]["dur_follows"]["clip"], "");
+    assert_eq!(t.data["overlays"][0]["dur_follows"]["end"], true);
+
+    // The film grows: so does the bar.
+    let r = e.eval(&card(6), &EvalOpts::default(), &c);
+    assert!(r.ok, "{}", r.text);
+    let t = inspect(&mut e, "timeline", None);
+    assert!(
+        t.text.contains("bar T 00:00.000-00:06.000 (150f)") && t.text.contains("dur follows end()"),
+        "{}",
+        t.text
+    );
+    // Trimmed, it keeps its length and says nothing.
+    let r = e.eval("bar = bar | trim(0s, 2s)", &EvalOpts::default(), &c);
+    assert!(r.ok, "{}", r.text);
+    let t = inspect(&mut e, "timeline", None);
+    assert!(
+        t.text.contains("bar T 00:00.000-00:02.000 (50f)") && !t.text.contains("dur follows"),
+        "{}",
+        t.text
+    );
+    assert!(t.data["overlays"][0]["dur_follows"].is_null());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A text lint cannot find in the drawing (written with an entity) is named without a place,
+/// never at a line that does not exist.
+#[test]
+fn a_text_without_a_place_is_named_without_one() {
+    let dir = workdir("noplace");
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).expect("a policy"),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .expect("an engine");
+    let script = "project(fps=25, size=(320,180))\ncard = draw(\"<svg viewBox='0 0 {w} {h}'><text x='{w / 2}' y='{h / 2}' font-size='{h * 0.02}' fill='white'>Q&amp;A</text></svg>\", dur=2s)\ntimeline(card)";
+    let r = e.eval(script, &EvalOpts::default(), &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    let found = lint(&mut e);
+    let small = (found.iter())
+        .find(|l| l.contains("TEXT_TOO_SMALL"))
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert!(small.contains("text \"Q&A\" (drawing):"), "{small}");
+    assert!(!small.contains("line 0"), "{small}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A frame that fails only where eval did not look: `watch` names the frame and says the fault
+/// is about the whole drawing, without a made-up place.
+#[test]
+fn a_fault_of_the_whole_drawing_has_no_place() {
+    let dir = workdir("whole");
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).expect("a policy"),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .expect("an engine");
+    // At frame 5 the drawing expands to more elements than are drawn.
+    let script = "project(fps=25, size=(320,180))\ncard = draw(\"\"\"<svg viewBox='0 0 {w} {h}'><defs><g id='g'>{for i in range(if(frame == 5, 2000, 1))}<rect width='9' height='9' fill='#123456'/>{end}</g></defs>{for k in range(if(frame == 5, 11, 1))}<use href='#g'/>{end}</svg>\"\"\", dur=2s)\ntimeline(card)";
+    let r = e.eval(script, &EvalOpts::default(), &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    let r = e.watch(
+        &WatchReq {
+            target: "card".into(),
+            mode: Some("frames".into()),
+            times: Some(vec![serde_json::json!("5f")]),
+            ..WatchReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(!r.ok, "{}", r.text);
+    assert!(
+        r.text.contains("frame 5: the whole drawing: "),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("line 0"), "{}", r.text);
     let _ = std::fs::remove_dir_all(dir);
 }

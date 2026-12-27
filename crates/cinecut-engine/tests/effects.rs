@@ -248,6 +248,7 @@ fn effects_film(dir: &Path) -> Project {
             name: "title".into(),
         },
         args: BTreeMap::from([("name".to_string(), FxValue::Text("Анна".into()))]),
+        follows: None,
     };
     let id = p.next_drawing_id();
     let d = Asset::drawn(&id, drawing, Time::from_secs(3), &p.settings);
@@ -426,6 +427,7 @@ fn prepared_paints_key_their_pictures_by_the_files_as_they_are_now() {
             fonts: BTreeMap::new(),
         },
         args: BTreeMap::from([("bg".to_string(), FxValue::Image(bg))]),
+        follows: None,
     };
     let id = p.next_drawing_id();
     let d = Asset::drawn(&id, drawing, Time::from_secs(2), &p.settings);
@@ -500,6 +502,7 @@ fn prepared_paints_load_the_luts_their_effects_use() {
             fonts: BTreeMap::new(),
         },
         args: BTreeMap::new(),
+        follows: None,
     };
     let id = p.next_drawing_id();
     p.assets.insert(

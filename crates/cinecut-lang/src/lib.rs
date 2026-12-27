@@ -62,18 +62,18 @@ a = load("a.mp4")   import (read-only)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
-| mute | loudness(-21) | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
+| mute | loudness(-21) | volume(-6db|keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   a nested V1 clip
-pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
+pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys
 bed = music(song, at=2s, duck=-12db)   music on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
-subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
+subtitles("x.srt"|from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   del("name")
 dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists
-Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c)). Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects (draw, effect)."#;
+Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c); end(): the film's end). Topics: time lint watch annotations audio transitions speech titles subtitles overlays editing color effects (draw, effect)."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -116,6 +116,7 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Source time 0 is the first presented frame of a file (container start offsets are removed).
 - All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set). With speed keys or freezes, see below.
 - 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
+- Times add, subtract, multiply and divide by numbers: start(c) + 1s, dur(a) / 2. min(x, y, ...) and max(...) take times or numbers, or one list: max([dur(a), dur(b)]). dur(x) is a length; dur() the film's, at the moment it is computed.
 - Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length.
 Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_SPEED otherwise). The factor is an exact ratio (1.25 = 5/4).
@@ -140,7 +141,7 @@ const TOPIC_EFFECTS: &str = r##"Drawings and effects: pictures from SVG, and eff
   }
   live = talk | trim(2s, 6s) | tag(label="ON AIR")
   timeline(card, live)
-draw(svg, dur=, name=value...): a clip without sound over a drawing. svg: inline SVG (starts with "<"; write it in """...""", where nothing is escaped) or the path of an .svg file. dur= is required; each name given must be used in the template. On V1 over black; place() puts it on V2..V9 with its transparency. Re-running a script reuses the same drawings (assets d1, d2...).
+draw(svg, dur=, name=value...): a clip without sound over a drawing. svg: inline SVG (starts with "<"; write it in """...""", where nothing is escaped) or the path of an .svg file. dur= is required: a time, or end() / end(c) ± a time to follow the film's or V1 clip c's end through later edits (while the clip shows the whole drawing and is not on V1). Each name given must be used in the template. On V1 over black; place() puts it on V2..V9 with its transparency. Re-running a script reuses the same drawings (assets d1, d2...).
 effect NAME(param=default, ...) { lines }, one per line:
 - name = expression   a local value, computed for every frame
 - picture   the clip's picture, after its grade, lut, crop and the effects before this one
@@ -153,10 +154,11 @@ Layers are drawn bottom first: each takes operations in the order written, then 
 - | blend("multiply"): normal multiply screen overlay darken lighten add soft_light hard_light difference exclusion color_dodge color_burn; once per layer
 - | blur(r): Gaussian, r up to a quarter of the frame's larger side | sharpen(amount, radius=1) | pixelate(size) | vignette(amount=0.5, size=0.5) | grain(amount, size=1, seed=frame): new every frame unless seed is fixed | shift(r=(x, y), g=, b=): moves the colour channels
 - A picture neither moved nor masked keeps sharp, opaque edges when blurred. At most 16 operations on pixels per layer, 32 per effect (opacity, grade, lut not counted).
-- clip | NAME(args): only for effects with picture; args by position or name; up to 8 per clip, in order, after the clip's grade, lut and crop; its scale, pos, opacity and fades come after. NAME(args, dur=3s): an effect without picture as a clip. clip | remove_effects() / remove_effects("NAME"). Not on sequences (put it on their clips).
+- clip | NAME(args): only for effects with picture; args by position or name; up to 8 per clip, in order, after the clip's grade, lut and crop; its scale, pos, opacity and fades come after. NAME(args, dur=3s): an effect without picture as a clip (dur= as for draw()). clip | remove_effects() / remove_effects("NAME"). Not on sequences (put it on their clips).
 - A parameter with a default takes that kind (number, text, true/false, list, image(), font()); without one it is required. Every parameter and local must be used. Defaults cannot use t, p, frame.
 - t: seconds since the clip's start; dur: its length; p: 0 at the first frame, 1 at the last; frame; fps; w, h: the project's frame (draw in these units). Times are seconds: 2s = 2, 500ms = 0.5, 10f = 10 frames.
-- split keeps the clock over both parts; trim, trim_in, trim_out, speed, freeze, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, nor a name, function or layer operation of effects; effects and clips have separate names.
+- split keeps the clock over both parts; trim, trim_in, trim_out, speed, freeze, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1).
+- Names no effect can have: annotate append beat del dip dissolve draw dur end fade fade_in fade_out font freeze gap grade image import insert lint_policy load loudness lut marker max min music mute phrase place project remove remove_effects remove_markers remove_music remove_subtitles remove_title roll sequence shot shots slide slip speed split start subtitles timeline title transform trim trim_in trim_out volume wipe (Cine-Pipe); abs and atan2 blend blink blur ceil chars clamp cos ease ease_in ease_out effect else exp false fill fixed floor for fps frame grain h if in item join keys len lerp lines lower mask mix mod noise not opacity or p pad pi picture pixelate pow ramp random range round sharpen shift sign sin slice sqrt t text_width timecode true upper vignette w words wrap (effects). Effects and clips have separate names.
 A picture in a rounded frame over its blurred copy, and a push-in:
   effect inset(size=0.8) {
     picture | blur(h * 0.03) | grade(exposure=-0.5)
@@ -181,7 +183,7 @@ Transitions: an effect that shows from (the end of the clip before) and to (the 
   }
   timeline(card, live, reveal(dur=0.5s), both)
 Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b), mod(a, b) (no %), lists [...].
-Functions: min max abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame (text_width of a text with line breaks is its widest line: text_width(join(wrap(…), "\n"), size) is the width of a wrapped text); mix(color, color, k).
+Functions: min max (of numbers, or of one list) abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame (text_width of a text with line breaks is its widest line: text_width(join(wrap(…), "\n"), size) is the width of a wrapped text); mix(color, color, k).
 Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces.
 SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (PNG, JPEG); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
 Packs: import("packs/x.cine") reads effect definitions and comments, nothing else; imports do not nest. Paths in a pack (and its SVG files) are relative to the pack, in a script to the project folder.
@@ -193,7 +195,7 @@ Packs: import("packs/x.cine") reads effect definitions and comments, nothing els
 In the script:
   import("packs/lower.cine")
   ann = place(strap(name="Ann Lee", role="Director", dur=4s), at=start(live) + 0.5s)
-Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error names the call, the frame and the line:col inside the script, pack or SVG file. Nothing invalid is stored. To look while writing: watch target="effect:NAME" (3 s, defaults, over grey squares if it uses picture; clips it shows as coloured squares, a transition from orange to blue), a drawing's clip or asset (on grey), a clip with effects (alone: no transform, fades), "timeline" (the cut). inspect q=effects lists definitions and uses (id=NAME: source). Errors met most:
+Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error names the call, the frame and the line:col inside the script, pack or SVG file ("the whole drawing" when no element is to blame). Nothing invalid is stored. To look while writing: watch target="effect:NAME" (3 s, defaults, over grey squares if it uses picture; clips it shows as coloured squares, a transition from orange to blue), a drawing's clip or asset (on grey), a clip with effects (alone: no transform, fades), "timeline" (the cut). inspect q=effects lists definitions and uses (id=NAME: source). Errors met most:
   x = talk | strap(name="A")
   ERR line 1:12: effect strap draws without a picture: use it as a clip of its own, strap(…, dur=3s)
   y = tag(dur=2s)
@@ -331,7 +333,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 const TOPIC_EDITING: &str = r#"Editing operations
 split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change, also inside a ramp or a freeze (c_a keeps its share of the hold; a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
-Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
+Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1); end() is the end of V1, so at=end()-2s stays 2 s before the film's end. dur= of a drawing (draw(), an effect clip) follows them too (topic effects). Anywhere else they are times fixed when computed (marker(end(), "x") stays). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
 Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):
 c = c | trim_in(+0.5s)   start 0.5 s later (negative: earlier); V1 is magnetic, so everything after it moves (ripple). Keyframes stay with the material.
 c = c | trim_out(-12f)   end 12 frames earlier (positive: later), rippling likewise.

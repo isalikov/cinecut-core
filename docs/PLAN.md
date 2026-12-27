@@ -544,11 +544,16 @@ footage.
   core unit tests, engine `tests/hearing.rs` and `tests/transcripts.rs` (stub), CLI and MCP.
   Schema 1,421 → 1,446. Decision D45.
 
-### P12 — Effects: an engine, not a collection (planned 2026-12-25)
+### P12 — Effects: an engine, not a collection (2026-12-25 to 2026-12-27)
 
 **Goal.** An agent can make an effect Cinecut has never heard of, in Cine-Pipe, look at it,
 correct it and use it in the edit: graphics over footage, full-frame cards between shots, inserts
 with a treated picture, animated text. Cinecut ships the engine; collections are separate files.
+
+**Done** (P12.1 to P12.9, decisions D46 to D54): drawings in SVG over time, effects with parameters
+on clips and as clips of their own, operations on layers, freeze frames and speed ramps, clips as
+parameters and transitions of one's own, packs, `watch` without a render, lint of what they show,
+previews and exports; 0.6.0 was released after P12.5. What follows is the plan as it was carried out.
 
 **Owner's decisions.**
 - Extend Cine-Pipe and the API; no second language.
@@ -745,7 +750,7 @@ shaders (differ between machines).
   frames between paced clips), the dissolve's frames outside the overlap, `from` and `to` the frames
   the dissolve mixes, the same sound sample for sample, and a range starting inside it equals the
   whole. Plain projects keep their bytes, arguments and pixels (the goldens unchanged).
-- [ ] **P12.9 Agents.** Documentation lands with every item; this is the final pass. First test on
+- [x] **P12.9 Agents.** Done; decisions in D54. Documentation lands with every item; this is the final pass. First test on
   2026-12-25, before 0.6.0, with the public pages and the CLI only: a film leader, a colour change and a
   chat bubble with typed text were made without a failed eval, and the ordinary edit used no effect.
   Left from their reports: `inspect q=status` in a new process says `export: none` although the exported
@@ -756,6 +761,22 @@ shaders (differ between machines).
   tokens, LANGUAGE, PROJECT_FORMAT, ARCHITECTURE, MCP, SKILL.md. Two fresh agents that know only the
   MCP texts: one is asked for an effect no document describes, and makes, watches, corrects and
   uses it; the other gets an ordinary edit without a word about effects, and uses none.
+  Done: the status line checks the exported file on disk every time, and a note beside the project
+  (`<project>.history/export.json`) carries it into a new process (fresh, stale, none: gone or
+  replaced); `min`/`max` of a list in effects and in Cine-Pipe (two or more times or numbers, or a
+  list; an empty list is an error that says so); `end()`, the end of V1, follows edits in `at=` and
+  as `dur=` of drawings and effect clips (`drawing.follows`); one line of names no effect can have in
+  topic `effects` and in the error; faults of the SVG renderer at their element (ids planted on a
+  copy of the drawing) or "the whole drawing"; pattern tiles too small for their position refused at
+  the shape before `usvg` would panic, and panics reported in our words. Texts read through MCP and
+  corrected (misspelt effects suggested in errors, `inspect q=timeline` marks a length that follows,
+  the error for watching a drawing that shows clips names the target). `SPEC` 1,681 bytes, MCP
+  schema 1,463 o200k tokens. Accept met on
+  2026-12-27 with two fresh agents that had only the server's own texts: one made a transition of six
+  numbered running-track lanes and a pulse meter as long as the film (both compiled at the first try;
+  shortening a clip kept the meter as long as the film), the other cut a 26 s recap with plain cuts
+  and overlapping sound, read topic `effects` and used none. One eval of each failed, for the same
+  reason: a clip named `place`.
 
 After P12.5 the engine is useful on its own: propose a release to the owner there.
 

@@ -11,7 +11,7 @@ use crate::error::LangError;
 use crate::fx::{self, Bound, Effect, Files, FxError, Kind, Stage};
 use cinecut_model::effect::{self, Drawing, DrawingSource, EffectDef, EffectUse, MAX_CLIP_EFFECTS};
 use cinecut_model::fx::{FxValue, LutFile};
-use cinecut_model::project::{Asset, Clip, Item, Project, TransitionKind};
+use cinecut_model::project::{Anchor, Asset, Clip, Item, Project, TransitionKind};
 use cinecut_model::text::FaceChoice;
 use cinecut_model::time::Time;
 use std::collections::BTreeMap;
@@ -48,6 +48,22 @@ fn shift(start: Span, at: Span) -> Span {
     } else {
         Span::new(start.line + at.line - 1, at.col)
     }
+}
+
+/// The names no effect can have, in one line (topic effects has it too): the functions and
+/// operations of Cine-Pipe, then the words, names, functions and layer operations of effects.
+pub(crate) fn taken_names() -> String {
+    let mut pipe: Vec<&str> = FUNCTIONS.iter().chain(PIPE_OPS).copied().collect();
+    pipe.sort_unstable();
+    pipe.dedup();
+    let own: Vec<&str> = (fx::reserved().into_iter())
+        .filter(|n| !pipe.contains(n))
+        .collect();
+    format!(
+        "Names no effect can have: {} (Cine-Pipe); {} (effects).",
+        pipe.join(" "),
+        own.join(" ")
+    )
 }
 
 /// `path` relative to the folder `dir` (`None`: the project folder, which the host resolves).
@@ -156,18 +172,21 @@ impl Ev<'_> {
         dir: Option<&str>,
     ) -> Result<(), LangError> {
         let name = &d.name;
-        if FUNCTIONS.contains(&name.as_str()) || PIPE_OPS.contains(&name.as_str()) {
+        let what = if FUNCTIONS.contains(&name.as_str()) || PIPE_OPS.contains(&name.as_str()) {
+            Some("a function or an operation of Cine-Pipe")
+        } else if fx::is_reserved(name) {
+            Some("a word, a name, a function or an operation of the language of effects")
+        } else {
+            None
+        };
+        if let Some(what) = what {
             return Err(self.file_place(
                 &o,
                 d.name_span,
-                format!("'{name}' is a function or an operation of Cine-Pipe; give the effect another name"),
-            ));
-        }
-        if fx::is_reserved(name) {
-            return Err(self.file_place(
-                &o,
-                d.name_span,
-                format!("'{name}' is a word, a name, a function or an operation of the language of effects; give the effect another name"),
+                format!(
+                    "'{name}' is {what}; give the effect another name\n{}",
+                    taken_names()
+                ),
             ));
         }
         for (n, sp) in fx::calls_in(d) {
@@ -501,7 +520,9 @@ impl Ev<'_> {
     }
 
     /// `dur=` of a drawn clip: required, at least one frame.
-    fn length(&self, a: &Args, call: Span, who: &str) -> Result<Time, LangError> {
+    /// `dur=` of a drawing: its length now and, when given by `end()` or `end(c)`, the anchor
+    /// it follows after later edits (`Drawing::follows`).
+    fn length(&self, a: &Args, call: Span, who: &str) -> Result<(Time, Option<Anchor>), LangError> {
         let Some((v, sp)) = a.kw("dur") else {
             return Err(LangError::new(
                 call,
@@ -510,9 +531,22 @@ impl Ev<'_> {
         };
         let dur = self.to_time(&v, sp, "dur (e.g. 3s)")?;
         if dur <= Time::ZERO || self.fps().time_to_frames_round(dur) < 1 {
-            return Err(LangError::new(sp, "dur= must be at least one frame"));
+            // The end of a film that has no clips yet: say what is missing, not that 0 is short.
+            let empty = matches!(v, Val::At(_)) && self.p.duration() <= Time::ZERO;
+            return Err(LangError::new(
+                sp,
+                if empty {
+                    "dur= follows the end of the film, but V1 is empty here: write timeline(...) before this line"
+                } else {
+                    "dur= must be at least one frame"
+                },
+            ));
         }
-        Ok(dur)
+        let follows = match v {
+            Val::At(anchor) => Some(anchor),
+            _ => None,
+        };
+        Ok((dur, follows))
     }
 
     /// A clip over a drawn asset; an existing asset with the same drawing and length is used
@@ -573,7 +607,7 @@ impl Ev<'_> {
             ));
         };
         let given = self.to_str(&v, sp, "the drawing")?.to_string();
-        let dur = self.length(&a, call.span, "draw")?;
+        let (dur, follows) = self.length(&a, call.span, "draw")?;
         let (text, file, map) = if given.trim_start().starts_with('<') {
             // Written in the script: places in errors are places in the script.
             let map = match call.args.first().map(|x| &x.value) {
@@ -645,6 +679,7 @@ impl Ev<'_> {
                 fonts,
             },
             args,
+            follows,
         };
         Ok(self.drawn_clip(drawing, dur, call.span, Some(compiled)))
     }
@@ -670,8 +705,8 @@ impl Ev<'_> {
             .filter_map(|v| self.p.clips.get(v.clip()?))
             .map(|c| c.frames(fps))
             .min();
-        let dur = match (a.kw("dur"), shortest) {
-            (None, Some(n)) if n >= 1 => fps.frames_to_time(n),
+        let (dur, follows) = match (a.kw("dur"), shortest) {
+            (None, Some(n)) if n >= 1 => (fps.frames_to_time(n), None),
             _ => self.length(&a, call.span, name)?,
         };
         let frames = self.fps().time_to_frames_round(dur);
@@ -681,6 +716,7 @@ impl Ev<'_> {
         let drawing = Drawing {
             source: DrawingSource::Effect { name: name.clone() },
             args,
+            follows,
         };
         Ok(self.drawn_clip(drawing, dur, call.span, None))
     }

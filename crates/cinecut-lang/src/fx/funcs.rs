@@ -259,13 +259,11 @@ pub(crate) fn apply(f: Func, args: &[Option<V>], cx: &mut Cx) -> Result<V, Strin
     };
     match f {
         Func::Min | Func::Max => {
+            let name = if f == Func::Min { "min" } else { "max" };
             let values: Vec<V> = match args {
                 [Some(V::List(items))] => items.to_vec(),
                 [Some(_)] => {
-                    return Err(format!(
-                        "{}() takes two or more numbers, or one list",
-                        if f == Func::Min { "min" } else { "max" }
-                    ));
+                    return Err(format!("{name}() takes two or more numbers, or one list"));
                 }
                 _ => args.iter().flatten().cloned().collect(),
             };
@@ -279,7 +277,7 @@ pub(crate) fn apply(f: Func, args: &[Option<V>], cx: &mut Cx) -> Result<V, Strin
                 });
             }
             best.map(V::Num)
-                .ok_or_else(|| "the list is empty".to_string())
+                .ok_or_else(|| format!("{name}(): the list is empty"))
         }
         Func::Abs => number(x()?.abs()),
         Func::Sign => {

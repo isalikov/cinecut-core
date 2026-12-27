@@ -6,6 +6,7 @@
 use crate::draw::{Fault, Job};
 use crate::library::{Library, describe_chars};
 use crate::limits;
+use crate::probe;
 use resvg::tiny_skia::{PathSegment, Transform};
 use resvg::usvg;
 use usvg::filtra_types::Primitive;
@@ -44,19 +45,34 @@ pub(crate) fn check(tree: &usvg::Tree, job: Job, fit: Transform) -> Result<(), F
 }
 
 impl Walk<'_> {
-    /// The byte where the element with this id starts, if it has one.
+    /// The byte of the element with this id: its `id` attribute, or where an element starts
+    /// whose id the probe planted (`probe.rs`).
     fn by_id(&self, id: &str) -> Option<usize> {
-        if id.is_empty() {
-            return None;
+        probe::element(self.job.svg, id)
+    }
+
+    /// `pattern #p` for an id the drawing has; for one `usvg` made or the probe planted,
+    /// `this pattern`.
+    fn called(&self, what: &str, id: &str) -> String {
+        match self.by_id(id) {
+            Some(_) if probe::planted(id).is_none() => format!("{what} #{id}"),
+            _ => format!("this {what}"),
         }
-        let svg = self.job.svg;
-        svg.find(&format!("id=\"{id}\""))
-            .or_else(|| svg.find(&format!("id='{id}'")))
     }
 
     fn fault(&self, id: &str, message: String) -> Fault {
         Fault {
             byte: self.by_id(id),
+            message,
+        }
+    }
+
+    /// A fault of a pattern's tile: at the pattern when the drawing names it, else (a copy
+    /// `usvg` made for one shape) at the shape `shape` it fills.
+    fn pattern_fault(&self, pattern: &str, shape: &str, message: String) -> Fault {
+        let at = |id: &str| self.by_id(id).filter(|_| probe::planted(id).is_none());
+        Fault {
+            byte: at(pattern).or_else(|| self.by_id(shape)),
             message,
         }
     }
@@ -142,9 +158,9 @@ impl Walk<'_> {
             return Err(self.fault(
                 f.id(),
                 format!(
-                    "the region of filter #{} covers {frames:.1} frames; at most {} are filtered: \
-                     give the filter x, y, width and height that hold just what it changes",
-                    f.id(),
+                    "the region of {} covers {frames:.1} frames; at most {} are filtered: give \
+                     the filter x, y, width and height that hold just what it changes",
+                    self.called("filter", f.id()),
                     limits::FILTER_REGION_FRAMES
                 ),
             ));
@@ -154,8 +170,8 @@ impl Walk<'_> {
             return Err(self.fault(
                 f.id(),
                 format!(
-                    "filter #{} has {} primitives; at most {} are applied",
-                    f.id(),
+                    "{} has {} primitives; at most {} are applied",
+                    self.called("filter", f.id()),
                     nodes.len(),
                     limits::FILTER_PRIMITIVES
                 ),
@@ -178,15 +194,15 @@ impl Walk<'_> {
         let (sx, sy) = (f64::from(sx), f64::from(sy));
         let max_radius = self.max_radius;
         let by_id = self.by_id(f.id());
+        let filter = self.called("filter", f.id());
         let radius = |what: &str, x: f32, y: f32| -> Result<(), Fault> {
             let r = (f64::from(x) * sx).max(f64::from(y) * sy);
             if r > max_radius {
                 return Err(Fault {
                     byte: by_id,
                     message: format!(
-                        "{what} of filter #{} is {r:.0} pixels of the frame; at most {max_radius:.0} \
-                         (a quarter of the frame's larger side)",
-                        f.id(),
+                        "{what} of {filter} is {r:.0} pixels of the frame; at most \
+                         {max_radius:.0} (a quarter of the frame's larger side)",
                     ),
                 });
             }
@@ -208,8 +224,8 @@ impl Walk<'_> {
                         return Err(self.fault(
                             f.id(),
                             format!(
-                                "feConvolveMatrix of filter #{} has the order {}x{}; at most {}x{}",
-                                f.id(),
+                                "feConvolveMatrix of {} has the order {}x{}; at most {}x{}",
+                                self.called("filter", f.id()),
                                 c.order_x,
                                 c.order_y,
                                 limits::CONVOLVE_ORDER,
@@ -223,9 +239,9 @@ impl Walk<'_> {
                         return Err(self.fault(
                             f.id(),
                             format!(
-                                "feTurbulence of filter #{} has {} octaves; at most {} (more add \
+                                "feTurbulence of {} has {} octaves; at most {} (more add \
                                  nothing visible)",
-                                f.id(),
+                                self.called("filter", f.id()),
                                 t.num_octaves,
                                 limits::OCTAVES
                             ),
@@ -301,10 +317,9 @@ impl Walk<'_> {
         let crosses = l < far && rr > -far && t < far && b > -far;
         let reach = l.abs().max(t.abs()).max(rr.abs()).max(b.abs());
         if crosses && reach > far {
-            let named = if id.is_empty() {
-                format!("a {what}")
-            } else {
-                format!("the {what} #{id}")
+            let named = match self.called(what, id) {
+                n if n.starts_with("this ") => format!("a {what}"),
+                n => format!("the {n}"),
             };
             let widths = reach / f64::from(self.job.frame.0);
             return Err(self.fault(
@@ -333,23 +348,25 @@ impl Walk<'_> {
         let r = pattern.rect();
         let (w, h) = (f64::from(r.width() * sx), f64::from(r.height() * sy));
         if w.round() < 1.0 || h.round() < 1.0 {
-            return Err(self.fault(
+            return Err(self.pattern_fault(
                 pattern.id(),
+                p.id(),
                 format!(
-                    "the tile of pattern #{} is {w:.2}x{h:.2} pixels of the frame and would draw \
-                     nothing; make it at least one pixel",
-                    pattern.id()
+                    "the tile of {} is {w:.2}x{h:.2} pixels of the frame and would draw nothing; \
+                     make it at least one pixel",
+                    self.called("pattern", pattern.id())
                 ),
             ));
         }
         let frames = w * h / self.frame_area;
         if frames > limits::PATTERN_TILE_FRAMES {
-            return Err(self.fault(
+            return Err(self.pattern_fault(
                 pattern.id(),
+                p.id(),
                 format!(
-                    "the tile of pattern #{} is {w:.0}x{h:.0} pixels ({frames:.1} frames); at most \
-                     {} frames",
-                    pattern.id(),
+                    "the tile of {} is {w:.0}x{h:.0} pixels ({frames:.1} frames); at most {} \
+                     frames",
+                    self.called("pattern", pattern.id()),
                     limits::PATTERN_TILE_FRAMES
                 ),
             ));
@@ -447,12 +464,7 @@ fn length(path: &resvg::tiny_skia::Path) -> f64 {
 /// characters) after a `>`, or anywhere. `None` when it cannot be found, e.g. when it was written
 /// with entities.
 pub(crate) fn text_byte(svg: &str, t: &usvg::Text, piece: Option<String>) -> Option<usize> {
-    let id = t.id();
-    if !id.is_empty()
-        && let Some(b) = svg
-            .find(&format!("id=\"{id}\""))
-            .or_else(|| svg.find(&format!("id='{id}'")))
-    {
+    if let Some(b) = probe::element(svg, t.id()) {
         return Some(b);
     }
     let piece = piece.or_else(|| {

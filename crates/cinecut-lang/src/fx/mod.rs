@@ -26,7 +26,7 @@ use cinecut_model::look::{Grade, Lut};
 use cinecut_model::text::{FaceChoice, FontFile};
 use cinecut_model::time::{Rate, Time};
 use compile::{Compiler, Fail, collect};
-pub(crate) use compile::{is_layer_op, is_reserved};
+pub(crate) use compile::{is_layer_op, is_reserved, reserved};
 use ir::Inner;
 use run::Cx;
 use std::collections::{BTreeMap, BTreeSet};

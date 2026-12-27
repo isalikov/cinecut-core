@@ -21,7 +21,7 @@ Cinecut Core is a headless video editor driven through MCP (`eval`, `inspect`, `
 
 - Footage may live anywhere the server reads (`--read-root`, the home folder by default); write project files, scripts and exports in the working folder. Never copy sources.
 - Make proxies of 4K/10-bit sources first (`inspect {"q":"proxy","id":…}`); analyse with `watch mode="shots"` and `inspect q=transcript`, and keep what you learn as `annotate(...)` notes — they survive rebuilds.
-- Keep the edit as one script file (`edit.cine`) and run it with `eval {"file":"edit.cine","replace":true}` after every change: the project becomes exactly the script, with nothing stale from earlier runs. Write it so that it stays true when V1 changes: place music, cutaways and titles with `at=start(c) + 0.3s` / `at=end(c) - 1s` so they follow their clip.
+- Keep the edit as one script file (`edit.cine`) and run it with `eval {"file":"edit.cine","replace":true}` after every change: the project becomes exactly the script, with nothing stale from earlier runs. Write it so that it stays true when V1 changes: place music, cutaways and titles with `at=start(c) + 0.3s` / `at=end(c) - 1s` so they follow their clip, and with `at=end() - 3s` to stay near the film's end.
 - Review with `watch target="timeline"` on the part you changed (`from`/`to`, or `mode="frames"` at cut points): only what you watch is rendered. Export the whole film with one `export`; Cinecut splits big renders itself.
 - Sound: `music(..., duck=-12db)` dips beds under speech automatically; `project(loudness=-14)` masters speech or music for the web (see Loudness below).
 
@@ -55,7 +55,7 @@ To correct cues made with `subtitles(from=…)`: `export {"kind":"subtitles","ou
 
 A tool for when the brief asks for a graphic, a look or motion (a lower third, a counter, a colour change), or a shot needs one.
 
-1. Write: `effect NAME(param=default) { … }`, one layer per line: `picture` (the clip), `fill(color)`, `draw("""<svg …>""")`; values follow `t`, `p` (0..1 over the clip), `ease_out(t, 0s, 0.3s)`. A drawing alone: `draw(svg, dur=3s)`.
+1. Write: `effect NAME(param=default) { … }`, one layer per line: `picture` (the clip), `fill(color)`, `draw("""<svg …>""")`; values follow `t`, `p` (0..1 over the clip), `ease_out(t, 0s, 0.3s)`. A drawing alone: `draw(svg, dur=3s)`; `dur=end()` lasts as long as the film, also after later edits.
 2. Look: `watch {"target":"effect:NAME"}` (alone, with its defaults), then the clip, then `"timeline"`.
 3. Check: `inspect {"q":"lint"}` (text size, safe area, empty effects, flashing). Correct and run again.
 

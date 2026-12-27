@@ -22,6 +22,9 @@ use cinecut_model::transcript::{Transcript, find_phrase};
 
 mod effects;
 
+#[cfg(test)]
+pub(crate) use effects::taken_names;
+
 /// The item lists of every audio track.
 fn audio_items(p: &mut Project) -> Vec<&mut Vec<Item>> {
     p.timeline
@@ -168,14 +171,18 @@ pub const FUNCTIONS: &[&str] = &[
     "image",
     "font",
     "import",
+    "min",
+    "max",
 ];
-/// Functions and operations added with drawings and effects: old scripts may use these words as
-/// names of their own values, so they stay allowed as names.
+/// Functions and operations added with drawings and effects (and `min`, `max`): old scripts may
+/// use these words as names of their own values, so they stay allowed as names.
 const NEW_NAMES: &[&str] = &[
     "draw",
     "image",
     "font",
     "import",
+    "min",
+    "max",
     "remove_effects",
     "freeze",
 ];
@@ -183,8 +190,8 @@ const NEW_NAMES: &[&str] = &[
 /// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
 /// starting with a digit, at most 64 bytes, and neither `true`, `false` nor a function or an
 /// operation of Cine-Pipe. The functions that came with drawings and effects (`draw`, `image`,
-/// `font`, `import`, `remove_effects`) and with time maps (`freeze`) may still be names, so
-/// scripts written before them keep working.
+/// `font`, `import`, `remove_effects`), with time maps (`freeze`) and later (`min`, `max`) may
+/// still be names, so scripts written before them keep working.
 pub fn is_assignable(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
@@ -549,7 +556,7 @@ impl Ev<'_> {
             Val::At(_) => {
                 return Err(LangError::new(
                     span,
-                    "start()/end() follow a clip only inside at= (place, music, title); for a fixed time use dur() or a marker",
+                    "start()/end() follow the cut only in at= (place, music, title) and in dur= of draw() and effect clips; for a fixed time use dur() or a marker",
                 ));
             }
             Val::Gap(_) | Val::Transition(..) => {
@@ -907,6 +914,54 @@ impl Ev<'_> {
                 self.p.anchors.remove(id);
             }
         }
+    }
+
+    /// `min(a, b, …)`, `max(list)`: the least or the greatest of times, or of numbers. A
+    /// unitless literal counts as seconds beside times, as in `+`.
+    fn extreme(&self, a: &Args) -> Result<Val, LangError> {
+        let name = a.fname.as_str();
+        a.check(a.pos.len(), &[])?;
+        let usage = || format!("{name}() takes two or more times or numbers, or one list");
+        let items: Vec<(Val, Span)> = match a.pos.as_slice() {
+            [] => return Err(LangError::new(a.span, usage())),
+            [(Val::List(items), sp)] if items.is_empty() => {
+                return Err(LangError::new(*sp, format!("{name}(): the list is empty")));
+            }
+            [(Val::List(items), sp)] => items.iter().map(|v| (v.clone(), *sp)).collect(),
+            [(v, sp)] => {
+                let what = v.kind();
+                return Err(LangError::new(*sp, format!("{}; got one {what}", usage())));
+            }
+            many => many.to_vec(),
+        };
+        let max = name == "max";
+        let times = items.iter().any(|(v, _)| matches!(v, Val::Time(_)));
+        let mut best: Option<Val> = None;
+        for (v, sp) in items {
+            let better = match (&v, &best, times) {
+                (Val::Time(t) | Val::Num(_, Some(t)), Some(Val::Time(b)), true) => {
+                    (t > b) == max && t != b
+                }
+                (Val::Num(n, _), Some(Val::Num(b, _)), false) => (n > b) == max && n != b,
+                (Val::Time(_) | Val::Num(_, Some(_)), None, true) | (Val::Num(..), None, false) => {
+                    true
+                }
+                _ => {
+                    let what = if times { "times" } else { "numbers" };
+                    return Err(LangError::new(
+                        sp,
+                        format!("{name}() compares {what}; this value is a {}", v.kind()),
+                    ));
+                }
+            };
+            if better {
+                best = Some(match v {
+                    Val::Num(_, Some(t)) if times => Val::Time(t),
+                    v => v,
+                });
+            }
+        }
+        best.ok_or_else(|| LangError::new(a.span, usage()))
     }
 
     fn to_num(&self, v: &Val, span: Span, what: &str) -> Result<f64, LangError> {
@@ -1501,14 +1556,29 @@ impl Ev<'_> {
                     },
                 }
             }
+            "min" | "max" => self.extreme(&a),
             "shot" => {
                 a.check(2, &["asset", "n"])?;
                 let (v, sp) = a.req(0, "asset")?;
                 let (n, nsp) = a.req(1, "n")?;
                 self.shot(v, sp, n, nsp)
             }
+            "end" if a.pos.is_empty() && a.kw.is_empty() => {
+                // The end of V1, the length of the film, followed like the end of a clip.
+                Ok(Val::At(Anchor {
+                    clip: String::new(),
+                    end: true,
+                    offset: Time::ZERO,
+                }))
+            }
             "start" | "end" => {
                 a.check(1, &["clip"])?;
+                if a.pos.is_empty() && a.kw.is_empty() {
+                    return Err(LangError::new(
+                        call.span,
+                        "start() takes a named clip on V1, start(c); the film starts at 0s",
+                    ));
+                }
                 let (v, sp) = a.req(0, "clip")?;
                 let Val::Clip(ClipVal { id: Some(id), .. }) = v else {
                     return Err(LangError::new(
@@ -1575,7 +1645,9 @@ impl Ev<'_> {
                 let hint = if PIPE_OPS.contains(&other) {
                     format!(" ('{other}' is a pipe operation: write `x | {other}(...)`)")
                 } else {
-                    suggest(other, FUNCTIONS.iter().copied())
+                    // A misspelt effect is corrected too (effect clips are called like functions).
+                    let effects = self.p.effects.keys().map(String::as_str);
+                    suggest(other, FUNCTIONS.iter().copied().chain(effects))
                 };
                 Err(LangError::new(
                     span,
@@ -1955,7 +2027,8 @@ impl Ev<'_> {
                         " ('{other}' works on the layers of an effect: effect name() {{ picture | {other}(...) }}, then x | name())"
                     )
                 } else {
-                    suggest(other, PIPE_OPS.iter().copied())
+                    let effects = self.p.effects.keys().map(String::as_str);
+                    suggest(other, PIPE_OPS.iter().copied().chain(effects))
                 };
                 Err(LangError::new(
                     span,

@@ -111,6 +111,7 @@ fn drawn(svg: &str, effects: &[(&str, &str)], frames: i64) -> Paint {
             fonts: BTreeMap::new(),
         },
         args: BTreeMap::new(),
+        follows: None,
     });
     p
 }

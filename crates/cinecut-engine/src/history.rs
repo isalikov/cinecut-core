@@ -8,12 +8,32 @@
 //! The index is rewritten after every change (atomically, after any new state files); states
 //! no index entry refers to are removed. Beyond the size cap the oldest history goes first
 //! (`Session::forget_oldest`). Projects without a file keep their history in memory only.
+//!
+//! The last export of the whole film is noted beside them (`export.json`: its file, the
+//! fingerprint of that file and the state it shows), so that a new process can say whether it
+//! is fresh. The note is never taken on trust: the file is fingerprinted again whenever its state
+//! is told. Without the note (deleted with the folder) no export is known.
 
-use crate::Engine;
 use crate::fs::write_atomic;
+use crate::{Artifact, Engine};
 use cinecut_model::Project;
 use cinecut_model::history::{HISTORY_FORMAT, HISTORY_VERSION, HistoryIndex};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+const EXPORT_FORMAT: &str = "cinecut-export";
+
+/// `export.json`: the last export of the whole film.
+#[derive(Debug, Serialize, Deserialize)]
+struct ExportNote {
+    format: String,
+    path: PathBuf,
+    /// `probe::fingerprint` of the file as it was written.
+    fingerprint: String,
+    /// The state it shows (`Project::content_id`) and its revision.
+    content_id: String,
+    rev: u64,
+}
 
 /// Largest total size of the stored states (the project file itself not counted).
 pub const HISTORY_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -128,6 +148,57 @@ impl Engine {
             ));
         }
         Some(line)
+    }
+
+    /// Note the last export beside the bound project file. A note that cannot be written only
+    /// leaves a new process without it, so a failure is not an error of the export.
+    pub(crate) fn persist_export(&self) {
+        let (Some(project), Some(a)) = (&self.project_path, &self.export) else {
+            return;
+        };
+        let Some(fingerprint) = a.fingerprint.clone() else {
+            return;
+        };
+        let note = ExportNote {
+            format: EXPORT_FORMAT.into(),
+            path: a.path.clone(),
+            fingerprint,
+            content_id: a.content_id.clone(),
+            rev: a.rev,
+        };
+        let dir = sidecar(project);
+        if let Ok(text) = serde_json::to_string_pretty(&note)
+            && std::fs::create_dir_all(&dir).is_ok()
+        {
+            let _ = write_atomic(&dir.join("export.json"), text.as_bytes());
+        }
+    }
+
+    /// The export noted beside the bound project file, if any (its file is checked whenever its
+    /// state is told, not here). A note that names a file outside the allowed roots is not
+    /// followed: it may have come with a project somebody else made.
+    pub(crate) fn load_export(&mut self) {
+        let Some(project) = &self.project_path else {
+            return;
+        };
+        let note = std::fs::read_to_string(sidecar(project).join("export.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<ExportNote>(&t).ok())
+            .filter(|n| n.format == EXPORT_FORMAT)
+            .filter(|n| {
+                let ext = n.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let (path, ext) = (n.path.to_string_lossy(), ext.to_ascii_lowercase());
+                self.fs.output(Path::new("/"), &path, &[&ext], &[]).is_ok()
+            });
+        if let Some(n) = note {
+            self.export = Some(Artifact {
+                path: n.path,
+                content_id: n.content_id,
+                rev: n.rev,
+                fingerprint: Some(n.fingerprint),
+                report: None,
+            });
+        }
     }
 
     /// Where the history is kept, for `tx status`.

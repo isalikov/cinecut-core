@@ -94,7 +94,113 @@ timeline(r1, b1)
     // Revise: the export becomes stale.
     let r = e.eval("b1 = blue | trim(2s, 3s)", &EvalOpts::default(), &c);
     assert!(r.ok && r.text.contains("diff: ~b1"), "{}", r.text);
-    assert!(r.text.contains("export: stale (rev 1)"), "{}", r.text);
+    assert!(
+        r.text.contains("export: stale (out.mp4, rev 1)"),
+        "{}",
+        r.text
+    );
+}
+
+fn status(e: &mut Engine) -> String {
+    let r = e.inspect(
+        &InspectReq {
+            q: Some("status".into()),
+            ..Default::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+    r.text
+}
+
+/// The status of the export is what the disk shows: after a restart, after the edit changed
+/// and back, and once the file is deleted or replaced. The preview of the current state is found
+/// in the cache by a new process too.
+#[test]
+fn export_state_is_told_from_the_disk() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("export-state");
+    let c = CancelToken::new();
+    let final_out = |e: &mut Engine| {
+        let r = e.export(
+            &ExportReq {
+                kind: Some("final".into()),
+                out: Some("out.mp4".into()),
+                ..Default::default()
+            },
+            &c,
+        );
+        assert!(r.ok, "{}", r.text);
+    };
+    let script = "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nr1 = red | trim(1s, 2s)\ntimeline(r1)";
+    {
+        let mut e = engine(&dir, Some("edit.cinecut"));
+        assert!(e.eval(script, &EvalOpts::default(), &c).ok);
+        final_out(&mut e);
+        let r = e.export(
+            &ExportReq {
+                kind: Some("preview".into()),
+                ..Default::default()
+            },
+            &c,
+        );
+        assert!(r.ok, "{}", r.text);
+        assert!(status(&mut e).contains("export: fresh (out.mp4)"));
+    }
+    // A new process: the export noted beside the project, the preview found in the cache.
+    let mut e = engine(&dir, Some("edit.cinecut"));
+    let s = status(&mut e);
+    assert!(s.contains("export: fresh (out.mp4)"), "{s}");
+    assert!(s.contains("preview: fresh ("), "{s}");
+    let r = e.eval("r1 = red | trim(1s, 1.5s)", &EvalOpts::default(), &c);
+    assert!(
+        r.text.contains("export: stale (out.mp4, rev 1)"),
+        "{}",
+        r.text
+    );
+    drop(e);
+    let mut e = engine(&dir, Some("edit.cinecut"));
+    assert!(status(&mut e).contains("export: stale (out.mp4, rev 1)"));
+    assert!(
+        e.tx("undo", None, None)
+            .text
+            .contains("export: fresh (out.mp4)")
+    );
+    // Deleted, then replaced by another file: no export any more, in this process and the next.
+    std::fs::remove_file(dir.join("out.mp4")).unwrap();
+    assert!(status(&mut e).contains("export: none (out.mp4 is gone)"));
+    final_out(&mut e);
+    std::fs::copy(dir.join("blue.mp4"), dir.join("out.mp4")).unwrap();
+    let s = status(&mut e);
+    assert!(
+        s.contains("export: none (out.mp4 changed after it was written)"),
+        "{s}"
+    );
+    drop(e);
+    let mut e = engine(&dir, Some("edit.cinecut"));
+    let s = status(&mut e);
+    assert!(
+        s.contains("export: none (out.mp4 changed after it was written)"),
+        "{s}"
+    );
+    // The project file's bytes do not depend on the export.
+    let before = std::fs::read(dir.join("edit.cinecut")).unwrap();
+    final_out(&mut e);
+    assert_eq!(std::fs::read(dir.join("edit.cinecut")).unwrap(), before);
+    assert!(status(&mut e).contains("export: fresh (out.mp4)"));
+    drop(e);
+    // A note that names a file outside the allowed roots is not followed.
+    let note = dir.join("edit.cinecut.history/export.json");
+    let text = std::fs::read_to_string(&note).unwrap();
+    let inside = dir.canonicalize().unwrap().join("out.mp4");
+    let moved = text.replace(&inside.display().to_string(), "/etc/hosts.mp4");
+    assert_ne!(text, moved);
+    std::fs::write(&note, moved).unwrap();
+    let mut e = engine(&dir, Some("edit.cinecut"));
+    let s = status(&mut e);
+    assert!(s.contains("export: none") && !s.contains("hosts"), "{s}");
 }
 
 #[test]

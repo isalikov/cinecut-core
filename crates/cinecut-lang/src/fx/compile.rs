@@ -68,6 +68,18 @@ pub(crate) fn is_reserved(name: &str) -> bool {
         || is_layer_op(name)
 }
 
+/// Every name `is_reserved` refuses, sorted.
+pub(crate) fn reserved() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = (BUILTIN.iter().chain(WORDS).copied())
+        .chain(["effect", "draw", "fill"])
+        .chain(funcs::names())
+        .chain(OPS.iter().map(|s| s.name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// Whether `name` is an operation on layers.
 pub(crate) fn is_layer_op(name: &str) -> bool {
     OPS.iter().any(|s| s.name == name)
@@ -413,13 +425,15 @@ impl<'a> Compiler<'a> {
                     .map_err(|e| e.about(&s.name));
             }
         }
+        // The one layer is the drawing as a whole: no place in it (what the renderer reports
+        // about no element of it says so).
         let layer = LayerDef {
             src: Src::Draw {
                 tpl,
                 names: Vec::new(),
             },
             ops: Vec::new(),
-            pos: self.pos(Span::new(1, 1)),
+            pos: self.pos(Span::default()),
         };
         self.unused()?;
         let kinds = vec![None; params.len()];

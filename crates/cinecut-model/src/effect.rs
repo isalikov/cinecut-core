@@ -137,6 +137,11 @@ pub struct Drawing {
     /// The values given to the template or effect.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub args: BTreeMap<String, FxValue>,
+    /// A length given as a time that follows the cut (`dur=end()`, `dur=end(c) - 1s`): after
+    /// every edit, clips that show the whole drawing get one of the length it gives then
+    /// (`Project::follow_anchors`). Omitted when the length is fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<crate::project::Anchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,6 +386,7 @@ mod tests {
                 fonts: BTreeMap::new(),
             },
             args: BTreeMap::new(),
+            follows: None,
         };
         let json = serde_json::to_string(&d).unwrap();
         assert_eq!(json, r#"{"source":{"type":"svg","text":"<svg/>"}}"#);
@@ -390,6 +396,7 @@ mod tests {
                 name: "card".into(),
             },
             args: [("title".to_string(), FxValue::Text("Day two".into()))].into(),
+            follows: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert_eq!(

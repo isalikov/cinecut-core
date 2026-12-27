@@ -64,6 +64,11 @@ pub(crate) fn parse(svg: &str) -> Result<Document<'_>, Fault> {
             "the drawing is empty: it needs an <svg> element".to_string(),
         ));
     }
+    parse_unlimited(svg)
+}
+
+/// [`parse`] without the limit of bytes, for a probe of a drawing that passed it (`probe.rs`).
+pub(crate) fn parse_unlimited(svg: &str) -> Result<Document<'_>, Fault> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
         nodes_limit: limits::XML_NODES as u32,

@@ -185,10 +185,10 @@ effect progress(color="#f5c400") {
 one = talk | trim(0s, 3s)
 two = talk | trim(4s, 7s)
 timeline(one, two)
-bar = place(progress(dur=end(two)), at=0s, track="V3")
+bar = place(progress(dur=end()), at=0s, track="V3")
 ```
 
-`end(two)` is where the film ends: the bar runs across the cut from `one` to `two`.
+`end()` is the end of the film: the bar runs across the cut from `one` to `two`, and keeps the film's length through later edits (`two = talk | trim(4s, 9s)` makes it two seconds longer) as long as it is not trimmed itself. `end(two) - 1s` would follow the end of `two` the same way.
 
 ### Two cameras side by side
 
@@ -242,7 +242,7 @@ c = talk | trim(6s, 8s) | inset(size=0.7) | glitch(amount=0.5)
 d = talk | trim(0s, 2s) | side_by_side(right=cam | trim(2s, 4s))
 timeline(a, b, c, reveal(dur=0.5s), d)
 who = place(lower_third(name="Ann Lee", role="Director", dur=3s), at=1s, track="V2")
-bar = place(progress(dur=end(d)), at=0s, track="V3")
+bar = place(progress(dur=end()), at=0s, track="V3")
 ```
 
 To share a pack, keep it in a folder the server may read (`--read-root`) and import it by its path; paths inside it are relative to it. A project stores each definition's text, so a changed pack changes an edit only when its `import` runs again.

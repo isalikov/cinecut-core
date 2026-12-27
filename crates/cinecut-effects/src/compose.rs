@@ -893,6 +893,7 @@ mod tests {
                     fonts: BTreeMap::new(),
                 },
                 args: BTreeMap::new(),
+                follows: None,
             }),
             fx: Vec::new(),
             effects: BTreeMap::new(),

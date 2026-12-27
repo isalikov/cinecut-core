@@ -902,14 +902,16 @@ impl Engine {
                     .filter(|c| &c.asset == id)
                     .map(|c| c.id.as_str())
                     .collect();
-                return Err(format!(
-                    "drawing '{id}' shows clips: watch a clip of it ({})",
-                    if clips.is_empty() {
-                        "it has none".to_string()
-                    } else {
+                // Shown clips are drawn as a clip of the drawing has them: watch one.
+                return Err(match clips.first() {
+                    Some(first) => format!(
+                        "drawing '{id}' shows clips, so it is watched as a clip of it: target=\"{first}\" (its clips: {})",
                         clips.join(", ")
-                    }
-                ));
+                    ),
+                    None => format!(
+                        "drawing '{id}' shows clips, so it is watched as a clip of it, and it has none: name one, x = {id} | trim(0s), then target=\"x\""
+                    ),
+                });
             };
             for (k, img) in images.into_iter().enumerate() {
                 frames[k] = Some(img);
