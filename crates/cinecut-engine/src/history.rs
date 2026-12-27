@@ -10,12 +10,12 @@
 //! (`Session::forget_oldest`). Projects without a file keep their history in memory only.
 //!
 //! The last export of the whole film is noted beside them (`export.json`: its file, the
-//! fingerprint of that file and the state it shows), so that a new process can say whether it
-//! is fresh. The note is never taken on trust: the file is fingerprinted again whenever its state
+//! fingerprint of that file, the state it shows and the renderer that made it), so that a new
+//! process can say whether it is fresh. The note is never taken on trust: the file is fingerprinted again whenever its state
 //! is told. Without the note (deleted with the folder) no export is known.
 
 use crate::fs::write_atomic;
-use crate::{Artifact, Engine};
+use crate::{Artifact, Engine, Renderer};
 use cinecut_model::Project;
 use cinecut_model::history::{HISTORY_FORMAT, HISTORY_VERSION, HistoryIndex};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ struct ExportNote {
     /// The state it shows (`Project::content_id`) and its revision.
     content_id: String,
     rev: u64,
+    /// The renderer that made it (0: a build that did not note it).
+    #[serde(default)]
+    renderer: Renderer,
 }
 
 /// Largest total size of the stored states (the project file itself not counted).
@@ -165,6 +168,7 @@ impl Engine {
             fingerprint,
             content_id: a.content_id.clone(),
             rev: a.rev,
+            renderer: a.renderer,
         };
         let dir = sidecar(project);
         if let Ok(text) = serde_json::to_string_pretty(&note)
@@ -196,6 +200,7 @@ impl Engine {
                 content_id: n.content_id,
                 rev: n.rev,
                 fingerprint: Some(n.fingerprint),
+                renderer: n.renderer,
                 report: None,
             });
         }

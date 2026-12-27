@@ -886,6 +886,8 @@ transparency from any tool still goes in through `place()`.
   encoder the FFmpeg lacks is left out with a line (`CINECUT_EXPECT_ENCODERS=1` in CI on Linux
   makes it a failure). `ENTRIES_VERSION` 3, `RENDER_VERSION` 5. Not changed: Matroska's whole
   milliseconds (P13.2).
+  Then, decision D59: the note of an export names the renderer, so one made before a fix is
+  told as stale; previews in the cache are kept under 2 GiB.
 - [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),

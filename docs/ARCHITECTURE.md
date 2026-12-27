@@ -84,7 +84,7 @@ Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times, 
 
 - `Session` holds `Arc<Project>` snapshots; a snapshot is a pointer copy, a transaction clones once.
 - `rev` is monotonic per session and persisted in the project file (`saved_rev`).
-- `content_id` (FNV-1a over canonical JSON, excluding `saved_rev`) identifies content: previews/exports are fresh when their content id equals the current one, so undo back to a rendered state makes its preview fresh again.
+- `content_id` (FNV-1a over canonical JSON, excluding `saved_rev`) identifies content: previews/exports are fresh when their content id equals the current one and no older renderer made them (D59), so undo back to a rendered state makes its preview fresh again.
 
 ## Limits (bounded resources)
 

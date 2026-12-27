@@ -282,6 +282,6 @@ edit.cinecut.history/export.json         { "format": "cinecut-export", "path": "
                                            "content_id": "<content id>", "rev": 7 }
 ```
 
-`export.json` notes the last whole final export (written after it, and when the project is saved under another name), so that `export: fresh | stale | none (…)` in a new session is as true as in the one that exported: the file is fingerprinted again whenever the line is written. Losing it loses only that line.
+`export.json` notes the last whole final export (written after it, and when the project is saved under another name), so that `export: fresh | stale | none (…)` in a new session is as true as in the one that exported: the file is fingerprinted again whenever the line is written. It also names the version of the renderer that made the file, so that an export made before a fix of the renderer is told as stale. Losing it loses only that line.
 
 The index is rewritten after every change and every `tx` action (states first, atomically); states no entry refers to are deleted. The stored states are capped at 64 MiB: beyond it the oldest undo states go first, then redo states, then the oldest checkpoints (undo depth is 200 and checkpoints 64 in any case). When the project file no longer matches `current` (it was changed outside Cinecut), only the checkpoints are restored. Projects without a file keep their history in memory.

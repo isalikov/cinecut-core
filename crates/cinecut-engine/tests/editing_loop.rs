@@ -191,9 +191,26 @@ fn export_state_is_told_from_the_disk() {
     assert_eq!(std::fs::read(dir.join("edit.cinecut")).unwrap(), before);
     assert!(status(&mut e).contains("export: fresh (out.mp4)"));
     drop(e);
-    // A note that names a file outside the allowed roots is not followed.
+    // An export made before a fix of the renderer is stale, and so is one whose note does not
+    // say what made it; a fix of drawings does not concern a film without any.
     let note = dir.join("edit.cinecut.history/export.json");
     let text = std::fs::read_to_string(&note).unwrap();
+    let noted = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut n: serde_json::Value = serde_json::from_str(&text).unwrap();
+        change(&mut n);
+        std::fs::write(&note, n.to_string()).unwrap();
+        status(&mut engine(&dir, Some("edit.cinecut")))
+    };
+    let before = "export: stale (out.mp4, made before a fix of the renderer)";
+    let s = noted(&|n| n["renderer"]["render"] = json!(1));
+    assert!(s.contains(before), "{s}");
+    let s = noted(&|n| {
+        n.as_object_mut().unwrap().remove("renderer").unwrap();
+    });
+    assert!(s.contains(before), "{s}");
+    let s = noted(&|n| n["renderer"]["drawings"] = json!(0));
+    assert!(s.contains("export: fresh (out.mp4)"), "{s}");
+    // A note that names a file outside the allowed roots is not followed.
     let inside = dir.canonicalize().unwrap().join("out.mp4");
     let moved = text.replace(&inside.display().to_string(), "/etc/hosts.mp4");
     assert_ne!(text, moved);
@@ -201,6 +218,48 @@ fn export_state_is_told_from_the_disk() {
     let mut e = engine(&dir, Some("edit.cinecut"));
     let s = status(&mut e);
     assert!(s.contains("export: none") && !s.contains("hosts"), "{s}");
+}
+
+/// The previews folder has a limit: an older state's preview makes room for a new one, the
+/// current state's stays however little room there is, and the older state is rendered again
+/// when it is back.
+#[test]
+fn old_previews_make_room_for_new_ones() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("preview-room");
+    let c = CancelToken::new();
+    let mut e = engine(&dir, None);
+    e.set_preview_cache_limit(1);
+    let preview = |e: &mut Engine, end: &str| -> std::path::PathBuf {
+        let script = format!(
+            "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nr1 = red | trim(1s, {end})\ntimeline(r1)"
+        );
+        assert!(e.eval(&script, &EvalOpts::default(), &c).ok);
+        let r = e.export(
+            &ExportReq {
+                kind: Some("preview".into()),
+                ..Default::default()
+            },
+            &c,
+        );
+        assert!(r.ok && r.text.contains("preview: fresh ("), "{}", r.text);
+        r.data["path"].as_str().unwrap().into()
+    };
+    let first = preview(&mut e, "1.5s");
+    let second = preview(&mut e, "1.8s");
+    // Both were used just now.
+    assert!(first.is_file() && second.is_file());
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for f in [&first, &second] {
+        let f = std::fs::File::options().append(true).open(f).unwrap();
+        f.set_modified(hours_ago).unwrap();
+    }
+    let third = preview(&mut e, "2s");
+    assert!(!first.is_file() && !second.is_file() && third.is_file());
+    assert_eq!(preview(&mut e, "1.5s"), first);
+    assert!(first.is_file());
 }
 
 #[test]

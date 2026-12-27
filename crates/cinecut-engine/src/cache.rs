@@ -12,7 +12,8 @@
 //! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
 //! <cache>/v1/media/<fingerprint>/hearing-v<N>-<model key>-<from>-<to>.json   checked speech of a range (flicks)
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>_<look>.ppm  extracted frames
-//! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
+//! <cache>/v1/previews/<content_id>-g<N>.mp4              timeline previews by project state and
+//!                                                        renderer version, up to a total size
 //! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
 //!                                                        stage) / loudness of a full render
 //! ```
@@ -30,7 +31,7 @@ use cinecut_perception::image::Image;
 use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Integrated loudness (`None` when silent or too short) and sample peak of a sound mix.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -79,6 +80,9 @@ const ENTRIES_VERSION: u32 = 3;
 /// Version of the cached `Clock`s of sources and their proxies (the time base of their video and
 /// their start, per FFmpeg major version, whose demuxers report them).
 const CLOCK_VERSION: u32 = 1;
+
+/// A preview used within this time is never removed to make room.
+const PREVIEW_IN_USE: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 struct ProbeEntry {
@@ -411,6 +415,55 @@ impl Cache {
             .collect();
         (self.root.join("previews")).join(format!("{safe}-{}.mp4", self.render_tag))
     }
+
+    /// Whether the preview `path` is in the cache; marks it as just used.
+    pub fn use_preview(&self, path: &Path) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        if let Ok(f) = std::fs::File::options().append(true).open(path) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        true
+    }
+
+    /// Remove the least recently used previews while the folder is larger than `cap` bytes, and
+    /// unfinished files of renders that were killed. Previews of `content_id` made by this
+    /// renderer stay, and so does everything used within the last hour: the call at work, another
+    /// process or a person may be reading it.
+    pub fn trim_previews(&self, content_id: &str, cap: u64) {
+        let Ok(entries) = std::fs::read_dir(self.root.join("previews")) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let current = format!("-{}.mp4", self.render_tag);
+        let (mut total, mut old) = (0u64, Vec::new());
+        for e in entries.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if !m.is_file() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let used = m.modified().unwrap_or(now);
+            let resting = now.duration_since(used).is_ok_and(|d| d > PREVIEW_IN_USE);
+            if resting && name.ends_with(".part.mp4") && std::fs::remove_file(e.path()).is_ok() {
+                continue;
+            }
+            total += m.len();
+            if resting && !(name.starts_with(content_id) && name.ends_with(&current)) {
+                old.push((used, m.len(), e.path()));
+            }
+        }
+        old.sort();
+        for (_, len, path) in old {
+            if total <= cap {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total -= len;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -477,6 +530,64 @@ mod tests {
                 "{kind} of the older renderer"
             );
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn previews_make_room_oldest_first_and_never_the_current_state() {
+        let d = std::env::temp_dir().join(format!("cinecut-previews-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let c = Cache::new(d.clone(), "9.0.2");
+        let old = c
+            .clone()
+            .with_render_version(cinecut_media::render::RENDER_VERSION - 1);
+        let hours = |h: u64| SystemTime::now() - Duration::from_secs(h * 3600);
+        let put = |path: PathBuf, used: SystemTime| {
+            std::fs::write(&path, [0u8; 100]).unwrap();
+            let f = std::fs::File::options().append(true).open(&path).unwrap();
+            f.set_modified(used).unwrap();
+            path
+        };
+        let a = put(c.preview_path("aaaa").unwrap(), hours(9));
+        let a_range = put(c.preview_file("aaaar3x9"), hours(8));
+        let a_before_a_fix = put(old.preview_file("aaaa"), hours(7));
+        let b = put(c.preview_file("bbbb"), hours(6));
+        let e = put(c.preview_file("eeee"), hours(5));
+        let fresh = put(c.preview_file("ffff"), SystemTime::now());
+        let killed = put(d.join("v1/previews/.bbbb.mp4.77-5.part.mp4"), hours(4));
+        let at_work = put(
+            d.join("v1/previews/.cccc.mp4.78-6.part.mp4"),
+            SystemTime::now(),
+        );
+        let left = || {
+            [
+                &a,
+                &a_range,
+                &a_before_a_fix,
+                &b,
+                &e,
+                &fresh,
+                &killed,
+                &at_work,
+            ]
+            .map(|p| p.is_file())
+        };
+        // Room for all but one: the oldest that is not of the current state goes, and the file
+        // of a killed render whatever the size.
+        c.trim_previews("aaaa", 600);
+        assert_eq!(left(), [true, true, false, true, true, true, false, true]);
+        // Used again: the other one is the oldest now.
+        assert!(c.use_preview(&b) && !c.use_preview(&killed));
+        c.trim_previews("aaaa", 500);
+        assert_eq!(left(), [true, true, false, true, false, true, false, true]);
+        // No room at all: the current state's and those in use stay.
+        c.trim_previews("aaaa", 0);
+        assert_eq!(left(), [true, true, false, true, false, true, false, true]);
+        c.trim_previews("dddd", 0);
+        assert_eq!(
+            left(),
+            [false, false, false, true, false, true, false, true]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

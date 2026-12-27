@@ -152,7 +152,33 @@ struct Artifact {
     /// Fingerprint of the file as it was written (`probe::fingerprint`): a file at `path` that
     /// no longer has it is no longer this render.
     fingerprint: Option<String>,
+    renderer: Renderer,
     report: Option<RenderReport>,
+}
+
+/// The versions of what makes a render: both are raised when the same project gives another
+/// picture or sound (a fix), so an older render may not show what this build would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+struct Renderer {
+    /// `render::RENDER_VERSION`.
+    #[serde(default)]
+    render: u32,
+    /// `cinecut_effects::RENDERER_VERSION`, for films with drawings and effects.
+    #[serde(default)]
+    drawings: u32,
+}
+
+impl Renderer {
+    const NOW: Renderer = Renderer {
+        render: render::RENDER_VERSION,
+        drawings: cinecut_effects::RENDERER_VERSION,
+    };
+
+    /// Whether what it made of `p` may differ from what this build makes of it.
+    fn is_older(self, p: &Project) -> bool {
+        self.render < Self::NOW.render
+            || (self.drawings < Self::NOW.drawings && p.clips.values().any(|c| p.is_painted(c)))
+    }
 }
 
 impl Artifact {
@@ -163,6 +189,7 @@ impl Artifact {
             content_id,
             rev,
             fingerprint: cinecut_media::probe::fingerprint(path).ok(),
+            renderer: Renderer::NOW,
             report,
         }
     }
@@ -206,6 +233,8 @@ pub struct Engine {
     render_inputs: usize,
     /// Size cap of the preview part cache (`PART_CACHE_BYTES` unless a test lowers it).
     part_cache_bytes: u64,
+    /// Size cap of the previews folder (`PREVIEW_CACHE_BYTES` unless a test lowers it).
+    preview_cache_bytes: u64,
     /// Room the painted pictures of one part may take at once (`MAX_PAINTED_BYTES` unless a
     /// test lowers it); longer parts are split.
     painted_part_bytes: u64,
@@ -279,6 +308,10 @@ pub(crate) fn analysis_key(a: &Asset) -> &'static str {
 /// are removed.
 pub const PART_CACHE_BYTES: u64 = 2 << 30;
 
+/// Size of the previews folder (`<cache>/previews`) above which the least recently used previews
+/// are removed: never one of the current state, nor one used within the last hour.
+pub const PREVIEW_CACHE_BYTES: u64 = 2 << 30;
+
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine, String> {
         let (backend, backend_err) = match Backend::detect() {
@@ -340,6 +373,7 @@ impl Engine {
             history_cap: history::HISTORY_MAX_BYTES,
             render_inputs: default_render_inputs(),
             part_cache_bytes: PART_CACHE_BYTES,
+            preview_cache_bytes: PREVIEW_CACHE_BYTES,
             painted_part_bytes: cinecut_media::painted::MAX_PAINTED_BYTES,
             shelf: fx::Shelf::new(),
             compiled: fx::Compiled::default(),
@@ -407,6 +441,7 @@ impl Engine {
             history_cap: self.history_cap,
             render_inputs: self.render_inputs,
             part_cache_bytes: self.part_cache_bytes,
+            preview_cache_bytes: self.preview_cache_bytes,
             painted_part_bytes: self.painted_part_bytes,
             shelf: self.shelf.clone(),
             compiled: self.compiled.clone(),
@@ -425,6 +460,12 @@ impl Engine {
     /// removed (tests lower it).
     pub fn set_part_cache_limit(&mut self, bytes: u64) {
         self.part_cache_bytes = bytes;
+    }
+
+    /// Size cap of the previews folder, above which the least recently used previews are removed
+    /// (tests lower it).
+    pub fn set_preview_cache_limit(&mut self, bytes: u64) {
+        self.preview_cache_bytes = bytes;
     }
 
     /// Room the painted pictures of one render part may take at once, above which a render is
@@ -875,7 +916,8 @@ impl Engine {
     /// `preview: … | export: …`: whether the last whole preview and export show the current
     /// state. Told from the disk every time, never from memory alone: a file deleted or replaced
     /// since is no render of anything, and a preview of this state in the cache is fresh
-    /// whichever process made it.
+    /// whichever process made it. An export made by an older renderer is stale: a fix since may
+    /// show in it.
     fn sync_line(&self) -> String {
         let cid = self.project().content_id();
         let there = |a: &Option<Artifact>| a.clone().filter(|a| a.still_there().is_ok());
@@ -890,6 +932,10 @@ impl Engine {
             None => "none".to_string(),
             Some(a) => match a.still_there() {
                 Err(what) => format!("none ({} {what})", a.file_name()),
+                Ok(()) if a.content_id == cid && a.renderer.is_older(self.project()) => format!(
+                    "stale ({}, made before a fix of the renderer)",
+                    a.file_name()
+                ),
                 Ok(()) if a.content_id == cid => format!("fresh ({})", a.file_name()),
                 Ok(()) => format!("stale ({}, rev {})", a.file_name(), a.rev),
             },
@@ -1563,6 +1609,9 @@ impl Engine {
                 }
             }
         }
+        if profile == Profile::Preview {
+            (self.cache).trim_previews(&snapshot.content_id(), self.preview_cache_bytes);
+        }
         Ok(report)
     }
 
@@ -1632,7 +1681,7 @@ impl Engine {
     ) -> Result<(PathBuf, bool), String> {
         let key = self.preview_key(range);
         let path = self.cache.preview_path(&key)?;
-        if path.is_file() {
+        if self.cache.use_preview(&path) {
             if range.is_none()
                 && self
                     .preview
