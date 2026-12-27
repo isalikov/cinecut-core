@@ -125,7 +125,23 @@ fn recipes() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
         ("g48.flv", with(&x264, &["-g", "48", "-c:a", "aac"]), None),
         (
             "pipe.mkv",
-            with(&x264, &["-g", "250", "-c:a", "aac"]),
+            // Its sound starts before 0, as in every such file FFmpeg 6 writes, and its picture
+            // after.
+            with(
+                &x264,
+                &[
+                    "-g",
+                    "250",
+                    "-c:a",
+                    "aac",
+                    "-vf",
+                    "setpts=PTS+1",
+                    "-output_ts_offset",
+                    "-0.021",
+                    "-avoid_negative_ts",
+                    "disabled",
+                ],
+            ),
             Some("matroska"),
         ),
         (
@@ -244,12 +260,6 @@ impl Decoded {
             .unwrap();
         assert!(out.status.success());
         let text = String::from_utf8(out.stdout).unwrap();
-        let field = |line: &str, k: &str| -> String {
-            (line.split('|'))
-                .find_map(|f| f.strip_prefix(k)?.strip_prefix('='))
-                .unwrap()
-                .to_string()
-        };
         let (mut start, mut tb, mut ts) = (0i64, (1i128, 1i128), Vec::new());
         for line in text.lines() {
             if line.starts_with("frame") {
@@ -307,10 +317,24 @@ impl Decoded {
     }
 }
 
-/// `1.458667` as microseconds.
+/// `1.458667` or `-0.021` as microseconds.
 fn micros(s: &str) -> i64 {
+    let (sign, s) = match s.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, s),
+    };
     let (int, frac) = s.split_once('.').unwrap_or((s, ""));
-    int.parse::<i64>().unwrap() * 1_000_000 + format!("{frac:0<6}")[..6].parse::<i64>().unwrap()
+    let us = format!("{frac:0<6}")[..6].parse::<i64>().unwrap();
+    sign * (int.parse::<i64>().unwrap() * 1_000_000 + us)
+}
+
+/// The value of `key` in a line of `ffprobe -of compact` (FFmpeg 6 lists a frame's side data
+/// after what was asked for).
+fn field(line: &str, key: &str) -> String {
+    (line.split('|'))
+        .find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
+        .unwrap()
+        .to_string()
 }
 
 /// Microseconds as Cine-Pipe seconds.
@@ -1223,15 +1247,16 @@ fn shots_of_footage_that_starts_late_are_where_their_frames_are() {
             .unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         // (The last frame of MPEG-2 in MPEG-PS comes without a time.)
-        let value = |line: &str| {
-            Some(line.rsplit('=').next()?)
-                .filter(|v| *v != "N/A")
-                .map(micros)
+        let value = |line: &str, key: &str| {
+            Some(field(line, key))
+                .filter(|v| v != "N/A")
+                .map(|v| micros(&v))
         };
         let times: Vec<Option<i64>> = (text.lines().filter(|l| l.starts_with("frame")))
-            .map(value)
+            .map(|l| value(l, "best_effort_timestamp_time"))
             .collect();
-        let start = value(text.lines().find(|l| l.starts_with("format")).unwrap()).unwrap();
+        let format = text.lines().find(|l| l.starts_with("format")).unwrap();
+        let start = value(format, "start_time").unwrap();
         let want: Vec<i64> = [75, 125]
             .iter()
             .map(|&j| times[j].unwrap() - start)
