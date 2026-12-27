@@ -84,6 +84,10 @@ pub struct RenderPlan {
     /// Where to start reading the sources FFmpeg does not seek exactly, by path (D57). `plan()`
     /// leaves it empty; the engine fills it from what it learnt of those sources' packets.
     pub entries: BTreeMap<String, std::sync::Arc<crate::entry::Entries>>,
+    /// The clocks of the sources whose frames graphs time exactly, by path (D58): those whose
+    /// time base is coarse (`Clock::coarse`), and the proxies that stand for them. `plan()` leaves
+    /// it empty; the engine fills it.
+    pub clocks: BTreeMap<String, crate::entry::Clock>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1045,6 +1049,14 @@ impl RenderPlan {
     /// The paths of the sources it reads: footage of segments, overlays and audio layers, and of
     /// the clips their pictures show (`entries` are wanted for these).
     pub fn sources(&self) -> BTreeSet<&str> {
+        let mut out = self.picture_sources();
+        out.extend(self.audio_layers.iter().map(|l| l.path.as_str()));
+        out
+    }
+
+    /// The paths of the sources whose pictures it may read: `sources` but those only heard
+    /// (`clocks` are wanted for these).
+    pub fn picture_sources(&self) -> BTreeSet<&str> {
         fn paint<'a>(p: &'a Paint, out: &mut BTreeSet<&'a str>) {
             out.extend(p.inputs.iter().map(|i| i.path.as_str()));
             for c in &p.clips {
@@ -1058,7 +1070,6 @@ impl RenderPlan {
             }
         }
         out.extend(self.overlays.iter().map(|o| o.path.as_str()));
-        out.extend(self.audio_layers.iter().map(|l| l.path.as_str()));
         for p in self.paints() {
             paint(p, &mut out);
         }
@@ -1577,6 +1588,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         look: s.look.clone(),
         content_id: project.content_id(),
         entries: BTreeMap::new(),
+        clocks: BTreeMap::new(),
     })
 }
 

@@ -21,7 +21,7 @@ use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use crate::stretched::{self, Of, StretchedFiles};
-use cinecut_model::entry::Entries;
+use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
@@ -174,7 +174,9 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// and parts (P12.9b).
 /// 3: sources FFmpeg does not seek exactly (MPEG-TS, MPEG-PS, Ogg) read from a key frame before
 /// the time or from their start, not from where a seek landed (D57).
-pub const RENDER_VERSION: u32 = 3;
+/// 4: the frames of sources whose time base is coarser than 1/600 s (AVI, MXF, Ogg Theora, MP4
+/// written with the frame rate as its time scale) timed exactly (D58).
+pub const RENDER_VERSION: u32 = 4;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -188,13 +190,15 @@ pub(crate) fn seek_point(at: Time) -> (Time, Time) {
 /// rate (`Seek::Kept`) is read through the graph from its in point, but from later; the frames of
 /// that graph before those kept are dropped there, where they cost least (D56). A source read as
 /// its entries say starts elsewhere than the seek point, and its chains first count timestamps
-/// from there (`video`, `audio`, D57).
+/// from there (`video`, `audio`, D57). The frames of a source with a coarse time base are timed
+/// in flicks instead: `exact` is what `setpts` takes from their timestamps there (D58).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lead {
     pub off: Time,
     pub cut: i64,
     pub video: Shift,
     pub audio: Shift,
+    pub exact: Option<i64>,
 }
 
 /// How much later than the seek point of a graph whose frame 0 shows source time `at` its input
@@ -217,22 +221,27 @@ fn later(at: Time, first: Time) -> Time {
 /// plays `len` of source from there: sought `SEEK_LEAD` before `at` (`seek_point`), `later` than
 /// that with the timestamps put back by as much (a source FFmpeg does not seek exactly is read as
 /// its `entries` say, and its chains put them back), and cut half a second after its end; with
-/// how the graph reads it (no frames cut). With `-t`, FFmpeg keeps the frames that start within
-/// that long of the first frame it keeps: from later on, never fewer.
+/// how the graph reads it (no frames cut; the frames of a source with a `clock` timed exactly).
+/// With `-t`, FFmpeg keeps the frames that start within that long of the first frame it keeps:
+/// from later on, never fewer.
 fn input(
     path: &str,
-    entries: Option<&Entries>,
+    (entries, clock): (Option<&Entries>, Option<&Clock>),
     streams: &[Stream],
     at: Time,
     len: Time,
     later: Time,
 ) -> (Vec<OsString>, Lead) {
     let (seek, off) = seek_point(at);
+    let from = seek.saturating_add(later);
+    let exact = clock
+        .filter(|_| streams.contains(&Stream::Video))
+        .map(|c| entry::exact(c, entry::offset(entries, c, seek, from), at));
     let mut args: Vec<OsString> = ["-protocol_whitelist", "file"]
         .iter()
         .map(OsString::from)
         .collect();
-    let read = entry::seek(entries, streams, seek, seek.saturating_add(later));
+    let read = entry::seek(entries, streams, seek, from);
     args.extend(read.args);
     args.push("-t".into());
     args.push(
@@ -249,6 +258,7 @@ fn input(
         cut: 0,
         video: read.video,
         audio: read.audio,
+        exact,
     };
     (args, lead)
 }
@@ -270,6 +280,24 @@ pub(crate) fn setpts(speed: Speed, off: Time) -> String {
     }
 }
 
+/// `setpts` for timestamps in flicks (after `settb=1/705600000`) that takes `n` from them, so that
+/// the in point is at 0 exactly, and plays at `speed` (D58). The values are whole numbers below
+/// 2^53, which FFmpeg's expressions hold exactly; a speed's division is cut to a whole flick
+/// toward zero, which moves no frame across a point where `fps` changes frames when that point is
+/// a whole flick (half a frame of every common rate is).
+pub(crate) fn exact_setpts(speed: Speed, n: i64) -> String {
+    let base = match n {
+        0 => "PTS".to_string(),
+        n if n > 0 => format!("PTS-{n}"),
+        n => format!("PTS+{}", n.unsigned_abs()),
+    };
+    if speed.is_one() {
+        format!("setpts={base}")
+    } else {
+        format!("setpts=({base})*{}/{}", speed.den, speed.num)
+    }
+}
+
 /// A number for an FFmpeg expression: every digit of the double (no exponent), negative ones in
 /// parentheses.
 fn lit(v: f64) -> String {
@@ -281,10 +309,11 @@ fn lit(v: f64) -> String {
 }
 
 /// `setpts` for a clip along speed keys: source time x (seconds from the in point, which lies
-/// `off` after the seek point) goes to the timeline time of its constant-acceleration curve
+/// `off` after the seek point, or `exact` flicks from the timestamps in flicks, as `exact_setpts`
+/// takes them) goes to the timeline time of its constant-acceleration curve
 /// (`Pace::ramp_points`), found by a balanced tree of `if`s over the keys (FFmpeg limits how
 /// deeply an expression nests). `None` at a constant speed.
-fn ramp_setpts(pace: &Pace, off: Time) -> Option<String> {
+fn ramp_setpts(pace: &Pace, off: Time, exact: Option<i64>) -> Option<String> {
     let keys = pace.ramp_points()?;
     let n = keys.len();
     let x = "ld(0)";
@@ -323,25 +352,41 @@ fn ramp_setpts(pace: &Pace, off: Time) -> Option<String> {
             tree(mid + 1, hi, keys, region)
         )
     }
+    let x = match exact {
+        None => format!("PTS*TB-{}", off.decimal_secs()),
+        Some(0) => "PTS*TB".to_string(),
+        Some(n) if n > 0 => format!("(PTS-{n})*TB"),
+        Some(n) => format!("(PTS+{})*TB", n.unsigned_abs()),
+    };
     Some(format!(
-        "setpts='st(0,PTS*TB-{});({})/TB'",
-        off.decimal_secs(),
+        "setpts='st(0,{x});({})/TB'",
         tree(0, n, &keys, &region)
     ))
 }
 
 /// The filters that time a source for the timeline, each followed by a comma: `setpts` puts the
-/// in point (`off` after the seek point) at 0 and plays at `speed`, or along the clip's speed
-/// keys; `fps` takes the source frame nearest to each timeline frame. With freezes, the frames
-/// after a held one are then put that many frames later (on the timeline's clock, where frame k is
-/// at k exactly) and a second `fps` fills each gap with the held frame. (`loop` would do it too,
-/// but its `start` counts frames one off: `start=3` loops the third frame, as `start=1` and
-/// `start=0` both loop the first.)
-pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, off: Time) -> String {
+/// in point (`lead.off` after the seek point) at 0 and plays at `speed`, or along the clip's speed
+/// keys; `fps` makes timeline frame k show the last source frame whose time from the in point,
+/// at the clip's speed, is less than k + 1/2 frames (it rounds each time to the nearest frame,
+/// halves up, and keeps the last at or before k). A source with a coarse time base is timed in
+/// flicks (`lead.exact`, D58), so that this holds exactly; others keep the graph they had, whose
+/// `setpts` cuts times to its units. With freezes, the frames after a held one are then put that
+/// many frames later (on the timeline's clock, where frame k is at k exactly) and a second `fps`
+/// fills each gap with the held frame. (`loop` would do it too, but its `start` counts frames one
+/// off: `start=3` loops the third frame, as `start=1` and `start=0` both loop the first.)
+pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead: Lead) -> String {
     let fps = plan.fps.ratio();
-    let pts = pace
-        .and_then(|p| ramp_setpts(p, off))
-        .unwrap_or_else(|| setpts(speed, off));
+    let pts = match lead.exact {
+        Some(n) => format!(
+            "settb=1/{},{}",
+            cinecut_model::time::FLICKS,
+            pace.and_then(|p| ramp_setpts(p, lead.off, Some(n)))
+                .unwrap_or_else(|| exact_setpts(speed, n))
+        ),
+        None => pace
+            .and_then(|p| ramp_setpts(p, lead.off, None))
+            .unwrap_or_else(|| setpts(speed, lead.off)),
+    };
     let mut out = format!("{pts},fps={fps}:start_time=0,");
     let holds: Vec<String> = (pace.map_or(&[][..], |p| p.holds()).iter())
         .filter(|h| h.extra > 0)
@@ -365,7 +410,7 @@ pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, off: 
 /// bit for bit.
 pub(crate) fn timed(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead: Lead) -> String {
     let mut out = lead.video.filters();
-    out.push_str(&timing(plan, speed, pace, lead.off));
+    out.push_str(&timing(plan, speed, pace, lead));
     if lead.cut > 0 {
         out.push_str(&format!(
             "tpad=stop_mode=clone:stop=-1,trim=start_frame={},",
@@ -638,7 +683,10 @@ pub(crate) fn segment_input(
     };
     let (args, lead) = input(
         path,
-        plan.entries.get(path).map(|e| e.as_ref()),
+        (
+            plan.entries.get(path).map(|e| e.as_ref()),
+            plan.clocks.get(path),
+        ),
         streams,
         src_in,
         cut.src_len(plan.fps),
@@ -740,8 +788,11 @@ pub(crate) fn overlay_input(
             0,
         ),
     };
-    let entries = plan.entries.get(&o.path).map(|e| e.as_ref());
-    let (args, lead) = input(&o.path, entries, &[Stream::Video], from, len, later);
+    let read = (
+        plan.entries.get(&o.path).map(|e| e.as_ref()),
+        plan.clocks.get(&o.path),
+    );
+    let (args, lead) = input(&o.path, read, &[Stream::Video], from, len, later);
     (args, Lead { cut, ..lead })
 }
 
@@ -869,6 +920,7 @@ fn build(
                         cut: 0,
                         video: Shift::None,
                         audio: Shift::None,
+                        exact: None,
                     };
                     (usize::MAX, lead)
                 };
@@ -1177,6 +1229,7 @@ fn build(
                     cut: 0,
                     video: Shift::None,
                     audio: Shift::None,
+                    exact: None,
                 }
             }
             None => {
@@ -2680,6 +2733,7 @@ mod tests {
             look: None,
             content_id: "x".into(),
             entries: Default::default(),
+            clocks: Default::default(),
         }
     }
 
@@ -3190,6 +3244,59 @@ mod tests {
             let start = format!("fps=30/1:start_time=0,tpad=stop_mode=clone:stop=-1{early}");
             assert_eq!(g.contains(&start), skip > 0, "{g}");
         }
+    }
+
+    #[test]
+    fn frames_of_coarse_time_bases_are_timed_in_flicks() {
+        let mut p = plan();
+        p.segments[0].seek = Seek::Kept;
+        let looks = LookFiles::new();
+        let graph = |p: &RenderPlan| {
+            let picture = compile_part_picture(
+                p,
+                Profile::Final,
+                "libx264",
+                Path::new("/o.mp4"),
+                &[],
+                &looks,
+            )
+            .unwrap();
+            let args: Vec<String> = (picture.iter())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            (args, graph_of(&picture))
+        };
+        // Without a clock, as before.
+        let (_, g) = graph(&p);
+        assert!(
+            g.contains("[0:v:0]setpts=PTS-0.500000000/TB,fps=30/1:"),
+            "{g}"
+        );
+        // 25 fps in AVI, read from 1.0 s for the in point at 1.5 s: FFmpeg moves the timestamps
+        // by -25 units, and the graph takes 0.5 s in flicks; read from 2.833 s later with the
+        // timestamps put back (frame 100 of the range), the same. 29.97 fps: -29.97 units are
+        // -30, and the graph takes 30 units less 1.5 s.
+        for (tb, n) in [((1, 25), 352_800_000), ((1001, 30000), 352_094_400)] {
+            p.clocks
+                .insert("/m/http://x.mp4".into(), Clock { tb, start: 0 });
+            for (skip, input) in [(0, "1.000000000"), (100, "3.833000000")] {
+                p.segments[0].skip = skip;
+                p.segments[0].skip_samples = skip * 1600;
+                let (args, g) = graph(&p);
+                assert!(args.contains(&input.to_string()), "{args:?}");
+                let timed =
+                    format!("[0:v:0]settb=1/705600000,setpts=PTS-{n},fps=30/1:start_time=0,");
+                assert!(g.contains(&timed), "{tb:?} {skip}: {g}");
+            }
+        }
+        // Speeds play from there.
+        let half = Speed { num: 1, den: 2 };
+        assert_eq!(exact_setpts(Speed::ONE, 0), "setpts=PTS");
+        assert_eq!(exact_setpts(half, 5), "setpts=(PTS-5)*2/1");
+        assert_eq!(
+            exact_setpts(Speed { num: 5, den: 4 }, -7),
+            "setpts=(PTS+7)*4/5"
+        );
     }
 
     #[test]

@@ -6,9 +6,11 @@ use crate::{Engine, Reply};
 use cinecut_media::CancelToken;
 use cinecut_media::proxy::{PROXY_VERSION, make_proxy, proxy_size};
 use cinecut_model::Project;
+use cinecut_model::entry::Clock;
 use cinecut_model::plan::{Paint, RenderPlan, SegmentSource, SourcePicture, source_picture};
 use cinecut_model::project::Asset;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// A source is heavy — worth a proxy — above 1920x1080 or above 8 bits per sample. A drawing
 /// never is: it has no file to decode.
@@ -36,6 +38,40 @@ impl Engine {
         }
         let p = self.proxy_file(&a.fingerprint);
         p.is_file().then_some(p)
+    }
+
+    /// The clock of the video of `a`'s proxy at `path` (D58), learnt the first time: a proxy that
+    /// stands for a source with a coarse time base is timed exactly too.
+    pub(crate) fn proxy_clock(
+        &self,
+        a: &Asset,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Clock, String> {
+        let key = path.to_string_lossy().into_owned();
+        let known = (self.clocks.lock().unwrap_or_else(|p| p.into_inner()))
+            .get(&key)
+            .copied();
+        if let Some(c) = known {
+            return Ok(c);
+        }
+        let c = match self.cache.clock(&a.fingerprint, Some(PROXY_VERSION)) {
+            Some(c) => c,
+            None => {
+                let backend = self.need_backend()?;
+                let c = cinecut_media::entry::clock(backend, path, cancel)
+                    .map_err(|e| {
+                        format!("cannot read the time base of the proxy of '{}': {e}", a.id)
+                    })?
+                    .ok_or_else(|| format!("the proxy of '{}' has no video", a.id))?;
+                let _ = self
+                    .cache
+                    .put_clock(&a.fingerprint, Some(PROXY_VERSION), &c);
+                c
+            }
+        };
+        (self.clocks.lock().unwrap_or_else(|p| p.into_inner())).insert(key, c);
+        Ok(c)
     }
 
     /// `inspect q=proxy id=`: build the asset's proxy (or report the one there is).
@@ -108,14 +144,32 @@ impl Engine {
     /// conversion left), those of its paints and of the clips they show too: their inputs get
     /// the proxy's size and a fingerprint that says it is a proxy, so that a picture painted from
     /// a proxy has a key of its own and never stands in for one painted from the original.
+    /// The proxy of a source the plan times exactly (`RenderPlan::clocks`) is timed exactly too,
+    /// on its own clock; when that cannot be learnt, the source is read instead (D58).
     /// Returns how many inputs read a proxy (a shown clip is one of its own).
-    pub(crate) fn use_proxies(&self, p: &Project, plan: &mut RenderPlan) -> usize {
+    pub(crate) fn use_proxies(
+        &self,
+        p: &Project,
+        plan: &mut RenderPlan,
+        cancel: &CancelToken,
+    ) -> usize {
+        let mut clocks: Vec<(String, Clock)> = Vec::new();
+        let proxies: BTreeMap<&str, PathBuf> = (p.assets.values())
+            .filter_map(|a| {
+                let proxy = self.proxy_of(a)?;
+                if plan.clocks.contains_key(&a.path) {
+                    let c = self.proxy_clock(a, &proxy, cancel).ok()?;
+                    clocks.push((proxy.to_string_lossy().into_owned(), c));
+                }
+                Some((a.id.as_str(), proxy))
+            })
+            .collect();
         // The footage of a paint and of the clips it shows; counts the shown clips' (the
         // paint's own footage is the segment's or the overlay's, counted below).
-        fn proxied(e: &Engine, p: &Project, paint: &mut Paint, shown: bool) -> usize {
+        fn proxied(proxies: &BTreeMap<&str, PathBuf>, paint: &mut Paint, shown: bool) -> usize {
             let mut n = 0;
             for input in &mut paint.inputs {
-                if let Some(proxy) = p.assets.get(&input.asset).and_then(|a| e.proxy_of(a)) {
+                if let Some(proxy) = proxies.get(input.asset.as_str()) {
                     input.path = proxy.to_string_lossy().into_owned();
                     input.picture = SourcePicture::default();
                     input.size = proxy_size(input.size);
@@ -124,12 +178,12 @@ impl Engine {
                 }
             }
             for c in &mut paint.clips {
-                n += proxied(e, p, &mut c.paint, true);
+                n += proxied(proxies, &mut c.paint, true);
             }
             n
         }
         let mut n: usize = (plan.paints_mut())
-            .map(|paint| proxied(self, p, paint, false))
+            .map(|paint| proxied(&proxies, paint, false))
             .sum();
         for seg in &mut plan.segments {
             if let SegmentSource::Media {
@@ -138,7 +192,7 @@ impl Engine {
                 picture,
                 ..
             } = &mut seg.source
-                && let Some(proxy) = p.assets.get(asset).and_then(|a| self.proxy_of(a))
+                && let Some(proxy) = proxies.get(asset.as_str())
             {
                 *path = proxy.to_string_lossy().into_owned();
                 *picture = SourcePicture::default();
@@ -146,8 +200,8 @@ impl Engine {
             }
         }
         for o in &mut plan.overlays {
-            let asset = p.clips.get(&o.clip).and_then(|c| p.assets.get(&c.asset));
-            if let Some(proxy) = asset.and_then(|a| self.proxy_of(a)) {
+            let asset = p.clips.get(&o.clip).map(|c| c.asset.as_str());
+            if let Some(proxy) = asset.and_then(|a| proxies.get(a)) {
                 o.path = proxy.to_string_lossy().into_owned();
                 o.picture = SourcePicture::default();
                 // The crop is cut in pixels of the picture read: the proxy's. A painted
@@ -158,6 +212,7 @@ impl Engine {
                 n += 1;
             }
         }
+        plan.clocks.extend(clocks);
         n
     }
 }
@@ -166,6 +221,7 @@ impl Engine {
 mod tests {
     use crate::fs::FsPolicy;
     use crate::{Config, Engine};
+    use cinecut_media::CancelToken;
     use cinecut_model::Project;
     use cinecut_model::effect::{EffectDef, EffectUse};
     use cinecut_model::project::{Asset, Clip, Item, drawn_media};
@@ -206,14 +262,14 @@ mod tests {
 
         // No proxy: nothing changes.
         let mut same = plan.clone();
-        assert_eq!(e.use_proxies(&p, &mut same), 0);
+        assert_eq!(e.use_proxies(&p, &mut same, &CancelToken::new()), 0);
         assert_eq!(same, plan);
 
         let proxy = e.proxy_file(&footage.fingerprint);
         std::fs::create_dir_all(proxy.parent().expect("a folder")).expect("cache");
         std::fs::write(&proxy, b"a proxy").expect("proxy");
         let mut from_proxy = plan.clone();
-        assert_eq!(e.use_proxies(&p, &mut from_proxy), 1);
+        assert_eq!(e.use_proxies(&p, &mut from_proxy, &CancelToken::new()), 1);
         let input = &from_proxy.paints().next().expect("a paint").inputs[0];
         assert_eq!(input.path, proxy.to_string_lossy());
         assert_eq!(input.size, (1280, 720));

@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use cinecut_model::entry::{Entries, Row};
+use cinecut_model::entry::{Clock, Entries, Row};
 use cinecut_model::time::{FLICKS, Time, div_round};
 
 use crate::backend::Backend;
@@ -267,6 +267,119 @@ pub fn whole(e: Option<&Entries>, streams: &[Stream]) -> Read {
         audio,
         head: Time::ZERO,
     }
+}
+
+/// The units of the clock's time base by which a reader of the video stream that `seek` makes
+/// moves its timestamps: what `-ss` and `-itsoffset` say (read to the microsecond, truncated),
+/// rounded to a unit as FFmpeg moves them, or what the shift of a source read as its entries say
+/// makes it: what `-ss zero` would.
+pub fn offset(e: Option<&Entries>, c: &Clock, zero: Time, from: Time) -> i64 {
+    let us = match e {
+        Some(e) => -(e.start + micros(zero)),
+        None if from != zero => micros(from.saturating_sub(zero)) - micros(from) - c.start,
+        None => -micros(from) - c.start,
+    };
+    ticks(us, c.tb)
+}
+
+/// The container's start in flicks (to the nearest, as a probe reads it): frames count from it.
+fn start_flicks(c: &Clock) -> i128 {
+    div_round(c.start as i128 * 7056, 10)
+}
+
+/// What a graph takes from the timestamps of the video stream of a reader that moves them by
+/// `offset` units (`offset`), once they are counted in flicks (`settb=1/705600000`, rounded to
+/// the nearest as FFmpeg puts them there), so that every frame gets its source time from `zero`
+/// exactly: its units times the time base, less the container's start, less `zero` (D58). The
+/// frames read lie at or after where it starts reading, so a half flick rounds up.
+pub fn exact(c: &Clock, offset: i64, zero: Time) -> i64 {
+    let (num, den) = (c.tb.0 as i128, c.tb.1 as i128);
+    let moved = (2 * offset as i128 * num * FLICKS as i128 + den).div_euclid(2 * den);
+    (moved + start_flicks(c) + zero.0 as i128) as i64
+}
+
+/// The first unit of the clock's time base whose time is at or after source time `t`: where
+/// the first frame at or after `t` may lie.
+pub fn unit_at_or_after(c: &Clock, t: Time) -> i64 {
+    let (num, den) = (c.tb.0 as i128, c.tb.1 as i128);
+    let x = (t.0 as i128 + start_flicks(c)) * den;
+    let d = num * FLICKS as i128;
+    (-((-x).div_euclid(d))) as i64
+}
+
+/// The source time of unit `u` of the clock's time base, to the nearest flick.
+pub fn time_of_unit(c: &Clock, u: i64) -> Time {
+    let (num, den) = (c.tb.0 as i128, c.tb.1 as i128);
+    Time((div_round(u as i128 * num * FLICKS as i128, den) - start_flicks(c)) as i64)
+}
+
+/// Learn the clock of the first video stream of a source (`Clock`); `None` when it has none.
+pub fn clock(
+    backend: &Backend,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<Option<Clock>, MediaError> {
+    let mut args: Vec<OsString> = [
+        "-v",
+        "error",
+        "-hide_banner",
+        "-protocol_whitelist",
+        "file",
+        "-of",
+        "compact",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=time_base:format=start_time",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    args.push(Backend::input(path));
+    let limits = Limits {
+        timeout: Duration::from_secs(60),
+        max_stdout: 1 << 20,
+    };
+    let (out, fin) = process::run(&backend.ffprobe, &args, limits, cancel)?;
+    process::check(&fin, "reading the time base of a source")?;
+    parse_clock(&String::from_utf8_lossy(&out))
+}
+
+/// The clock of ffprobe's compact listing of a source's format and first video stream.
+pub(crate) fn parse_clock(text: &str) -> Result<Option<Clock>, MediaError> {
+    let field = |line: &str, k: &str| {
+        line.split('|')
+            .find_map(|f| f.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+            .filter(|v| *v != "N/A")
+            .map(String::from)
+    };
+    let mut tb = None;
+    let mut stream = false;
+    let mut start = None;
+    for line in text.lines() {
+        match line.split('|').next().unwrap_or("") {
+            "stream" if !stream => {
+                stream = true;
+                tb = field(line, "time_base")
+                    .and_then(|v| {
+                        let (n, d) = v.split_once('/')?;
+                        Some((n.parse::<i64>().ok()?, d.parse::<i64>().ok()?))
+                    })
+                    .filter(|&(n, d)| n > 0 && d > 0);
+            }
+            "format" => start = field(line, "start_time").and_then(|v| parse_micros(&v)),
+            _ => {}
+        }
+    }
+    if !stream {
+        return Ok(None);
+    }
+    let tb = tb.ok_or_else(|| MediaError::Parse("the video stream has no time base".into()))?;
+    // Without a start FFmpeg counts timestamps from 0.
+    Ok(Some(Clock {
+        tb,
+        start: start.unwrap_or(0),
+    }))
 }
 
 /// The last row from which `streams` are read from `f` (microseconds of source time) on: where
@@ -760,6 +873,99 @@ format|start_time=1.000000
         );
         assert!(needed("mpegts") && needed("mpeg") && needed("ogg") && needed("mpegvideo"));
         assert!(!needed("mov,mp4,m4a,3gp,3g2,mj2") && !needed("matroska,webm"));
+    }
+
+    #[test]
+    fn clocks_put_frames_at_their_source_times() {
+        let avi = Clock {
+            tb: (1, 25),
+            start: 0,
+        };
+        let s = |secs: i64, ms: i64| Time(secs * FLICKS + ms * FLICKS / 1000);
+        // Read from 5.512 s for an in point at 6.012 s: FFmpeg moves the timestamps by -137.8
+        // frames, rounded to -138; the graph takes the rest in flicks, so that frame j lies at
+        // j/25 s - 6.012 s exactly.
+        let o = offset(None, &avi, s(5, 512), s(5, 512));
+        assert_eq!(o, -138);
+        let n = exact(&avi, o, s(6, 12));
+        assert_eq!(n, s(6, 12).0 - 138 * 28_224_000);
+        for j in [150i64, 151, 160] {
+            assert_eq!((j + o) * 28_224_000 - n, j * 28_224_000 - s(6, 12).0);
+        }
+        // Read later with the timestamps put back (`Seek::Kept`): the same.
+        assert_eq!(offset(None, &avi, s(5, 512), s(7, 512)), o);
+        // From the file's start.
+        assert_eq!(offset(None, &avi, Time::ZERO, Time::ZERO), 0);
+        assert_eq!(exact(&avi, 0, s(0, 412)), s(0, 412).0);
+        // A source read as its entries say: its shift counts from the start of the streams
+        // read, as `-ss` at zero would.
+        let ogg = Entries {
+            start: 0,
+            discont: true,
+            video: Some(0),
+            audio: Some(0),
+            tb: Some((1, 25)),
+            lead: Some(OGG_LEAD),
+            rows: Vec::new(),
+        };
+        assert_eq!(offset(Some(&ogg), &avi, s(5, 512), s(4, 512)), -138);
+        // 29.97 fps in MXF whose clock starts at 21.333 ms: units are not whole microseconds.
+        let mxf = Clock {
+            tb: (1001, 30000),
+            start: 21_333,
+        };
+        let o = offset(None, &mxf, s(1, 0), s(1, 0));
+        // -(1 s + 21.333 ms) is -30.6342 units.
+        assert_eq!(o, -31);
+        // -31 units are -729849120 flicks; the start 15052564.8 flicks, rounded.
+        assert_eq!(
+            exact(&mxf, o, s(1, 500)),
+            -729_849_120 + 15_052_565 + s(1, 500).0
+        );
+        // A proxy's units of 1/12288 s are 57421.875 flicks: halves of a flick round up.
+        let mov = Clock {
+            tb: (1, 12288),
+            start: 0,
+        };
+        assert_eq!(exact(&mov, -4, Time::ZERO), -229_687);
+        assert_eq!(exact(&mov, 4, Time::ZERO), 229_688);
+        // Where the first frame at or after a time may lie.
+        assert_eq!(unit_at_or_after(&avi, s(1, 0)), 25);
+        assert_eq!(unit_at_or_after(&avi, Time(s(1, 0).0 + 1)), 26);
+        assert_eq!(time_of_unit(&avi, 26), s(1, 40));
+        assert_eq!(unit_at_or_after(&mxf, s(1, 0)), 31);
+        assert_eq!(time_of_unit(&mxf, 31).0, 31 * 23_543_520 - 15_052_565);
+    }
+
+    #[test]
+    fn clocks_are_read_from_ffprobe_or_fail() {
+        let c = |tb, start| Ok(Some(Clock { tb, start }));
+        assert_eq!(
+            parse_clock("stream|time_base=1/25\nformat|start_time=0.000000\n"),
+            c((1, 25), 0)
+        );
+        // FFmpeg 6 lists side data after the fields asked for.
+        assert_eq!(
+            parse_clock(
+                "stream|time_base=1001/30000|side_datum|side_data_type=CPB properties\nformat|start_time=1.400000\n"
+            ),
+            c((1001, 30000), 1_400_000)
+        );
+        // Of the first video stream only; no start: FFmpeg counts from 0.
+        assert_eq!(
+            parse_clock("stream|time_base=1/24\nstream|time_base=1/90000\nformat|start_time=N/A\n"),
+            c((1, 24), 0)
+        );
+        // No video: no clock.
+        assert_eq!(parse_clock("format|start_time=0.000000\n"), Ok(None));
+        // A time base that cannot be read fails, so that no frame is timed by a guess.
+        for bad in [
+            "stream|time_base=0/1\n",
+            "stream|time_base=N/A\n",
+            "stream|codec_name=h264\n",
+        ] {
+            assert!(parse_clock(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

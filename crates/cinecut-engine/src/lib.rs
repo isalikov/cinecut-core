@@ -22,7 +22,7 @@ pub mod watch;
 use cache::Cache;
 use cinecut_media::render::{self, Profile, RenderReport};
 use cinecut_media::{Backend, CancelToken, Transcriber, VersionCheck, WhisperCpp};
-use cinecut_model::entry::Entries;
+use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::project::{Asset, Item, PlacedKind, Project};
 use cinecut_model::time::Time;
 use cinecut_model::validate::{self, Diagnostic, Severity};
@@ -218,6 +218,9 @@ pub struct Engine {
     /// Where to start reading the sources FFmpeg does not seek exactly, by fingerprint (D57):
     /// learnt from their packets once, kept here (shared with snapshots) and in the cache.
     entries: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Entries>>>>,
+    /// The clocks of the video of sources (by fingerprint) and of their proxies (by path), D58:
+    /// learnt once, kept here (shared with snapshots) and in the cache.
+    clocks: Arc<std::sync::Mutex<std::collections::HashMap<String, Clock>>>,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -342,6 +345,7 @@ impl Engine {
             compiled: fx::Compiled::default(),
             fx_lint: fx_lint::Answers::default(),
             entries: Default::default(),
+            clocks: Default::default(),
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -408,6 +412,7 @@ impl Engine {
             compiled: self.compiled.clone(),
             fx_lint: self.fx_lint.clone(),
             entries: Arc::clone(&self.entries),
+            clocks: Arc::clone(&self.clocks),
         }
     }
 
@@ -474,7 +479,7 @@ impl Engine {
         let mut all: Vec<&mut plan::RenderPlan> = vec![&mut whole];
         all.extend(parts.iter_mut());
         for plan in all.iter_mut() {
-            self.give_entries(p, plan, cancel)?;
+            self.give_sources(p, plan, cancel)?;
         }
         // Levels first: ducking works on the bed's level.
         self.apply_levels(p, &mut all, cancel)?;
@@ -521,20 +526,68 @@ impl Engine {
         Ok(Some(e))
     }
 
-    /// Give `plan` the entries of the sources it reads that FFmpeg does not seek exactly.
-    pub(crate) fn give_entries(
+    /// The clock of `a`'s video (D58), learnt the first time: from its entries when FFmpeg does
+    /// not seek it exactly (they hold it), otherwise from its first video stream. `None` for a
+    /// drawing and a source without video. One that cannot be learnt fails what needs it: its
+    /// frames would be timed by a time base not known.
+    pub(crate) fn clock_of(
+        &self,
+        a: &Asset,
+        cancel: &CancelToken,
+    ) -> Result<Option<Clock>, String> {
+        if a.drawing.is_some() || a.media.video.is_none() {
+            return Ok(None);
+        }
+        let known = (self.clocks.lock().unwrap_or_else(|p| p.into_inner()))
+            .get(&a.fingerprint)
+            .copied();
+        if let Some(c) = known {
+            return Ok(Some(c));
+        }
+        let held = self
+            .entries_of(a, cancel)?
+            .and_then(|e| e.tb.map(|tb| Clock { tb, start: e.start }));
+        let c = match held.or_else(|| self.cache.clock(&a.fingerprint, None)) {
+            Some(c) => c,
+            None => {
+                let backend = self.need_backend()?;
+                let c = cinecut_media::entry::clock(backend, Path::new(&a.path), cancel)
+                    .map_err(|e| format!("cannot read the time base of '{}': {e}", a.id))?
+                    .ok_or_else(|| {
+                        format!("cannot read the time base of '{}': it has no video", a.id)
+                    })?;
+                // Without the cache it is learnt again next time.
+                let _ = self.cache.put_clock(&a.fingerprint, None, &c);
+                c
+            }
+        };
+        (self.clocks.lock().unwrap_or_else(|p| p.into_inner())).insert(a.fingerprint.clone(), c);
+        Ok(Some(c))
+    }
+
+    /// Give `plan` what it needs to read its sources exactly: the entries of those FFmpeg does
+    /// not seek exactly (D57), the clocks of those whose time base is coarse (D58).
+    pub(crate) fn give_sources(
         &self,
         p: &Project,
         plan: &mut plan::RenderPlan,
         cancel: &CancelToken,
     ) -> Result<(), String> {
         let paths: Vec<String> = plan.sources().into_iter().map(String::from).collect();
+        let pictures: Vec<String> = (plan.picture_sources().into_iter())
+            .map(String::from)
+            .collect();
         for path in paths {
             let Some(a) = p.assets.values().find(|a| a.path == path) else {
                 continue;
             };
             if let Some(e) = self.entries_of(a, cancel)? {
-                plan.entries.insert(path, e);
+                plan.entries.insert(path.clone(), e);
+            }
+            if pictures.contains(&path)
+                && let Some(c) = self.clock_of(a, cancel)?.filter(Clock::coarse)
+            {
+                plan.clocks.insert(path, c);
             }
         }
         Ok(())
@@ -1418,9 +1471,9 @@ impl Engine {
             // Previews read proxies where they exist; exports never do.
             let mut proxies = 0;
             if profile == Profile::Preview {
-                proxies = self.use_proxies(&snapshot, &mut plan);
+                proxies = self.use_proxies(&snapshot, &mut plan, cancel);
                 for p in &mut parts {
-                    self.use_proxies(&snapshot, p);
+                    self.use_proxies(&snapshot, p, cancel);
                 }
             }
             // Drawings and effects: their files loaded as they are now, before any FFmpeg run.

@@ -2,9 +2,10 @@
 //! open GOPs and with MPEG-2, M2TS, MPEG-PS and Ogg; and in those it does: AVI, MXF, FLV,
 //! Matroska written to a pipe (no cues), fragmented MP4, MP4 with a long and with an open GOP.
 //! Every one shows the frames of the source decoded from its beginning: in whole exports of films
-//! of short clips from in points all through the footage, in a range and in parts, under an
-//! overlay of other such footage, under an effect and shown by one, in previews, in frames
-//! watched one by one, in a pass and from a proxy; the sound of its clips starts at its sample.
+//! of short clips from in points on frames and between them all through the footage, in a range
+//! and in parts, under an overlay of other such footage, under an effect and shown by one, in
+//! previews, in frames watched one by one, in a pass and from a proxy; the sound of its clips
+//! starts at its sample.
 //! And 42 s footage read from far before the time asked for (more than 10 s, where FFmpeg takes
 //! a first timestamp for a broken clock): MPEG-PS, MPEG-TS with a single key frame, MPEG-TS
 //! whose clock jumps or goes back, Ogg whose picture starts late, VP8 in IVF, sound-only MPEG-TS
@@ -34,11 +35,14 @@ const H: usize = 180;
 /// Microseconds of a frame at 25 fps, the footage's rate and the film's.
 const FRAME: i64 = 40_000;
 /// Where a clip's in point lies after a frame `n`: 0.7 of a frame, so that film frame `k` of
-/// the clip shows source frame `n + 1 + k` (the nearest) and never a tie. (0.3 after it, footage
-/// whose time base is a frame, AVI, MXF and Ogg here, shows the next frame in every render,
-/// sought or not: FFmpeg rounds the seek point to that time base. Not a matter of where reading
-/// starts, and as before.)
+/// the clip shows source frame `n + 1 + k` (the nearest) and never a tie.
 const AFTER: i64 = 28_000;
+/// Where the in points of the clips of a film of short clips lie after their frames, in turn
+/// (microseconds): on the frame, 0.3 and 0.7 of a frame after it; and by how many frames film
+/// frame `k` of such a clip shows a later frame than `n + k`. Film frame `k` shows the last source
+/// frame whose time from the in point is less than k + 1/2 frames (D58: in footage whose time
+/// base is a frame, AVI, MXF and Ogg here, 0.3 after a frame showed the next one before).
+const PHASES: [(i64, i64); 3] = [(0, 0), (12_000, 0), (AFTER, 1)];
 
 /// Grey footage, 25 fps, `secs` long, whose top half shows the frame number in 12 blocks (bit 0
 /// on the left).
@@ -394,17 +398,22 @@ fn starts() -> Vec<i64> {
     (0..12).map(|i| 20 + 21 * i).collect()
 }
 
-/// A film of `file`: a clip of 4 frames from each of `starts`, without sound.
+/// A film of `file`: a clip of 4 frames from each of `starts`, its in point on that frame or
+/// after it (`PHASES`, in turn), without sound.
 fn film(file: &str, src: &Decoded, starts: &[i64]) -> String {
     let mut s = format!("project(\"e\", fps=25, size=(320,180))\na = load(\"{file}\")\n");
     for (i, n) in starts.iter().enumerate() {
-        s += &format!(
-            "c{i} = a | trim({}, dur=4f) | mute\n",
-            secs(src.in_point(*n))
-        );
+        let at = src.times[0] + n * FRAME + PHASES[i % 3].0;
+        s += &format!("c{i} = a | trim({}, dur=4f) | mute\n", secs(at));
     }
     let clips: Vec<String> = (0..starts.len()).map(|i| format!("c{i}")).collect();
     s + &format!("timeline({})\n", clips.join(", "))
+}
+
+/// The source frame film frame `k` of a film of `starts` (`film`) shows.
+fn shown(starts: &[i64], k: usize) -> usize {
+    let (_, later) = PHASES[(k / 4) % 3];
+    (starts[k / 4] + later + (k % 4) as i64) as usize
 }
 
 /// Mismatches of the frames `got` (from film frame `from` on) against the source frames
@@ -445,7 +454,7 @@ fn footage_in_every_container_shows_its_frames_in_whole_films_ranges_and_parts()
         let mut e = engine(dir, &stem);
         eval(&mut e, &film(file, &src, &starts));
         let want = |k: usize| {
-            let j = (starts[k / 4] + 1 + (k % 4) as i64) as usize;
+            let j = shown(&starts, k);
             Some((src.codes[j], src.frames[j].clone()))
         };
         let out = format!("whole_{stem}.mp4");
@@ -483,7 +492,10 @@ fn footage_in_every_container_shows_its_frames_in_whole_films_ranges_and_parts()
 
 /// The code of a frame `watch` returned (PNG) in region `r`, below its label.
 fn watched_code(e: &Engine, png: &[u8], dir: &Path, r: (usize, usize, usize, usize)) -> u32 {
-    let file = dir.join(format!("watched-{}.png", std::process::id()));
+    // A file of its own: tests that watch run side by side.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = dir.join(format!("watched-{}-{n}.png", std::process::id()));
     std::fs::write(&file, png).unwrap();
     let img: Image = extract_frame(
         e.backend().unwrap(),
@@ -1005,7 +1017,7 @@ fn long_footage_shows_its_frames_however_far_before_them_reading_starts() {
         let mut e = engine(dir, &stem);
         eval(&mut e, &film(file, &src, &starts));
         let want = |k: usize| {
-            let j = (starts[k / 4] + 1 + (k % 4) as i64) as usize;
+            let j = shown(&starts, k);
             Some((src.codes[j], src.frames[j].clone()))
         };
         let out = format!("{stem}.mp4");

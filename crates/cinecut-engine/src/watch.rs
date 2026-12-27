@@ -13,6 +13,7 @@ use crate::{Engine, ImageOut, Reply};
 use cinecut_media::decode::{self, fit_size};
 use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
+use cinecut_model::entry::Clock;
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     Paint, Seek, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
@@ -145,12 +146,19 @@ struct Shot {
 
 /// Frame-cache key of frames read from a proxy (`decode::Look::key` is 0 or a hash).
 const PROXY_FRAMES: u64 = 1;
+/// The look key of frames of the proxy of a source whose time base is coarse, found on the
+/// proxy's clock (D58).
+const PROXY_FRAMES_ON_CLOCK: u64 = 2;
 
 /// The frame-cache key of frames of a source converted with look key `k`, read from half a
 /// second before each time or as its entries say (D57): frames kept before were read from the
-/// time itself, which in MPEG-TS and fragmented MP4 can land after the frame.
-fn source_frames(k: u64, entered: bool) -> u64 {
-    fnv1a64(format!("reads-2:{k}:{entered}").as_bytes())
+/// time itself, which in MPEG-TS and fragmented MP4 can land after the frame. Frames of a source
+/// whose time base is coarse are found on its clock (D58): those kept before may be a frame off.
+fn source_frames(k: u64, entered: bool, on_clock: bool) -> u64 {
+    match on_clock {
+        false => fnv1a64(format!("reads-2:{k}:{entered}").as_bytes()),
+        true => fnv1a64(format!("reads-2:{k}:{entered}:clock").as_bytes()),
+    }
 }
 
 impl WatchReq {
@@ -876,22 +884,44 @@ impl Engine {
             let (pw, ph) = cinecut_media::proxy::proxy_size((dw, dh));
             (p.is_file() && w <= pw && h <= ph).then_some(p)
         });
+        let asset = source.as_ref().and_then(|(fp, _)| {
+            let project = std::sync::Arc::clone(self.session_project());
+            (project.assets.values())
+                .find(|a| &a.fingerprint == fp)
+                .cloned()
+        });
+        // A source whose time base is coarse is found on its clock, and its proxy on its own
+        // (D58); a proxy whose clock cannot be learnt is passed by.
+        let coarse = match &asset {
+            Some(a) => self.clock_of(a, cancel)?.filter(Clock::coarse),
+            None => None,
+        };
+        let (proxy, clock) = match (proxy, &asset, coarse) {
+            (Some(p), Some(a), Some(_)) => match self.proxy_clock(a, &p, cancel) {
+                Ok(c) => (Some(p), Some(c)),
+                Err(_) => (None, coarse),
+            },
+            (None, _, c) => (None, c),
+            (p, _, _) => (p, None),
+        };
         // A source FFmpeg does not seek exactly is read as its entries say.
-        let entries = match (&proxy, &source) {
-            (None, Some((fp, _))) => {
-                let project = std::sync::Arc::clone(self.session_project());
-                match project.assets.values().find(|a| &a.fingerprint == fp) {
-                    Some(a) => self.entries_of(a, cancel)?,
-                    None => None,
-                }
-            }
+        let entries = match (&proxy, &asset) {
+            (None, Some(a)) => self.entries_of(a, cancel)?,
             _ => None,
         };
         let (file, look, look_key) = match (&proxy, &source, self.backend()) {
-            (Some(p), _, _) => (p.clone(), decode::Look::default(), PROXY_FRAMES),
+            (Some(p), _, _) => (
+                p.clone(),
+                decode::Look::default(),
+                if clock.is_some() {
+                    PROXY_FRAMES_ON_CLOCK
+                } else {
+                    PROXY_FRAMES
+                },
+            ),
             (None, Some((_, picture)), Some(b)) => {
                 let l = decode::Look::of(b, picture);
-                let k = source_frames(l.key(), entries.is_some());
+                let k = source_frames(l.key(), entries.is_some(), clock.is_some());
                 (file, l, k)
             }
             _ => (file, decode::Look::default(), 0),
@@ -908,7 +938,7 @@ impl Engine {
                 let img = decode::extract_source_frames(
                     &backend,
                     f,
-                    None,
+                    (None, None),
                     &[Time::ZERO],
                     w,
                     h,
@@ -1001,7 +1031,7 @@ impl Engine {
             let got = decode::extract_source_frames(
                 &backend,
                 &file,
-                entries.as_deref(),
+                (entries.as_deref(), clock.as_ref()),
                 &want_times,
                 w,
                 h,
@@ -1150,9 +1180,9 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join("; ")
             })?;
-            self.give_entries(&project, &mut plan, cancel)?;
+            self.give_sources(&project, &mut plan, cancel)?;
             if proxy {
-                self.use_proxies(&project, &mut plan);
+                self.use_proxies(&project, &mut plan, cancel);
             }
             let pictures =
                 cinecut_media::pictures::pictures(&backend, &plan, (w, h), &want, cancel)

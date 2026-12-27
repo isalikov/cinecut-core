@@ -850,6 +850,20 @@ transparency from any tool still goes in through `place()`.
   V1, on A2, held, previewed from a proxy and watched), and of the speech readers
   (`cinecut-media` `transcribe` tests), which fail without the change. `RENDER_VERSION` 3,
   `PROXY_VERSION` 2. A packet scan of a 30 min, 869 MB TS: 0.85 to 1.0 s.
+  Then, decision D58 (a fix of every version since 0.1.0): footage whose time base is coarser
+  than 1/600 s (AVI, MXF, Ogg Theora, MP4/MOV with the frame rate as their time scale) showed
+  the source frame after (or before) the one it should in 4 to 31 of the 48 frames of the tests'
+  films, because FFmpeg rounds a seek to that time base and `setpts` cuts times to it. The rule is now written down
+  (PROJECT_FORMAT: the last source frame whose time from the in point, at the clip's speed, is
+  less than k + 1/2 frames; a tie goes to the later frame). The engine learns each source's clock
+  (time base and start, `cinecut_model::entry::Clock`, cached) and such sources' graphs time their
+  frames in flicks (`settb=1/705600000,setpts=PTS-N`, `entry::exact`), with the same input
+  arguments; `watch` finds their frames on the clock; their proxies are timed on their own.
+  Finer time bases keep everything (their ties: STATUS, Known limitations; the exact graph for
+  them too, (B'), waits for the owner). Tests `cinecut-engine/tests/time_bases.rs` (frames from
+  the sources' timestamps: whole, ranges, parts with `-itsoffset`, speeds, keys, freezes, an
+  overlay with keys and fades, effects, watched frames, a pass, proxies), D57's films with in
+  points on frames, which fail without the change. `RENDER_VERSION` 4.
 - [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),

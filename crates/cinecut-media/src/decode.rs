@@ -4,7 +4,7 @@ use crate::backend::Backend;
 use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_model::entry::Entries;
+use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::plan::SourcePicture;
 use cinecut_model::project::fnv1a64;
 use cinecut_model::time::{Rate, Time};
@@ -108,14 +108,30 @@ pub fn extract_frame(
     h: u32,
     cancel: &CancelToken,
 ) -> Result<Image, MediaError> {
-    frame_at(backend, path, None, t, w, h, &Look::default(), cancel)
+    frame_at(
+        backend,
+        path,
+        (None, None),
+        t,
+        w,
+        h,
+        &Look::default(),
+        cancel,
+    )
+}
+
+/// The time a reader of a source with a coarse `clock` is told for the first frame at or after
+/// `t`: the first unit of its time base at or after `t`, where FFmpeg's rounding to a unit
+/// changes nothing (D58). Others are told `t`.
+fn on_clock(clock: Option<&Clock>, t: Time) -> Time {
+    clock.map_or(t, |c| entry::time_of_unit(c, entry::unit_at_or_after(c, t)))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn frame_at(
     backend: &Backend,
     path: &Path,
-    entries: Option<&Entries>,
+    (entries, clock): (Option<&Entries>, Option<&Clock>),
     t: Time,
     w: u32,
     h: u32,
@@ -130,7 +146,7 @@ fn frame_at(
         "-protocol_whitelist",
         "file",
     ]);
-    let t = t.max(Time::ZERO);
+    let t = on_clock(clock, t.max(Time::ZERO));
     let read = entry::seek(entries, &[Stream::Video], t, lead(entries, t));
     args.extend(read.args);
     args.push("-i".into());
@@ -198,14 +214,23 @@ pub fn extract_sequential(
     h: u32,
     cancel: &CancelToken,
 ) -> Option<Vec<Image>> {
-    sequential(backend, path, None, times, w, h, &Look::default(), cancel)
+    sequential(
+        backend,
+        path,
+        (None, None),
+        times,
+        w,
+        h,
+        &Look::default(),
+        cancel,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn sequential(
     backend: &Backend,
     path: &Path,
-    entries: Option<&Entries>,
+    (entries, clock): (Option<&Entries>, Option<&Clock>),
     times: &[Time],
     w: u32,
     h: u32,
@@ -213,11 +238,32 @@ fn sequential(
     cancel: &CancelToken,
 ) -> Option<Vec<Image>> {
     let (first, last) = (*times.first()?, *times.last()?);
-    let start = first.max(Time::ZERO);
-    let offsets: Vec<f64> = times
-        .iter()
-        .map(|t| t.saturating_sub(start).as_secs_f64())
-        .collect();
+    let (start, offsets): (Time, Vec<f64>) = match clock {
+        None => {
+            let start = first.max(Time::ZERO);
+            let offsets = times
+                .iter()
+                .map(|t| t.saturating_sub(start).as_secs_f64())
+                .collect();
+            (start, offsets)
+        }
+        // On a coarse clock: the first unit at or after each time, compared half a unit early,
+        // so that no rounding of a time that lies on a frame passes it by (D58). Two times on
+        // one unit would need one frame twice: one seek each then.
+        Some(c) => {
+            let units: Vec<i64> = (times.iter())
+                .map(|&t| entry::unit_at_or_after(c, t.max(Time::ZERO)))
+                .collect();
+            if units.windows(2).any(|u| u[1] <= u[0]) {
+                return None;
+            }
+            let (num, den) = (c.tb.0 as f64, c.tb.1 as f64);
+            let offsets = (units.iter())
+                .map(|u| (2 * (u - units[0]) - 1) as f64 * num / (2.0 * den))
+                .collect();
+            (entry::time_of_unit(c, units[0]), offsets)
+        }
+    };
     let mut args = os(&[
         "-nostdin",
         "-hide_banner",
@@ -276,16 +322,25 @@ pub fn extract_frames(
     h: u32,
     cancel: &CancelToken,
 ) -> Vec<Result<Image, MediaError>> {
-    extract_source_frames(backend, path, None, times, w, h, &Look::default(), cancel)
+    extract_source_frames(
+        backend,
+        path,
+        (None, None),
+        times,
+        w,
+        h,
+        &Look::default(),
+        cancel,
+    )
 }
 
-/// [`extract_frames`] of a source, read as its `entries` say (`entry::seek`), converted to RGB
-/// the way `look` says.
+/// [`extract_frames`] of a source, read as its `entries` say (`entry::seek`) and found on its
+/// `clock` when it has a coarse time base (D58), converted to RGB the way `look` says.
 #[allow(clippy::too_many_arguments)]
 pub fn extract_source_frames(
     backend: &Backend,
     path: &Path,
-    entries: Option<&Entries>,
+    (entries, clock): (Option<&Entries>, Option<&Clock>),
     times: &[Time],
     w: u32,
     h: u32,
@@ -302,7 +357,8 @@ pub fn extract_source_frames(
         let span = sorted[sorted.len() - 1].saturating_sub(sorted[0]);
         if distinct
             && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0
-            && let Some(images) = sequential(backend, path, entries, &sorted, w, h, look, cancel)
+            && let Some(images) =
+                sequential(backend, path, (entries, clock), &sorted, w, h, look, cancel)
         {
             let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
             for (img, &i) in images.into_iter().zip(&order) {
@@ -314,7 +370,7 @@ pub fn extract_source_frames(
                 .collect();
         }
     }
-    extract_each(backend, path, entries, times, w, h, look, cancel)
+    extract_each(backend, path, (entries, clock), times, w, h, look, cancel)
 }
 
 /// One seek per frame, with bounded parallelism.
@@ -322,7 +378,7 @@ pub fn extract_source_frames(
 fn extract_each(
     backend: &Backend,
     path: &Path,
-    entries: Option<&Entries>,
+    read: (Option<&Entries>, Option<&Clock>),
     times: &[Time],
     w: u32,
     h: u32,
@@ -339,7 +395,7 @@ fn extract_each(
         let out: Vec<Result<Image, MediaError>> = std::thread::scope(|s| {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|&t| s.spawn(move || frame_at(backend, path, entries, t, w, h, look, cancel)))
+                .map(|&t| s.spawn(move || frame_at(backend, path, read, t, w, h, look, cancel)))
                 .collect();
             handles
                 .into_iter()
@@ -389,7 +445,7 @@ pub fn measure_sharpness(
     for (shot, img) in shots.iter_mut().zip(extract_source_frames(
         backend,
         path,
-        entries,
+        (entries, None),
         &times,
         w,
         h,

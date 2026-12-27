@@ -6,6 +6,9 @@
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
 //! <cache>/v1/media/<fingerprint>/entries-e<N>-ff<M>.json where to start reading a source FFmpeg
 //!                                                        does not seek exactly (MPEG-TS, ...)
+//! <cache>/v1/media/<fingerprint>/clock-c<N>-ff<M>.json   the time base of its video and its
+//!                                                        start (D58); proxy-v<P>-clock-...:
+//!                                                        those of its proxy
 //! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
 //! <cache>/v1/media/<fingerprint>/hearing-v<N>-<model key>-<from>-<to>.json   checked speech of a range (flicks)
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>_<look>.ppm  extracted frames
@@ -17,7 +20,7 @@
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
 
 use crate::fs::write_atomic;
-use cinecut_model::entry::Entries;
+use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::hearing::{HEARING_VERSION, Hearing};
 use cinecut_model::project::{MediaInfo, fnv1a64};
 use cinecut_model::time::Time;
@@ -70,6 +73,10 @@ const PROBE_VERSION: u32 = 2;
 /// packets, per FFmpeg major version, whose demuxers they describe). 2: with the video stream's
 /// time base, and no rows in an MPEG-TS whose clock jumps by more than 5 s.
 const ENTRIES_VERSION: u32 = 2;
+
+/// Version of the cached `Clock`s of sources and their proxies (the time base of their video and
+/// their start, per FFmpeg major version, whose demuxers report them).
+const CLOCK_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct ProbeEntry {
@@ -235,6 +242,24 @@ impl Cache {
 
     pub fn put_entries(&self, fp: &str, e: &Entries) -> Result<(), String> {
         Self::write_json(&self.entries_path(fp), e)
+    }
+
+    /// `proxy`: the version of the proxy whose clock it is.
+    fn clock_path(&self, fp: &str, proxy: Option<u32>) -> PathBuf {
+        let of = proxy.map_or(String::new(), |v| format!("proxy-v{v}-"));
+        self.media_dir(fp).join(format!(
+            "{of}clock-c{CLOCK_VERSION}-{}.json",
+            self.backend_tag
+        ))
+    }
+
+    /// The clock of a source's video, or of its proxy of version `proxy`, as learnt before.
+    pub fn clock(&self, fp: &str, proxy: Option<u32>) -> Option<Clock> {
+        Self::read_json(&self.clock_path(fp, proxy))
+    }
+
+    pub fn put_clock(&self, fp: &str, proxy: Option<u32>, c: &Clock) -> Result<(), String> {
+        Self::write_json(&self.clock_path(fp, proxy), c)
     }
 
     /// The picture analysis of a source; `key` is `crate::analysis_key` of its asset.
