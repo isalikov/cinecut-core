@@ -103,8 +103,8 @@ impl Engine {
     /// Cached transcript of an asset by the configured backend (never transcribes).
     pub(crate) fn cached_transcript(&self, asset: &str) -> Option<Transcript> {
         let a = self.project().assets.get(asset)?;
-        self.cache
-            .transcript(&a.fingerprint, self.transcriber.as_ref()?.key())
+        let key = crate::speech_key(self.transcriber.as_ref()?.key(), a);
+        self.cache.transcript(&a.fingerprint, &key)
     }
 
     /// Words heard on V1 in `[from, to)` of the timeline: each unmuted clip's transcribed
@@ -375,9 +375,11 @@ impl Engine {
                 ));
             }
         };
+        let key = crate::speech_key(&key, &a);
         if let Some(t) = self.cache.transcript(&a.fingerprint, &key) {
             return Ok((t, None));
         }
+        let entries = self.entries_of(&a, cancel)?;
         let t0 = std::time::Instant::now();
         let (audio, _) = self.audio_analysis(&a, cancel)?;
         let regions = speech_regions(
@@ -391,7 +393,7 @@ impl Engine {
             .as_ref()
             .ok_or("transcription unavailable")?;
         let t = transcriber
-            .transcribe(Path::new(&a.path), &regions, cancel)
+            .transcribe(Path::new(&a.path), entries.as_deref(), &regions, cancel)
             .map_err(|e| format!("transcription failed: {e}"))?;
         self.cache.put_transcript(&a.fingerprint, &key, &t)?;
         Ok((t, Some(t0.elapsed().as_millis())))

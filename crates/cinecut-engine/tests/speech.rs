@@ -14,6 +14,7 @@ mod common;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, InspectReq, WatchReq};
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_model::entry::Entries;
 use cinecut_model::time::Time;
 use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use std::path::Path;
@@ -35,6 +36,7 @@ impl Transcriber for Mock {
     fn transcribe(
         &self,
         path: &Path,
+        _: Option<&Entries>,
         regions: &[(Time, Time)],
         _cancel: &CancelToken,
     ) -> Result<Transcript, MediaError> {

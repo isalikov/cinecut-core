@@ -4,6 +4,8 @@
 //! <cache>/v1/probe/<hash(path)>.json        path, size, mtime -> fingerprint + MediaInfo
 //! <cache>/v1/media/<fingerprint>/video-a<N>-ff<M>.json   structural video analysis
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
+//! <cache>/v1/media/<fingerprint>/entries-e<N>-ff<M>.json where to start reading a source FFmpeg
+//!                                                        does not seek exactly (MPEG-TS, ...)
 //! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
 //! <cache>/v1/media/<fingerprint>/hearing-v<N>-<model key>-<from>-<to>.json   checked speech of a range (flicks)
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>_<look>.ppm  extracted frames
@@ -15,6 +17,7 @@
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
 
 use crate::fs::write_atomic;
+use cinecut_model::entry::Entries;
 use cinecut_model::hearing::{HEARING_VERSION, Hearing};
 use cinecut_model::project::{MediaInfo, fnv1a64};
 use cinecut_model::time::Time;
@@ -62,6 +65,11 @@ pub struct Cache {
 /// Version of the cached probe results; entries of another version are probed again
 /// (2: the display size accounts for the sample aspect ratio).
 const PROBE_VERSION: u32 = 2;
+
+/// Version of the cached `Entries` of sources FFmpeg does not seek exactly (learnt from their
+/// packets, per FFmpeg major version, whose demuxers they describe). 2: with the video stream's
+/// time base, and no rows in an MPEG-TS whose clock jumps by more than 5 s.
+const ENTRIES_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct ProbeEntry {
@@ -199,9 +207,9 @@ impl Cache {
         write_atomic(p, &serde_json::to_vec(v).map_err(|e| e.to_string())?)
     }
 
-    fn video_path(&self, fp: &str) -> PathBuf {
+    fn video_path(&self, fp: &str, key: &str) -> PathBuf {
         self.media_dir(fp).join(format!(
-            "video-a{ANALYSIS_VERSION}-{}.json",
+            "video-a{ANALYSIS_VERSION}{key}-{}.json",
             self.backend_tag
         ))
     }
@@ -213,12 +221,29 @@ impl Cache {
         ))
     }
 
-    pub fn video(&self, fp: &str) -> Option<VideoAnalysis> {
-        Self::read_json(&self.video_path(fp))
+    fn entries_path(&self, fp: &str) -> PathBuf {
+        self.media_dir(fp).join(format!(
+            "entries-e{ENTRIES_VERSION}-{}.json",
+            self.backend_tag
+        ))
     }
 
-    pub fn put_video(&self, fp: &str, a: &VideoAnalysis) -> Result<(), String> {
-        Self::write_json(&self.video_path(fp), a)
+    /// Where to start reading a source FFmpeg does not seek exactly, as learnt before.
+    pub fn entries(&self, fp: &str) -> Option<Entries> {
+        Self::read_json(&self.entries_path(fp))
+    }
+
+    pub fn put_entries(&self, fp: &str, e: &Entries) -> Result<(), String> {
+        Self::write_json(&self.entries_path(fp), e)
+    }
+
+    /// The picture analysis of a source; `key` is `crate::analysis_key` of its asset.
+    pub fn video(&self, fp: &str, key: &str) -> Option<VideoAnalysis> {
+        Self::read_json(&self.video_path(fp, key))
+    }
+
+    pub fn put_video(&self, fp: &str, key: &str, a: &VideoAnalysis) -> Result<(), String> {
+        Self::write_json(&self.video_path(fp, key), a)
     }
 
     pub fn audio(&self, fp: &str) -> Option<AudioAnalysis> {
@@ -371,7 +396,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("cinecut-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let c = Cache::new(d.clone(), "9.0.2");
-        assert!(c.video("abc-1").is_none());
+        assert!(c.video("abc-1", "").is_none());
         let v = VideoAnalysis {
             version: ANALYSIS_VERSION,
             frames: 3,
@@ -389,9 +414,10 @@ mod tests {
             frozen: vec![],
             gradual: vec![],
         };
-        c.put_video("abc-1", &v).unwrap();
-        assert_eq!(c.video("abc-1"), Some(v));
-        assert!(c.video_path("abc-1").to_string_lossy().contains("ff9"));
+        c.put_video("abc-1", "", &v).unwrap();
+        assert_eq!(c.video("abc-1", ""), Some(v));
+        assert_eq!(c.video("abc-1", "-e1"), None);
+        assert!(c.video_path("abc-1", "").to_string_lossy().contains("ff9"));
         let img = Image::new(4, 2, [1, 2, 3]);
         c.put_frame("abc-1", Time::from_secs(2), 7, &img);
         assert_eq!(c.frame("abc-1", Time::from_secs(2), 4, 2, 7), Some(img));

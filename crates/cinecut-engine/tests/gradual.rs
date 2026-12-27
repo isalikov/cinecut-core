@@ -233,10 +233,7 @@ fn hardware_decode_gives_the_same_analysis_or_falls_back() {
     let file = dir.join("deep.mp4");
     let rate = cinecut_model::Rate::fps(30);
     let d = cinecut_model::Time::from_secs(2);
-    let run = |hw| {
-        cinecut_media::decode::analyze_video(b, &file, cinecut_model::Time::ZERO, d, rate, hw, &c)
-            .unwrap()
-    };
+    let run = |hw| cinecut_media::decode::analyze_video(b, &file, None, d, rate, hw, &c).unwrap();
     let sw = run(None);
     assert_eq!(sw.frames, 60);
     // An unusable hardware decoder falls back to software with the same result.

@@ -81,6 +81,9 @@ pub struct RenderPlan {
     pub look: Option<crate::look::Look>,
     /// Content id of the project state this plan was built from.
     pub content_id: String,
+    /// Where to start reading the sources FFmpeg does not seek exactly, by path (D57). `plan()`
+    /// leaves it empty; the engine fills it from what it learnt of those sources' packets.
+    pub entries: BTreeMap<String, std::sync::Arc<crate::entry::Entries>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1039,6 +1042,29 @@ impl RenderPlan {
             .chain(self.segments.iter().filter_map(|s| s.overlap.as_deref()))
     }
 
+    /// The paths of the sources it reads: footage of segments, overlays and audio layers, and of
+    /// the clips their pictures show (`entries` are wanted for these).
+    pub fn sources(&self) -> BTreeSet<&str> {
+        fn paint<'a>(p: &'a Paint, out: &mut BTreeSet<&'a str>) {
+            out.extend(p.inputs.iter().map(|i| i.path.as_str()));
+            for c in &p.clips {
+                paint(&c.paint, out);
+            }
+        }
+        let mut out = BTreeSet::new();
+        for s in &self.segments {
+            if let SegmentSource::Media { path, .. } = &s.source {
+                out.insert(path.as_str());
+            }
+        }
+        out.extend(self.overlays.iter().map(|o| o.path.as_str()));
+        out.extend(self.audio_layers.iter().map(|l| l.path.as_str()));
+        for p in self.paints() {
+            paint(p, &mut out);
+        }
+        out
+    }
+
     /// [`RenderPlan::paints`], to change.
     pub fn paints_mut(&mut self) -> impl Iterator<Item = &mut Paint> {
         let (paints, overlaps): (Vec<_>, Vec<_>) = (self.segments.iter_mut())
@@ -1550,6 +1576,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         master: None,
         look: s.look.clone(),
         content_id: project.content_id(),
+        entries: BTreeMap::new(),
     })
 }
 

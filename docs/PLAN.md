@@ -822,12 +822,34 @@ transparency from any tool still goes in through `place()`.
   B-frames, an open GOP and a single key frame, overlays with keys and fades, painted pictures,
   shown clips, ranges and parts (tests `cinecut-media/tests/seek.rs`, which fail when the frames are
   timed from the later point, and `cinecut-engine/tests/other_rates.rs`). Transport streams (no
-  index: a seek landed after the frame), variable rates, speeds, speed keys and freezes stay decoded
-  from the in point, and so does all sound (Opus and AC-3 were not exact when sought). Under an
+  index: a seek landed after the frame, and at the in point too, as D57 below found), variable
+  rates, speeds, speed keys and freezes stay decoded from the in point, and so does all sound (Opus and AC-3 were not exact when sought). Under an
   effect each part seeks instead of continuing a decoder: as fast for a whole render (19.54 s against
   19.57 s), faster for a range (0.90 s against 2.05 s); continued decoders stay for the rest. A 2 s
   range at the end of a 5 min 59.94 fps clip in a 30 fps film: 0.78 s instead of 3.93 s.
   `FRAMES_PER_SINGLE` re-measured with such footage and kept at 90.
+  Then, decision D57 (a fix of every version since 0.1.0): footage in containers FFmpeg does not
+  seek exactly started clips with a later frame held, whole exports included (MPEG-TS: 7 of 16
+  clips of real footage, up to 14 frames). Measured per container which ones FFmpeg seeks exactly
+  (MP4/MOV with long and open GOPs, Matroska with and without cues, AVI, MXF, FLV, ASF, NUT; WAV,
+  FLAC, AIFF, MP3, AAC); fragmented MP4 lands a frame late without the half second of lead, which
+  `watch` now reads too. The others are read as their entries say (`cinecut_model::entry`,
+  `cinecut_media::entry`), learnt from their packets at import and cached: MPEG-TS from the byte of
+  a key frame before the time (none where its clock jumps), Ogg a second earlier, MPEG-PS and the
+  rest from their start; the first filters of each stream move the timestamps to count from the
+  time asked for, so every frame gets the timestamp of an exact seek (FFmpeg 6.1 and 9.1 alike;
+  `-itsoffset`, tried first, fails more than 10 s after where reading starts, as FFmpeg puts such a
+  first timestamp back to 0), for every reader, each reading one stream: renders (V1, overlays,
+  painted, shown clips, sound, stretched sound), `watch`, analysis, speech checks, transcription,
+  proxies (which now keep the source's time base and read picture and sound apart). Shots found by
+  analysis no longer lie early by the container's start. Tests `cinecut-engine/tests/entries.rs`
+  (14 containers against the source decoded from its beginning: whole, range, parts, an overlay,
+  effects, previews, watched frames, a proxy, sound at its sample, shots; and 42 s of MPEG-PS with
+  B-frames, a TS with a single key frame, TS whose clock jumps or goes back, Ogg whose picture
+  starts late, VP8 in IVF, sound-only TS and Wave64, with clips past 10 s, 20 s and to the end, on
+  V1, on A2, held, previewed from a proxy and watched), and of the speech readers
+  (`cinecut-media` `transcribe` tests), which fail without the change. `RENDER_VERSION` 3,
+  `PROXY_VERSION` 2. A packet scan of a 30 min, 869 MB TS: 0.85 to 1.0 s.
 - [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),

@@ -42,10 +42,9 @@ impl Engine {
             if p.clips.get(clip).is_none_or(|c| c.mute) || a.media.audio.is_none() {
                 continue;
             }
-            let words = self
-                .transcriber
-                .as_ref()
-                .and_then(|t| self.cache.transcript(&a.fingerprint, t.key()));
+            let words = self.transcriber.as_ref().and_then(|t| {
+                (self.cache).transcript(&a.fingerprint, &crate::speech_key(t.key(), a))
+            });
             let source: Vec<(Time, Time)> = match words {
                 Some(t) => merge(t.words.iter().map(|w| (w.start, w.end)).collect(), WORD_GAP),
                 None => {

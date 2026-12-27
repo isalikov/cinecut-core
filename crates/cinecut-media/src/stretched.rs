@@ -4,9 +4,11 @@
 //! source. Clips at a constant speed keep `atempo`.
 
 use crate::backend::Backend;
+use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
 use crate::render::{PartCache, lead_trim, seek_point};
+use cinecut_model::entry::Entries;
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{RenderPlan, SegmentSource};
 use cinecut_model::time::Time;
@@ -32,6 +34,8 @@ pub type StretchedFiles = BTreeMap<Of, PathBuf>;
 pub(crate) struct Job<'a> {
     pub of: Of,
     path: &'a str,
+    /// Where to start reading the source, when FFmpeg does not seek it exactly.
+    entries: Option<&'a Entries>,
     src_in: Time,
     pace: &'a Pace,
     from: i64,
@@ -57,6 +61,7 @@ pub(crate) fn jobs(plan: &RenderPlan) -> Vec<Job<'_>> {
         Some(Job {
             of: Of::Segment(i),
             path,
+            entries: plan.entries.get(path).map(|e| e.as_ref()),
             src_in: *src_in,
             pace,
             from: s.skip_samples,
@@ -67,6 +72,7 @@ pub(crate) fn jobs(plan: &RenderPlan) -> Vec<Job<'_>> {
         Some(Job {
             of: Of::Layer(j),
             path: &l.path,
+            entries: plan.entries.get(&l.path).map(|e| e.as_ref()),
             src_in: l.src_in,
             pace: l.pace.as_deref()?,
             from: 0,
@@ -90,16 +96,17 @@ fn decode_args(job: &Job, sr: u32) -> Vec<OsString> {
         "error",
         "-protocol_whitelist",
         "file",
-        "-ss",
     ]
     .iter()
     .map(OsString::from)
     .collect();
-    args.push(seek.decimal_secs().into());
+    let read = entry::seek(job.entries, &[Stream::Audio], seek, seek);
+    args.extend(read.args);
     args.push("-t".into());
     args.push(
         (reach.saturating_add(off))
             .saturating_add(Time::from_millis(500))
+            .saturating_add(read.head)
             .decimal_secs()
             .into(),
     );
@@ -108,7 +115,8 @@ fn decode_args(job: &Job, sr: u32) -> Vec<OsString> {
     args.extend(["-map", "0:a:0", "-af"].iter().map(OsString::from));
     args.push(
         format!(
-            "asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=flt:channel_layouts=stereo{}",
+            "{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=flt:channel_layouts=stereo{}",
+            read.audio.filters(),
             lead_trim(off, sr)
         )
         .into(),
@@ -348,6 +356,7 @@ mod tests {
         let job = |from: i64, count: i64| Job {
             of: Of::Segment(0),
             path: &path,
+            entries: None,
             src_in: Time::from_millis(500),
             pace: &pace,
             from,

@@ -15,11 +15,13 @@
 //! truncated file at the destination.
 
 use crate::backend::Backend;
+use crate::entry::{self, Shift, Stream};
 use crate::error::MediaError;
 use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use crate::stretched::{self, Of, StretchedFiles};
+use cinecut_model::entry::Entries;
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
@@ -159,8 +161,9 @@ pub fn title_images(
 }
 
 /// Inputs are seeked this far before the first source time they need, so the source frame
-/// shown at the start (which may lie before it) is decoded too.
-const SEEK_LEAD: Time = Time(352_800_000);
+/// shown at the start (which may lie before it) is decoded too, and so frames shown before the
+/// key frame a demuxer lands on are too (fragmented MP4 lands a frame late without it, D57).
+pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 
 /// The version of what renders show. Raise it whenever the same project would now give another
 /// picture or sound. It keys what is kept of renders under the project's content instead of
@@ -169,7 +172,9 @@ const SEEK_LEAD: Time = Time(352_800_000);
 /// under their arguments and drawn content and follow by themselves.
 /// 2: growing overlays held at their first size, and fades of V1 started again inside ranges
 /// and parts (P12.9b).
-pub const RENDER_VERSION: u32 = 2;
+/// 3: sources FFmpeg does not seek exactly (MPEG-TS, MPEG-PS, Ogg) read from a key frame before
+/// the time or from their start, not from where a seek landed (D57).
+pub const RENDER_VERSION: u32 = 3;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -181,11 +186,15 @@ pub(crate) fn seek_point(at: Time) -> (Time, Time) {
 /// How a graph reads its source: `off`, how far before the in point its input is sought (`setpts`
 /// takes it away), and `cut`, the frames it drops right after `fps`. Footage at another constant
 /// rate (`Seek::Kept`) is read through the graph from its in point, but from later; the frames of
-/// that graph before those kept are dropped there, where they cost least (D56).
+/// that graph before those kept are dropped there, where they cost least (D56). A source read as
+/// its entries say starts elsewhere than the seek point, and its chains first count timestamps
+/// from there (`video`, `audio`, D57).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lead {
     pub off: Time,
     pub cut: i64,
+    pub video: Shift,
+    pub audio: Shift,
 }
 
 /// How much later than the seek point of a graph whose frame 0 shows source time `at` its input
@@ -204,32 +213,44 @@ fn later(at: Time, first: Time) -> Time {
     Time(x / ms * ms)
 }
 
-/// An input of `path` for a graph whose frame 0 shows source time `at` and which plays `len` of
-/// source from there: sought `SEEK_LEAD` before `at` (`seek_point`), `later` than that with the
-/// timestamps put back by as much, and cut half a second after its end; with how far before `at`
-/// the seek point lies. With `-t`, FFmpeg keeps the frames that start within that long of the
-/// first frame it keeps: from later on, never fewer.
-fn input(path: &str, at: Time, len: Time, later: Time) -> (Vec<OsString>, Time) {
+/// An input of `streams` of `path` for a graph whose frame 0 shows source time `at` and which
+/// plays `len` of source from there: sought `SEEK_LEAD` before `at` (`seek_point`), `later` than
+/// that with the timestamps put back by as much (a source FFmpeg does not seek exactly is read as
+/// its `entries` say, and its chains put them back), and cut half a second after its end; with
+/// how the graph reads it (no frames cut). With `-t`, FFmpeg keeps the frames that start within
+/// that long of the first frame it keeps: from later on, never fewer.
+fn input(
+    path: &str,
+    entries: Option<&Entries>,
+    streams: &[Stream],
+    at: Time,
+    len: Time,
+    later: Time,
+) -> (Vec<OsString>, Lead) {
     let (seek, off) = seek_point(at);
-    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
+    let mut args: Vec<OsString> = ["-protocol_whitelist", "file"]
         .iter()
         .map(OsString::from)
         .collect();
-    args.push(seek.saturating_add(later).decimal_secs().into());
-    if later > Time::ZERO {
-        args.push("-itsoffset".into());
-        args.push(later.decimal_secs().into());
-    }
+    let read = entry::seek(entries, streams, seek, seek.saturating_add(later));
+    args.extend(read.args);
     args.push("-t".into());
     args.push(
         len.saturating_add(off)
             .saturating_add(Time::from_millis(500))
+            .saturating_add(read.head)
             .decimal_secs()
             .into(),
     );
     args.push("-i".into());
     args.push(Backend::input(Path::new(path)));
-    (args, off)
+    let lead = Lead {
+        off,
+        cut: 0,
+        video: read.video,
+        audio: read.audio,
+    };
+    (args, lead)
 }
 
 /// `setpts` that puts source time `at` (`off` after the seek point) at 0 and plays at `speed`
@@ -337,12 +358,14 @@ pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, off: 
     out
 }
 
-/// `timing` for a graph read as `lead` says, then the frames it drops right after `fps`: the last
-/// frame is repeated first, so that a run starting past the source's end gets it too. The frames
-/// kept keep their timestamps, so expressions of time (an overlay's keys) give what they give in
-/// the graph from the in point, bit for bit.
+/// `timing` for a graph read as `lead` says (after the shift of a source read as its entries
+/// say), then the frames it drops right after `fps`: the last frame is repeated first, so that a
+/// run starting past the source's end gets it too. The frames kept keep their timestamps, so
+/// expressions of time (an overlay's keys) give what they give in the graph from the in point,
+/// bit for bit.
 pub(crate) fn timed(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead: Lead) -> String {
-    let mut out = timing(plan, speed, pace, lead.off);
+    let mut out = lead.video.filters();
+    out.push_str(&timing(plan, speed, pace, lead.off));
     if lead.cut > 0 {
         out.push_str(&format!(
             "tpad=stop_mode=clone:stop=-1,trim=start_frame={},",
@@ -606,18 +629,26 @@ pub(crate) fn segment_input(
     cut: Cut<'_>,
     src_in: Time,
     path: &str,
+    streams: &[Stream],
 ) -> (Vec<OsString>, Lead) {
     let cut_early = if cut.kept { cut.skip.max(0) } else { 0 };
     let later = match cut_early {
         0 => Time::ZERO,
         n => later(src_in, src_in.saturating_add(plan.fps.frames_to_time(n))),
     };
-    let (args, off) = input(path, src_in, cut.src_len(plan.fps), later);
+    let (args, lead) = input(
+        path,
+        plan.entries.get(path).map(|e| e.as_ref()),
+        streams,
+        src_in,
+        cut.src_len(plan.fps),
+        later,
+    );
     (
         args,
         Lead {
-            off,
             cut: cut_early,
+            ..lead
         },
     )
 }
@@ -709,8 +740,9 @@ pub(crate) fn overlay_input(
             0,
         ),
     };
-    let (args, off) = input(&o.path, from, len, later);
-    (args, Lead { off, cut })
+    let entries = plan.entries.get(&o.path).map(|e| e.as_ref());
+    let (args, lead) = input(&o.path, entries, &[Stream::Video], from, len, later);
+    (args, Lead { cut, ..lead })
 }
 
 /// The input of a painted picture (an intermediate file).
@@ -817,13 +849,28 @@ fn build(
                     ..Cut::of(seg)
                 };
                 let (k, lead) = if need {
-                    let (a, lead) = segment_input(plan, cut, *src_in, path);
+                    // The streams of the input that the graph takes: FFmpeg counts timestamps
+                    // from where they start.
+                    let streams: Vec<Stream> = [
+                        (video && painted.is_none()).then_some(Stream::Video),
+                        (sound && heard).then_some(Stream::Audio),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let (a, lead) = segment_input(plan, cut, *src_in, path, &streams);
                     args.extend(a);
                     input += 1;
                     (input - 1, lead)
                 } else {
                     let off = seek_point(*src_in).1;
-                    (usize::MAX, Lead { off, cut: 0 })
+                    let lead = Lead {
+                        off,
+                        cut: 0,
+                        video: Shift::None,
+                        audio: Shift::None,
+                    };
+                    (usize::MAX, lead)
                 };
                 let off = lead.off;
                 let look = if video {
@@ -849,7 +896,8 @@ fn build(
                 } else if *has_audio {
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
-                        "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        "[{k}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        lead.audio.filters(),
                         lead_trim(off, sr),
                         atempo(seg.speed),
                         if ss > 0 {
@@ -1024,18 +1072,21 @@ fn build(
                     input - 1
                 )
             } else {
-                args.extend(
-                    ["-protocol_whitelist", "file", "-ss"]
-                        .iter()
-                        .map(OsString::from),
+                args.extend(["-protocol_whitelist", "file"].iter().map(OsString::from));
+                let read = entry::seek(
+                    plan.entries.get(&layer.path).map(|e| e.as_ref()),
+                    &[Stream::Audio],
+                    layer.src_in,
+                    layer.src_in,
                 );
-                args.push(layer.src_in.decimal_secs().into());
+                args.extend(read.args);
                 args.push("-t".into());
                 args.push(
                     layer
                         .speed
                         .src(Time::from_samples(needed, sr))
                         .saturating_add(Time::from_millis(500))
+                        .saturating_add(read.head)
                         .decimal_secs()
                         .into(),
                 );
@@ -1043,8 +1094,9 @@ fn build(
                 args.push(Backend::input(Path::new(&layer.path)));
                 input += 1;
                 format!(
-                    "[{}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
+                    "[{}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
                     input - 1,
+                    read.audio.filters(),
                     atempo(layer.speed)
                 )
             };
@@ -1123,6 +1175,8 @@ fn build(
                 Lead {
                     off: Time::ZERO,
                     cut: 0,
+                    video: Shift::None,
+                    audio: Shift::None,
                 }
             }
             None => {
@@ -2625,6 +2679,7 @@ mod tests {
             master: None,
             look: None,
             content_id: "x".into(),
+            entries: Default::default(),
         }
     }
 

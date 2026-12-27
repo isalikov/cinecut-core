@@ -1,8 +1,9 @@
 //! cinecut-media: the replaceable media backend (FFmpeg/FFprobe subprocesses).
 //!
 //! Cinecut owns timeline semantics, validation and render planning (`cinecut-model`); this
-//! crate only executes: probing (`probe`), frame and sample decoding for perception
-//! (`decode`), compiling/executing/verifying render plans (`render`), pictures painted before
+//! crate only executes: probing (`probe`), where reading starts in sources FFmpeg does not seek
+//! exactly (`entry`), frame and sample decoding for perception (`decode`),
+//! compiling/executing/verifying render plans (`render`), pictures painted before
 //! a render (`painted`: drawn sources and effects, through painters the engine provides), the
 //! sound of clips with speed keys or freezes (`stretched`), and optional speech transcription
 //! (`transcribe`, whisper.cpp). All processes run
@@ -11,6 +12,7 @@
 pub mod backend;
 pub mod config;
 pub mod decode;
+pub mod entry;
 pub mod error;
 pub mod fonts;
 mod lock;

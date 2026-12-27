@@ -17,7 +17,7 @@ use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     Paint, Seek, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
 };
-use cinecut_model::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
+use cinecut_model::project::{Clip, Item, PlacedKind, Project, fnv1a64, overlay_track_number};
 use cinecut_model::time::{Rate, Time};
 use cinecut_perception::encode::{self, Format};
 use cinecut_perception::image::{ACCENT, Image};
@@ -88,6 +88,8 @@ enum Subject {
         label: String,
         path: PathBuf,
         fingerprint: String,
+        /// `crate::analysis_key` of the asset.
+        analysis: &'static str,
         rate: Rate,
         dw: u32,
         dh: u32,
@@ -116,6 +118,8 @@ enum Subject {
         id: String,
         asset: String,
         fingerprint: String,
+        /// `crate::analysis_key` of the asset.
+        analysis: &'static str,
         /// Where the clip's source plays: speed or keys, and freezes.
         pace: Box<Pace>,
         frames: i64,
@@ -141,6 +145,13 @@ struct Shot {
 
 /// Frame-cache key of frames read from a proxy (`decode::Look::key` is 0 or a hash).
 const PROXY_FRAMES: u64 = 1;
+
+/// The frame-cache key of frames of a source converted with look key `k`, read from half a
+/// second before each time or as its entries say (D57): frames kept before were read from the
+/// time itself, which in MPEG-TS and fragmented MP4 can land after the frame.
+fn source_frames(k: u64, entered: bool) -> u64 {
+    fnv1a64(format!("reads-2:{k}:{entered}").as_bytes())
+}
 
 impl WatchReq {
     /// The rendered timeline is watched: needs a preview render (otherwise only sources are
@@ -177,6 +188,7 @@ impl Engine {
                     label: label.to_string(),
                     path: PathBuf::from(&a.path),
                     fingerprint: a.fingerprint.clone(),
+                    analysis: crate::analysis_key(a),
                     rate: v.map(|v| v.rate).unwrap_or(Rate::fps(30)),
                     dw: v.map(|v| v.display_width).unwrap_or(0),
                     dh: v.map(|v| v.display_height).unwrap_or(0),
@@ -225,6 +237,7 @@ impl Engine {
                 id: c.id.clone(),
                 asset: a.id.clone(),
                 fingerprint: a.fingerprint.clone(),
+                analysis: crate::analysis_key(a),
                 pace: Box::new(c.pace(fps)),
                 frames,
                 len: fps.frames_to_time(frames),
@@ -432,18 +445,19 @@ impl Engine {
                 Subject::Source {
                     id,
                     fingerprint,
+                    analysis,
                     origin,
                     len,
                     ..
                 },
             ) => {
                 let asset_id = id.clone();
-                if self.cache().video(fingerprint).is_none() {
+                if self.cache().video(fingerprint, analysis).is_none() {
                     analysis_note = Some(self.analyze(&asset_id, cancel)?);
                 }
                 let v = self
                     .cache()
-                    .video(fingerprint)
+                    .video(fingerprint, analysis)
                     .ok_or("video analysis unavailable")?;
                 let in_range: Vec<_> = v
                     .shots
@@ -477,16 +491,18 @@ impl Engine {
                 Subject::Painted {
                     asset,
                     fingerprint,
+                    analysis,
                     pace,
                     len,
                     ..
                 },
             ) => {
                 // The shots of the source the clip shows, at their representative frames.
-                if self.cache().video(fingerprint).is_none() {
+                if self.cache().video(fingerprint, analysis).is_none() {
                     analysis_note = Some(self.analyze(asset, cancel)?);
                 }
-                let v = (self.cache().video(fingerprint)).ok_or("video analysis unavailable")?;
+                let v = (self.cache().video(fingerprint, analysis))
+                    .ok_or("video analysis unavailable")?;
                 let (s0, s1) = (pace.src(from), pace.src(to));
                 let in_range: Vec<_> = (v.shots.iter())
                     .filter(|s| s.end > s0 && s.start < s1)
@@ -570,9 +586,10 @@ impl Engine {
                 dh,
                 picture,
                 origin,
+                analysis,
                 ..
             } => {
-                let shots = self.cache().video(fingerprint);
+                let shots = self.cache().video(fingerprint, analysis);
                 for p in picks.iter_mut() {
                     let src = origin.saturating_add(p.t);
                     let shot_n = shots.as_ref().and_then(|v| {
@@ -859,11 +876,22 @@ impl Engine {
             let (pw, ph) = cinecut_media::proxy::proxy_size((dw, dh));
             (p.is_file() && w <= pw && h <= ph).then_some(p)
         });
+        // A source FFmpeg does not seek exactly is read as its entries say.
+        let entries = match (&proxy, &source) {
+            (None, Some((fp, _))) => {
+                let project = std::sync::Arc::clone(self.session_project());
+                match project.assets.values().find(|a| &a.fingerprint == fp) {
+                    Some(a) => self.entries_of(a, cancel)?,
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         let (file, look, look_key) = match (&proxy, &source, self.backend()) {
             (Some(p), _, _) => (p.clone(), decode::Look::default(), PROXY_FRAMES),
             (None, Some((_, picture)), Some(b)) => {
                 let l = decode::Look::of(b, picture);
-                let k = l.key();
+                let k = source_frames(l.key(), entries.is_some());
                 (file, l, k)
             }
             _ => (file, decode::Look::default(), 0),
@@ -880,6 +908,7 @@ impl Engine {
                 let img = decode::extract_source_frames(
                     &backend,
                     f,
+                    None,
                     &[Time::ZERO],
                     w,
                     h,
@@ -969,8 +998,16 @@ impl Engine {
         if !missing.is_empty() {
             let backend = self.backend().ok_or("media backend unavailable")?.clone();
             let want_times: Vec<Time> = missing.iter().map(|i| times[*i]).collect();
-            let got =
-                decode::extract_source_frames(&backend, &file, &want_times, w, h, &look, cancel);
+            let got = decode::extract_source_frames(
+                &backend,
+                &file,
+                entries.as_deref(),
+                &want_times,
+                w,
+                h,
+                &look,
+                cancel,
+            );
             for (k, r) in missing.iter().zip(got) {
                 match r {
                     Ok(img) => {
@@ -1113,6 +1150,7 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join("; ")
             })?;
+            self.give_entries(&project, &mut plan, cancel)?;
             if proxy {
                 self.use_proxies(&project, &mut plan);
             }

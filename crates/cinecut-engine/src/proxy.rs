@@ -75,10 +75,15 @@ impl Engine {
             Ok(b) => b,
             Err(e) => return Reply::err(format!("ERR {e}")),
         };
+        let entries = match self.entries_of(&a, cancel) {
+            Ok(e) => e,
+            Err(e) => return Reply::err(format!("ERR {e}")),
+        };
         let t0 = std::time::Instant::now();
         match make_proxy(
             backend,
             std::path::Path::new(&a.path),
+            entries.as_deref(),
             &source_picture(&a),
             display,
             a.video_duration(),

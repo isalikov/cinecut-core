@@ -36,6 +36,7 @@
 //! enlarges the frame-sized picture, not the source.
 
 use crate::backend::Backend;
+use crate::entry;
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Decoder, Frames, Limits};
 use crate::render::{self, LookFiles, PartCache, Profile, SDR709};
@@ -515,7 +516,8 @@ fn shown_decode(
         end: skip + (b - a),
         kept: input.seek == Seek::Kept,
     };
-    let (mut args, lead) = render::segment_input(plan, cut, src_in, &input.path);
+    let (mut args, lead) =
+        render::segment_input(plan, cut, src_in, &input.path, &[entry::Stream::Video]);
     let picture = &input.picture;
     let fit = match shown
         .paint
@@ -568,7 +570,7 @@ fn segment_decode(
     size: (u32, u32),
     look: &str,
 ) -> Vec<OsString> {
-    let (mut args, lead) = render::segment_input(plan, cut, src_in, path);
+    let (mut args, lead) = render::segment_input(plan, cut, src_in, path, &[entry::Stream::Video]);
     let chain = render::segment_picture(0, plan, cut, picture, lead, size, look);
     args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
     raw_out(head(args), false)

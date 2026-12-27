@@ -8,8 +8,11 @@
 //! tie); overlays with keys and fades; painted pictures of the clip's own footage, of a clip an
 //! effect shows and of a transition drawn by an effect, in ranges and in parts. Ranges more
 //! than a second into a clip are sought (`-itsoffset`), which the tests check. A transport
-//! stream and footage the probe finds variable are decoded from the in point as before; a
-//! jittered and a gapped file the probe finds constant are sought, with the same frames.
+//! stream and footage the probe finds variable are decoded from the in point as before. Plans
+//! here carry no entries, so a transport stream is still sought the old way and its ranges are
+//! compared with a whole render read the same way; that its frames are the source's (D57) is
+//! tested with the engine (`entries.rs`). A jittered and a gapped file the probe finds constant
+//! are sought, with the same frames.
 
 use cinecut_media::painted::{self, Painter, Painters, Picture};
 use cinecut_media::render::{self, Profile};

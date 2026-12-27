@@ -53,6 +53,13 @@ pub fn import_path(
     let media = probe::probe(backend, p, cancel)
         .map_err(|e| format!("cannot read '{}': {e}", p.display()))?;
     let fingerprint = probe::fingerprint(p).map_err(|e| e.to_string())?;
+    // Where to start reading a source FFmpeg does not seek exactly is learnt with its probe
+    // (D57); the engine learns it on first use when this is missing.
+    if cinecut_media::entry::needed(&media.container) && cache.entries(&fingerprint).is_none() {
+        let e = cinecut_media::entry::scan(backend, p, &media.container, media.size_bytes, cancel)
+            .map_err(|e| format!("cannot read the packets of '{}': {e}", p.display()))?;
+        cache.put_entries(&fingerprint, &e)?;
+    }
     cache.probe_put(p, &fingerprint, &media);
     Ok(Asset {
         id: String::new(),
@@ -71,7 +78,7 @@ impl cinecut_lang::Host for EngineHost<'_> {
 
     fn shots(&mut self, asset: &Asset) -> Option<Vec<(Time, Time)>> {
         self.cache
-            .video(&asset.fingerprint)
+            .video(&asset.fingerprint, crate::analysis_key(asset))
             .map(|v| v.shots.iter().map(|s| (s.start, s.end)).collect())
     }
 
@@ -80,8 +87,10 @@ impl cinecut_lang::Host for EngineHost<'_> {
     }
 
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
-        self.cache
-            .transcript(&asset.fingerprint, self.transcript_key?)
+        self.cache.transcript(
+            &asset.fingerprint,
+            &crate::speech_key(self.transcript_key?, asset),
+        )
     }
 
     fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String> {

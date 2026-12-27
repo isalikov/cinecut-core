@@ -1,8 +1,10 @@
 //! Frame extraction and streaming analysis decodes.
 
 use crate::backend::Backend;
+use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
+use cinecut_model::entry::Entries;
 use cinecut_model::plan::SourcePicture;
 use cinecut_model::project::fnv1a64;
 use cinecut_model::time::{Rate, Time};
@@ -19,6 +21,16 @@ pub const ANALYSIS_H: usize = 36;
 
 fn os(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
+}
+
+/// Where to start reading a source for frames from `t` on: `render::SEEK_LEAD` earlier when it
+/// is sought, as renders read it (a fragmented MP4 sought to `t` itself lands on a key frame shown
+/// after a frame at `t` now and then, D57); where its entries say otherwise.
+fn lead(entries: Option<&Entries>, t: Time) -> Time {
+    match entries {
+        None => t.saturating_sub(crate::render::SEEK_LEAD).max(Time::ZERO),
+        Some(_) => t,
+    }
 }
 
 /// Fit a display size into `max_w` x `max_h`, preserving aspect, with even dimensions.
@@ -96,12 +108,14 @@ pub fn extract_frame(
     h: u32,
     cancel: &CancelToken,
 ) -> Result<Image, MediaError> {
-    frame_at(backend, path, t, w, h, &Look::default(), cancel)
+    frame_at(backend, path, None, t, w, h, &Look::default(), cancel)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn frame_at(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     t: Time,
     w: u32,
     h: u32,
@@ -115,9 +129,10 @@ fn frame_at(
         "error",
         "-protocol_whitelist",
         "file",
-        "-ss",
     ]);
-    args.push(t.max(Time::ZERO).decimal_secs().into());
+    let t = t.max(Time::ZERO);
+    let read = entry::seek(entries, &[Stream::Video], t, lead(entries, t));
+    args.extend(read.args);
     args.push("-i".into());
     args.push(Backend::input(path));
     args.extend(os(&[
@@ -130,7 +145,7 @@ fn frame_at(
         "-dn",
         "-vf",
     ]));
-    args.push(look.filter(w, h).into());
+    args.push(format!("{}{}", read.video.filters(), look.filter(w, h)).into());
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
     let expect = w as usize * h as usize * 3;
     let (out, fin) = process::run(
@@ -183,12 +198,14 @@ pub fn extract_sequential(
     h: u32,
     cancel: &CancelToken,
 ) -> Option<Vec<Image>> {
-    sequential(backend, path, times, w, h, &Look::default(), cancel)
+    sequential(backend, path, None, times, w, h, &Look::default(), cancel)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sequential(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     times: &[Time],
     w: u32,
     h: u32,
@@ -208,13 +225,21 @@ fn sequential(
         "error",
         "-protocol_whitelist",
         "file",
-        "-ss",
     ]);
-    args.push(start.decimal_secs().into());
+    let read = entry::seek(entries, &[Stream::Video], start, lead(entries, start));
+    args.extend(read.args);
     args.push("-i".into());
     args.push(Backend::input(path));
     args.extend(os(&["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"]));
-    args.push(format!("select='{}',{}", select_expr(&offsets), look.filter(w, h)).into());
+    args.push(
+        format!(
+            "{}select='{}',{}",
+            read.video.filters(),
+            select_expr(&offsets),
+            look.filter(w, h)
+        )
+        .into(),
+    );
     args.extend(os(&["-fps_mode", "passthrough", "-frames:v"]));
     args.push(times.len().to_string().into());
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
@@ -251,13 +276,16 @@ pub fn extract_frames(
     h: u32,
     cancel: &CancelToken,
 ) -> Vec<Result<Image, MediaError>> {
-    extract_source_frames(backend, path, times, w, h, &Look::default(), cancel)
+    extract_source_frames(backend, path, None, times, w, h, &Look::default(), cancel)
 }
 
-/// [`extract_frames`] converted to RGB the way `look` says.
+/// [`extract_frames`] of a source, read as its `entries` say (`entry::seek`), converted to RGB
+/// the way `look` says.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_source_frames(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     times: &[Time],
     w: u32,
     h: u32,
@@ -274,7 +302,7 @@ pub fn extract_source_frames(
         let span = sorted[sorted.len() - 1].saturating_sub(sorted[0]);
         if distinct
             && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0
-            && let Some(images) = sequential(backend, path, &sorted, w, h, look, cancel)
+            && let Some(images) = sequential(backend, path, entries, &sorted, w, h, look, cancel)
         {
             let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
             for (img, &i) in images.into_iter().zip(&order) {
@@ -286,13 +314,15 @@ pub fn extract_source_frames(
                 .collect();
         }
     }
-    extract_each(backend, path, times, w, h, look, cancel)
+    extract_each(backend, path, entries, times, w, h, look, cancel)
 }
 
 /// One seek per frame, with bounded parallelism.
+#[allow(clippy::too_many_arguments)]
 fn extract_each(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     times: &[Time],
     w: u32,
     h: u32,
@@ -309,7 +339,7 @@ fn extract_each(
         let out: Vec<Result<Image, MediaError>> = std::thread::scope(|s| {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|&t| s.spawn(move || frame_at(backend, path, t, w, h, look, cancel)))
+                .map(|&t| s.spawn(move || frame_at(backend, path, entries, t, w, h, look, cancel)))
                 .collect();
             handles
                 .into_iter()
@@ -349,16 +379,23 @@ fn analysis_timeout(duration: Time) -> Limits {
 pub fn measure_sharpness(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     shots: &mut [cinecut_perception::video::Shot],
     display: (u32, u32),
     cancel: &CancelToken,
 ) {
     let (w, h) = fit_size(display.0, display.1, 320, 320);
     let times: Vec<Time> = shots.iter().map(|s| s.rep).collect();
-    for (shot, img) in shots
-        .iter_mut()
-        .zip(extract_frames(backend, path, &times, w, h, cancel))
-    {
+    for (shot, img) in shots.iter_mut().zip(extract_source_frames(
+        backend,
+        path,
+        entries,
+        &times,
+        w,
+        h,
+        &Look::default(),
+        cancel,
+    )) {
         shot.sharpness = img
             .ok()
             .and_then(|i| cinecut_perception::video::sharpness(&i));
@@ -366,11 +403,13 @@ pub fn measure_sharpness(
 }
 
 /// Decode every frame at 64x36 luma and run structural analysis. Frame times come from the
-/// decoder (`showinfo`), normalized so that `origin` (the container start) is source time 0.
+/// decoder (`showinfo`) and count from the container's start, Cinecut's source time 0: FFmpeg
+/// counts them from there, or from where the picture starts in containers whose start it
+/// corrects, which `entries` puts back (D57).
 pub fn analyze_video(
     backend: &Backend,
     path: &Path,
-    origin: Time,
+    entries: Option<&Entries>,
     duration: Time,
     fallback_rate: Rate,
     hwaccel: Option<&str>,
@@ -382,7 +421,7 @@ pub fn analyze_video(
         match analyze_video_once(
             backend,
             path,
-            origin,
+            entries,
             duration,
             fallback_rate,
             Some(hw),
@@ -393,13 +432,21 @@ pub fn analyze_video(
             Err(_) => {}
         }
     }
-    analyze_video_once(backend, path, origin, duration, fallback_rate, None, cancel)
+    analyze_video_once(
+        backend,
+        path,
+        entries,
+        duration,
+        fallback_rate,
+        None,
+        cancel,
+    )
 }
 
 fn analyze_video_once(
     backend: &Backend,
     path: &Path,
-    origin: Time,
+    entries: Option<&Entries>,
     duration: Time,
     fallback_rate: Rate,
     hwaccel: Option<&str>,
@@ -410,6 +457,8 @@ fn analyze_video_once(
         args.push("-hwaccel".into());
         args.push(hw.into());
     }
+    let read = entry::whole(entries, &[Stream::Video]);
+    args.extend(read.args);
     args.extend(os(&["-protocol_whitelist", "file", "-i"]));
     args.push(Backend::input(path));
     args.extend(os(&[
@@ -422,7 +471,13 @@ fn analyze_video_once(
         "passthrough",
         "-vf",
     ]));
-    args.push(format!("scale={ANALYSIS_W}:{ANALYSIS_H}:flags=area,format=gray,showinfo").into());
+    args.push(
+        format!(
+            "{}scale={ANALYSIS_W}:{ANALYSIS_H}:flags=area,format=gray,showinfo",
+            read.video.filters()
+        )
+        .into(),
+    );
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]));
     let mut an = VideoAnalyzer::new(ANALYSIS_W, ANALYSIS_H);
     let frame = ANALYSIS_W * ANALYSIS_H;
@@ -445,7 +500,7 @@ fn analyze_video_once(
         .kept
         .iter()
         .filter_map(|s| Time::parse_secs(s).ok())
-        .map(|t| t.saturating_sub(origin).max(Time::ZERO))
+        .map(|t| t.max(Time::ZERO))
         .collect();
     if !an.retime(&pts) {
         an.retime_uniform(fallback_rate);

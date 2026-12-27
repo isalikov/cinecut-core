@@ -13,6 +13,7 @@ use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::decode::extract_frame;
 use cinecut_media::{CancelToken, MediaError, Transcriber};
 use cinecut_model::Rate;
+use cinecut_model::entry::Entries;
 use cinecut_model::project::TitlePos;
 use cinecut_model::text::{TextStyle, Weight};
 use cinecut_model::time::Time;
@@ -36,6 +37,7 @@ impl Transcriber for Mock {
     fn transcribe(
         &self,
         _: &Path,
+        _: Option<&Entries>,
         regions: &[(Time, Time)],
         _: &CancelToken,
     ) -> Result<Transcript, MediaError> {

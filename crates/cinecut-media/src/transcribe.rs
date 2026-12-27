@@ -13,11 +13,13 @@
 //! of the model, for either purpose, holds the machine-wide lock (`lock`).
 
 use crate::backend::{Backend, find_tool};
+use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::lock::ModelLock;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use crate::tmp::TempDir;
+use cinecut_model::entry::Entries;
 use cinecut_model::hearing::Pass;
 use cinecut_model::project::fnv1a64;
 use cinecut_model::time::Time;
@@ -37,10 +39,12 @@ pub trait Transcriber: Send + Sync {
     /// One line for `doctor`.
     fn describe(&self) -> String;
     /// Transcribe `regions` (sorted, disjoint source ranges) of the first audio stream of
-    /// `path`. Word times are source times.
+    /// `path` (read as its `entries` say, when FFmpeg does not seek it exactly). Word times are
+    /// source times.
     fn transcribe(
         &self,
         path: &Path,
+        entries: Option<&Entries>,
         regions: &[(Time, Time)],
         cancel: &CancelToken,
     ) -> Result<Transcript, MediaError>;
@@ -51,12 +55,13 @@ pub trait Transcriber: Send + Sync {
     fn hear(
         &self,
         path: &Path,
+        entries: Option<&Entries>,
         from: Time,
         to: Time,
         duration: Time,
         cancel: &CancelToken,
     ) -> Result<Vec<Pass>, MediaError> {
-        let _ = (path, from, to, duration, cancel);
+        let _ = (path, entries, from, to, duration, cancel);
         Err(MediaError::Unsupported(format!(
             "{} cannot check speech with several passes",
             self.model()
@@ -237,12 +242,20 @@ impl WhisperCpp {
 }
 
 /// FFmpeg arguments that join `regions` of the first audio stream into a 16 kHz mono WAV.
-pub fn extract_args(input: &Path, regions: &[(Time, Time)], wav: &Path) -> Vec<OsString> {
+pub fn extract_args(
+    input: &Path,
+    entries: Option<&Entries>,
+    regions: &[(Time, Time)],
+    wav: &Path,
+) -> Vec<OsString> {
+    // Decoded whole: timestamps counted from the container's start.
+    let read = entry::whole(entries, &[Stream::Audio]);
     let mut graph: Vec<String> = Vec::new();
     let mut ins = String::new();
     for (i, (a, b)) in regions.iter().enumerate() {
         graph.push(format!(
-            "[0:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS[s{i}]",
+            "[0:a:0]{}atrim=start={}:end={},asetpts=PTS-STARTPTS[s{i}]",
+            read.audio.filters(),
             a.decimal_secs(),
             b.decimal_secs()
         ));
@@ -260,11 +273,12 @@ pub fn extract_args(input: &Path, regions: &[(Time, Time)], wav: &Path) -> Vec<O
         "-y",
         "-protocol_whitelist",
         "file",
-        "-i",
     ]
     .iter()
     .map(OsString::from)
     .collect();
+    args.extend(read.args);
+    args.push("-i".into());
     args.push(Backend::input(input));
     args.push("-filter_complex".into());
     args.push(graph.join(";").into());
@@ -279,7 +293,11 @@ pub fn extract_args(input: &Path, regions: &[(Time, Time)], wav: &Path) -> Vec<O
 
 /// FFmpeg arguments that write the sound of every pass to its own 16 kHz mono WAV, decoding
 /// the source once.
-fn listen_args(input: &Path, passes: &[(Listen, PathBuf)]) -> Vec<OsString> {
+fn listen_args(
+    input: &Path,
+    entries: Option<&Entries>,
+    passes: &[(Listen, PathBuf)],
+) -> Vec<OsString> {
     let start = passes
         .iter()
         .map(|(l, _)| l.from)
@@ -289,8 +307,10 @@ fn listen_args(input: &Path, passes: &[(Listen, PathBuf)]) -> Vec<OsString> {
     // Sound that starts late or ends early in the source keeps its place: silence fills the
     // rest, and FFmpeg does not fail over a cut without any sound.
     let length = end.saturating_sub(start).decimal_secs();
+    let read = entry::seek(entries, &[Stream::Audio], start, start);
     let mut graph = format!(
-        "[0:a:0]aresample=async=1:first_pts=0,apad=whole_dur={length},asetpts=N/SR/TB,asplit={}",
+        "[0:a:0]{}aresample=async=1:first_pts=0,apad=whole_dur={length},asetpts=N/SR/TB,asplit={}",
+        read.audio.filters(),
         passes.len()
     );
     for i in 0..passes.len() {
@@ -312,14 +332,18 @@ fn listen_args(input: &Path, passes: &[(Listen, PathBuf)]) -> Vec<OsString> {
         "-y",
         "-protocol_whitelist",
         "file",
-        "-ss",
     ]
     .iter()
     .map(OsString::from)
     .collect();
-    args.push(start.decimal_secs().into());
+    args.extend(read.args);
     args.push("-t".into());
-    args.push(length.into());
+    args.push(
+        end.saturating_sub(start)
+            .saturating_add(read.head)
+            .decimal_secs()
+            .into(),
+    );
     args.push("-i".into());
     args.push(Backend::input(input));
     args.push("-filter_complex".into());
@@ -676,6 +700,7 @@ impl Transcriber for WhisperCpp {
     fn transcribe(
         &self,
         path: &Path,
+        entries: Option<&Entries>,
         regions: &[(Time, Time)],
         cancel: &CancelToken,
     ) -> Result<Transcript, MediaError> {
@@ -698,7 +723,7 @@ impl Transcriber for WhisperCpp {
         let wav = dir.path().join("speech.wav");
         let (_, fin) = process::run(
             &self.ffmpeg,
-            &extract_args(path, regions, &wav),
+            &extract_args(path, entries, regions, &wav),
             extract_limits(speech),
             cancel,
         )?;
@@ -738,6 +763,7 @@ impl Transcriber for WhisperCpp {
     fn hear(
         &self,
         path: &Path,
+        entries: Option<&Entries>,
         from: Time,
         to: Time,
         duration: Time,
@@ -755,7 +781,7 @@ impl Transcriber for WhisperCpp {
             .sum();
         let (_, fin) = process::run(
             &self.ffmpeg,
-            &listen_args(path, &passes),
+            &listen_args(path, entries, &passes),
             extract_limits(audio),
             cancel,
         )?;
@@ -829,6 +855,7 @@ mod tests {
         let s = |x: &str| Time::parse_secs(x).unwrap();
         let args = extract_args(
             Path::new("/m/a.mp4"),
+            None,
             &[(s("1.8"), s("9.2")), (s("11.8"), s("18.7"))],
             Path::new("/tmp/x/speech.wav"),
         );
@@ -882,7 +909,7 @@ mod tests {
             .enumerate()
             .map(|(i, l)| (l, PathBuf::from(format!("/t/pass{i}.wav"))))
             .collect();
-        let args: Vec<String> = listen_args(Path::new("/m/-a.mp4"), &passes)
+        let args: Vec<String> = listen_args(Path::new("/m/-a.mp4"), None, &passes)
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -1104,7 +1131,9 @@ done
         let (_, fin) = process::run(&w.ffmpeg, &args, Limits::secs(60), &none).unwrap();
         process::check(&fin, "test media").unwrap();
 
-        let passes = w.hear(&src, s("1.5"), s("3"), s("12"), &none).unwrap();
+        let passes = w
+            .hear(&src, None, s("1.5"), s("3"), s("12"), &none)
+            .unwrap();
         assert_eq!(passes.len(), 6);
         let start = |i: usize| passes[i].words[0].start;
         assert_eq!((start(0), start(5)), (s("1.3"), s("0.1")));
@@ -1136,12 +1165,12 @@ done
         assert!((secs(onset) - 0.8).abs() < 0.05, "{}", secs(onset));
 
         // After the sound has ended there is nothing to recognise in the narrow cuts.
-        let passes = w.hear(&src, s("6"), s("7"), s("12"), &none).unwrap();
+        let passes = w.hear(&src, None, s("6"), s("7"), s("12"), &none).unwrap();
         assert!(passes[..3].iter().all(|p| p.words.is_empty()));
         assert!(passes[3..].iter().all(|p| p.words.len() == 1));
 
         // No sound even with the wide context: the model is not asked.
-        let passes = w.hear(&src, s("9"), s("10"), s("12"), &none).unwrap();
+        let passes = w.hear(&src, None, s("9"), s("10"), s("12"), &none).unwrap();
         assert_eq!(passes.len(), 6);
         assert!(passes.iter().all(|p| p.words.is_empty()));
         let log = std::fs::read_to_string(dir.path().join("whisper-cli.args")).unwrap();
@@ -1149,7 +1178,7 @@ done
 
         let cancelled = CancelToken::new();
         cancelled.cancel();
-        let r = w.hear(&src, s("1.5"), s("3"), s("12"), &cancelled);
+        let r = w.hear(&src, None, s("1.5"), s("3"), s("12"), &cancelled);
         assert!(matches!(r, Err(MediaError::Cancelled)), "{r:?}");
     }
 
@@ -1166,6 +1195,7 @@ done
         let passes = w
             .hear(
                 Path::new(v[3]),
+                None,
                 s(v[2]),
                 s(v[1]),
                 s(v[0]),
@@ -1197,5 +1227,129 @@ done
                 slot.variants
             );
         }
+    }
+
+    /// Mono samples of a 16 kHz WAV file that `listen_args` or `extract_args` wrote.
+    fn wav16(file: &Path) -> Vec<f32> {
+        let bytes = std::fs::read(file).unwrap();
+        (wav_samples(&bytes).unwrap().as_chunks::<2>().0.iter())
+            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+            .collect()
+    }
+
+    /// The lag (in samples) at which `reference` (which starts `max` samples early) matches
+    /// `got` best, and how well (normalized correlation).
+    fn lag(got: &[f32], reference: &[f32], max: usize) -> (i64, f64) {
+        let energy = |x: &[f32]| x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+        let mut best = (0i64, f64::MIN);
+        for l in 0..=2 * max {
+            let r = &reference[l..l + got.len()];
+            let dot: f64 = (got.iter().zip(r))
+                .map(|(a, b)| f64::from(*a) * f64::from(*b))
+                .sum();
+            let c = dot / (energy(got) * energy(r)).sqrt().max(1e-12);
+            if c > best.1 {
+                best = (l as i64 - max as i64, c);
+            }
+        }
+        best
+    }
+
+    /// Sound for speech late in sources that FFmpeg reads from far before the time asked for
+    /// (D57): MPEG-PS from its start, MPEG-TS with a single key frame from that frame. Every pass
+    /// of `hear` and every region of a transcription starts at its sample, as the source decoded
+    /// from its beginning has it.
+    #[test]
+    fn speech_sound_late_in_sources_read_from_far_before_starts_at_its_sample() {
+        let Some(b) = crate::backend::Backend::detect().ok() else {
+            assert!(std::env::var_os("CINECUT_REQUIRE_FFMPEG").is_none());
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("cinecut-speech-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let noise = "anoisesrc=d=42:c=pink:r=48000:a=0.25:seed=7";
+        let one_key = ["-g", "2000", "-keyint_min", "2000", "-sc_threshold", "0"];
+        let files: [(&str, &str, Vec<&str>); 2] = [
+            (
+                "ps.mpg",
+                "mpeg",
+                vec!["-c:v", "mpeg2video", "-c:a", "mp2", "-f", "mpeg"],
+            ),
+            (
+                "gop.ts",
+                "mpegts",
+                [&["-c:v", "libx264"][..], &one_key[..], &["-c:a", "aac"][..]].concat(),
+            ),
+        ];
+        let mut bad = Vec::new();
+        for (file, container, opts) in files {
+            let path = dir.join(file);
+            let st = std::process::Command::new(&b.ffmpeg)
+                .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .args(["color=s=64x36:r=25:d=42", "-f", "lavfi", "-i", noise])
+                .args(opts)
+                .args(["-threads", "2", "-t", "42"])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let size = std::fs::metadata(&path).unwrap().len();
+            let e = entry::scan(&b, &path, container, size, &CancelToken::new()).unwrap();
+            // The source from `at` (microseconds of source time) on, 50 ms early.
+            let source = |at: i64| -> Vec<f32> {
+                let from = (e.start + at - 50_000) as f64 / 1e6;
+                let out = std::process::Command::new(&b.ffmpeg)
+                    .args(["-nostdin", "-loglevel", "error", "-copyts", "-i"])
+                    .arg(&path)
+                    .args(["-map", "0:a:0", "-af", &format!("atrim=start={from:.6}")])
+                    .args(["-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
+                    .output()
+                    .unwrap();
+                (out.stdout.as_chunks::<4>().0.iter())
+                    .map(|b| f32::from_le_bytes(*b))
+                    .take(2_400)
+                    .collect()
+            };
+            // 50 ms from 10 ms into `wav` from sample `from` on, which holds the source from
+            // `at` on.
+            let mut check = |what: &str, wav: &[f32], from: usize, at: i64| {
+                let got = &wav[from + 160..from + 960];
+                let (l, c) = lag(got, &source(at + 10_000), 800);
+                if l != 0 || c < 0.9 {
+                    bad.push(format!(
+                        "{file} {what}: {l} samples from where it belongs (correlation {c:.3})"
+                    ));
+                }
+            };
+            let passes: Vec<(Listen, PathBuf)> = listens(s("30"), s("31"), s("42"))
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| (l, dir.join(format!("{file}-pass{i}.wav"))))
+                .collect();
+            let st = std::process::Command::new(&b.ffmpeg)
+                .args(listen_args(&path, Some(&e), &passes))
+                .status()
+                .unwrap();
+            assert!(st.success());
+            // The passes of the sound itself, from 29.7 s and 27.5 s.
+            for i in [0, 3] {
+                let at = crate::entry::micros(passes[i].0.from);
+                check(&passes[i].0.name, &wav16(&passes[i].1), 0, at);
+            }
+            let wav = dir.join(format!("{file}-speech.wav"));
+            let regions = [(s("12"), s("13")), (s("36"), s("37"))];
+            let st = std::process::Command::new(&b.ffmpeg)
+                .args(extract_args(&path, Some(&e), &regions, &wav))
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let joined = wav16(&wav);
+            check("region at 12 s", &joined, 0, 12_000_000);
+            check("region at 36 s", &joined, 16_000, 36_000_000);
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

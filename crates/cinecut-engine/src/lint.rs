@@ -276,7 +276,7 @@ pub fn checks(
         if let (false, Some(_), Some(t)) = (
             c.mute,
             a.media.audio.as_ref(),
-            transcript_key.and_then(|k| cache.transcript(&a.fingerprint, k)),
+            transcript_key.and_then(|k| cache.transcript(&a.fingerprint, &crate::speech_key(k, a))),
         ) {
             for (edge, at) in [("starts", *src_in), ("ends", *src_out)] {
                 if let Some(w) = transcript::word_cut_at(&t.words, at, WORD_CUT_MARGIN) {
@@ -299,7 +299,7 @@ pub fn checks(
                 }
             }
         }
-        if let Some(v) = cache.video(&a.fingerprint) {
+        if let Some(v) = cache.video(&a.fingerprint, crate::analysis_key(a)) {
             for shot in &v.shots {
                 let Some(sh) = shot.sharpness.filter(|s| *s < BLURRY_LIMIT) else {
                     continue;

@@ -2,14 +2,17 @@
 //!
 //! A proxy is the source as Cinecut's renders see it — the conversions of `render` applied
 //! (non-square pixels stretched, BT.601 and full range converted, HDR tone-mapped), tagged SDR
-//! BT.709 — fitted into `PROXY_MAX`, with every frame kept at its timestamp (source time 0 at
-//! the first frame, like Cinecut's source time). H.264 with a key frame every 12 frames and no
-//! B-frames makes frame extraction cheap; the sound is AAC. Final renders never use proxies.
+//! BT.709 — fitted into `PROXY_MAX`, with every frame kept at its timestamp in the source's time
+//! base (source time 0 at the container's start, like Cinecut's source time). H.264 with a key
+//! frame every 12 frames and no B-frames makes frame extraction cheap; the sound is AAC. Final
+//! renders never use proxies.
 
 use crate::backend::Backend;
+use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
 use crate::render::{SDR709, convert, stretch, tonemap};
+use cinecut_model::entry::Entries;
 use cinecut_model::plan::SourcePicture;
 use cinecut_model::time::Time;
 use std::ffi::OsString;
@@ -19,7 +22,9 @@ use std::time::Duration;
 /// Proxies fit into this size.
 pub const PROXY_MAX: (u32, u32) = (1280, 720);
 /// Bump when the proxy recipe changes (cached proxies are rebuilt).
-pub const PROXY_VERSION: u32 = 1;
+/// 2: the picture keeps the source's time base (before, its timestamps were rounded to the frame
+/// rate, which moved MPEG-TS footage, whose picture starts off that grid, by up to half a frame).
+pub const PROXY_VERSION: u32 = 2;
 
 /// The size of a source's proxy: its display size fitted into `PROXY_MAX`, even.
 pub fn proxy_size(display: (u32, u32)) -> (u32, u32) {
@@ -31,10 +36,13 @@ fn os(list: &[&str]) -> Vec<OsString> {
 }
 
 /// Write the proxy of `src` (display size `display`, converted as `picture` says) to `out`,
-/// through a temporary sibling, so a failed or cancelled build leaves nothing.
+/// through a temporary sibling, so a failed or cancelled build leaves nothing. Its timestamps
+/// count from the source's container start, as source times do (`entries`, `entry::whole`).
+#[allow(clippy::too_many_arguments)]
 pub fn make_proxy(
     backend: &Backend,
     src: &Path,
+    entries: Option<&Entries>,
     picture: &SourcePicture,
     display: (u32, u32),
     duration: Time,
@@ -49,18 +57,46 @@ pub fn make_proxy(
     let (w, h) = proxy_size(display);
     let tmp = out.with_extension("part.mp4");
     let mut args = os(&["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
-    args.extend(os(&["-protocol_whitelist", "file", "-i"]));
+    args.extend(os(&["-protocol_whitelist", "file"]));
+    // Where FFmpeg corrects the clock of a source, picture and sound are read apart, as every
+    // other reader reads them: where the clock jumps, it moves the streams it reads together by
+    // what the first of them jumped, and the other would lie a few hundredths of a second from
+    // where it lies when read alone.
+    let apart = entries.is_some_and(|e| e.discont);
+    let (video, audio) = match apart {
+        true => (
+            entry::whole(entries, &[Stream::Video]),
+            entry::whole(entries, &[Stream::Audio]),
+        ),
+        false => {
+            let read = entry::whole(entries, &[Stream::Video, Stream::Audio]);
+            (read.clone(), read)
+        }
+    };
+    args.extend(video.args);
+    args.push("-i".into());
     args.push(Backend::input(src));
-    args.extend(os(&["-map", "0:v:0", "-map", "0:a:0?", "-vf"]));
+    if apart {
+        args.extend(audio.args);
+        args.push("-i".into());
+        args.push(Backend::input(src));
+    }
+    let sound_of = if apart { "1:a:0?" } else { "0:a:0?" };
+    args.extend(os(&["-map", "0:v:0", "-map", sound_of, "-vf"]));
     args.push(
         format!(
-            "{}scale={w}:{h}:flags=bicubic{},{}setsar=1,format=yuv420p,{SDR709}",
+            "{}{}scale={w}:{h}:flags=bicubic{},{}setsar=1,format=yuv420p,{SDR709}",
+            video.video.filters(),
             stretch(picture),
             convert(picture),
             tonemap(picture)
         )
         .into(),
     );
+    let sound = audio.audio.filters();
+    if let Some(chain) = sound.strip_suffix(',') {
+        args.extend(["-af".into(), chain.into()]);
+    }
     let video: &[&str] = if backend.caps.video_encoder.as_deref() == Some("libx264") {
         &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
     } else {
@@ -88,6 +124,8 @@ pub fn make_proxy(
         "bt709",
         "-color_range",
         "tv",
+        "-enc_time_base:v",
+        "demux",
         "-fps_mode",
         "passthrough",
         "-c:a",

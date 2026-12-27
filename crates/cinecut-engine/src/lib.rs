@@ -22,7 +22,8 @@ pub mod watch;
 use cache::Cache;
 use cinecut_media::render::{self, Profile, RenderReport};
 use cinecut_media::{Backend, CancelToken, Transcriber, VersionCheck, WhisperCpp};
-use cinecut_model::project::{Item, PlacedKind, Project};
+use cinecut_model::entry::Entries;
+use cinecut_model::project::{Asset, Item, PlacedKind, Project};
 use cinecut_model::time::Time;
 use cinecut_model::validate::{self, Diagnostic, Severity};
 use cinecut_model::{Session, plan};
@@ -214,6 +215,9 @@ pub struct Engine {
     compiled: fx::Compiled,
     /// Answers of the lint of drawings and effects, kept between calls.
     fx_lint: fx_lint::Answers,
+    /// Where to start reading the sources FFmpeg does not seek exactly, by fingerprint (D57):
+    /// learnt from their packets once, kept here (shared with snapshots) and in the cache.
+    entries: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Entries>>>>,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -242,6 +246,30 @@ fn out_of_resources(err: &str) -> bool {
     ]
     .iter()
     .any(|m| err.contains(m))
+}
+
+/// The cache key of transcripts and hearings of `a` made with model key `key`. A source FFmpeg
+/// does not seek exactly is read as its entries say (D57); what was heard of it before may be
+/// timed by where reading landed, so it has keys of its own.
+pub(crate) fn speech_key(key: &str, a: &Asset) -> String {
+    if a.drawing.is_none() && cinecut_media::entry::needed(&a.media.container) {
+        format!("{key}-e1")
+    } else {
+        key.to_string()
+    }
+}
+
+/// The key of a source's picture analysis besides its fingerprint. Analysis counted the times
+/// of a source whose container starts after 0, or whose start FFmpeg corrects, from the wrong
+/// point; those sources are analysed again (D57).
+pub(crate) fn analysis_key(a: &Asset) -> &'static str {
+    if a.drawing.is_none()
+        && (a.media.start != Time::ZERO || cinecut_media::entry::needed(&a.media.container))
+    {
+        "-e1"
+    } else {
+        ""
+    }
 }
 
 /// Size of the preview part cache (`<cache>/parts`) above which the least recently used parts
@@ -313,6 +341,7 @@ impl Engine {
             shelf: fx::Shelf::new(),
             compiled: fx::Compiled::default(),
             fx_lint: fx_lint::Answers::default(),
+            entries: Default::default(),
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -378,6 +407,7 @@ impl Engine {
             shelf: self.shelf.clone(),
             compiled: self.compiled.clone(),
             fx_lint: self.fx_lint.clone(),
+            entries: Arc::clone(&self.entries),
         }
     }
 
@@ -443,10 +473,71 @@ impl Engine {
         let (mut whole, mut parts) = (whole, parts);
         let mut all: Vec<&mut plan::RenderPlan> = vec![&mut whole];
         all.extend(parts.iter_mut());
+        for plan in all.iter_mut() {
+            self.give_entries(p, plan, cancel)?;
+        }
         // Levels first: ducking works on the bed's level.
         self.apply_levels(p, &mut all, cancel)?;
         self.apply_ducking(p, &mut all, cancel)?;
         Ok((whole, parts))
+    }
+
+    /// Where to start reading `a` when FFmpeg does not seek its container exactly (D57), learnt
+    /// from its packets the first time (`cinecut_media::entry::scan`); `None` when it does.
+    pub(crate) fn entries_of(
+        &self,
+        a: &Asset,
+        cancel: &CancelToken,
+    ) -> Result<Option<Arc<Entries>>, String> {
+        if a.drawing.is_some() || !cinecut_media::entry::needed(&a.media.container) {
+            return Ok(None);
+        }
+        let known = (self.entries.lock().unwrap_or_else(|p| p.into_inner()))
+            .get(&a.fingerprint)
+            .cloned();
+        if let Some(e) = known {
+            return Ok(Some(e));
+        }
+        let e = match self.cache.entries(&a.fingerprint) {
+            Some(e) => e,
+            None => {
+                let backend = self.need_backend()?;
+                let e = cinecut_media::entry::scan(
+                    backend,
+                    Path::new(&a.path),
+                    &a.media.container,
+                    a.media.size_bytes,
+                    cancel,
+                )
+                .map_err(|e| format!("cannot read the packets of '{}': {e}", a.id))?;
+                // Without the cache it is learnt again next time.
+                let _ = self.cache.put_entries(&a.fingerprint, &e);
+                e
+            }
+        };
+        let e = Arc::new(e);
+        (self.entries.lock().unwrap_or_else(|p| p.into_inner()))
+            .insert(a.fingerprint.clone(), Arc::clone(&e));
+        Ok(Some(e))
+    }
+
+    /// Give `plan` the entries of the sources it reads that FFmpeg does not seek exactly.
+    pub(crate) fn give_entries(
+        &self,
+        p: &Project,
+        plan: &mut plan::RenderPlan,
+        cancel: &CancelToken,
+    ) -> Result<(), String> {
+        let paths: Vec<String> = plan.sources().into_iter().map(String::from).collect();
+        for path in paths {
+            let Some(a) = p.assets.values().find(|a| a.path == path) else {
+                continue;
+            };
+            if let Some(e) = self.entries_of(a, cancel)? {
+                plan.entries.insert(path, e);
+            }
+        }
+        Ok(())
     }
 
     /// Lint as eval shows it: flashes are judged only by `inspect q=lint` and exports.
@@ -1466,7 +1557,7 @@ impl Engine {
                 continue;
             }
             if key
-                .and_then(|k| self.cache.transcript(&a.fingerprint, k))
+                .and_then(|k| (self.cache).transcript(&a.fingerprint, &speech_key(k, a)))
                 .is_none()
             {
                 out.push(asset.clone());
@@ -1547,7 +1638,7 @@ impl Engine {
                         continue;
                     }
                     let analyzed = match (
-                        self.cache.video(&a.fingerprint),
+                        self.cache.video(&a.fingerprint, analysis_key(a)),
                         self.cache.audio(&a.fingerprint),
                     ) {
                         (Some(v), _) => format!(" shots={}", v.shots.len()),
@@ -1976,7 +2067,7 @@ impl Engine {
             }
         }
         let mut data = json!({ "asset": a });
-        match self.cache.video(&a.fingerprint) {
+        match self.cache.video(&a.fingerprint, analysis_key(&a)) {
             Some(v) => {
                 t.push_str(&format!("\nshots ({}):", v.shots.len()));
                 for s in v.shots.iter().take(req.limit.unwrap_or(40)) {
@@ -2061,7 +2152,7 @@ impl Engine {
             None => {}
         }
         if let (Some(tr), true) = (&self.transcriber, a.media.audio.is_some()) {
-            match self.cache.transcript(&a.fingerprint, tr.key()) {
+            match (self.cache).transcript(&a.fingerprint, &speech_key(tr.key(), &a)) {
                 Some(tx) => t.push_str(&format!(
                     "\ntranscript: {} words{} by {} (inspect q=transcript)",
                     tx.words.len(),
@@ -2203,21 +2294,23 @@ impl Engine {
         let mut parts = Vec::new();
         let t0 = std::time::Instant::now();
         if let Some(v) = &a.media.video
-            && self.cache.video(&a.fingerprint).is_none()
+            && self.cache.video(&a.fingerprint, analysis_key(&a)).is_none()
         {
             let proxy = self.proxy_of(&a);
+            // A proxy is H.264 at 720p, timed like Cinecut's source time.
+            let entries = match &proxy {
+                Some(_) => None,
+                None => self.entries_of(&a, cancel)?,
+            };
             let backend = self.need_backend()?;
-            // A proxy is H.264 at 720p, timed from 0 like Cinecut's source time.
-            let (file, origin, hw, display) = match &proxy {
+            let (file, hw, display) = match &proxy {
                 Some(p) => (
                     p.clone(),
-                    Time::ZERO,
                     None,
                     cinecut_media::proxy::proxy_size((v.display_width, v.display_height)),
                 ),
                 None => (
                     PathBuf::from(&a.path),
-                    a.media.start,
                     backend
                         .caps
                         .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref()),
@@ -2227,7 +2320,7 @@ impl Engine {
             let r = cinecut_media::decode::analyze_video(
                 backend,
                 &file,
-                origin,
+                entries.as_deref(),
                 a.video_duration(),
                 v.rate,
                 hw,
@@ -2235,11 +2328,18 @@ impl Engine {
             )
             .map_err(|e| e.to_string())?;
             let mut r = r;
-            cinecut_media::decode::measure_sharpness(backend, &file, &mut r.shots, display, cancel);
+            cinecut_media::decode::measure_sharpness(
+                self.need_backend()?,
+                &file,
+                entries.as_deref(),
+                &mut r.shots,
+                display,
+                cancel,
+            );
             if proxy.is_some() {
                 parts.push("from its proxy".to_string());
             }
-            self.cache.put_video(&a.fingerprint, &r)?;
+            self.cache.put_video(&a.fingerprint, analysis_key(&a), &r)?;
             parts.push(format!(
                 "video: {} frames, {} shots",
                 r.frames,

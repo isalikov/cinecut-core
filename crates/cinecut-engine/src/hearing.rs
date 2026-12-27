@@ -376,13 +376,22 @@ impl Engine {
             .transcriber
             .as_ref()
             .ok_or_else(|| format!("transcription unavailable: {}", self.transcriber_err))?;
-        let key = transcriber.key();
+        let key = crate::speech_key(transcriber.key(), a);
+        let key = key.as_str();
         if let Some(h) = self.cache.hearing(&a.fingerprint, key, from, to) {
             return Ok((h, None));
         }
+        let entries = self.entries_of(a, cancel)?;
         let t0 = std::time::Instant::now();
         let passes = transcriber
-            .hear(Path::new(&a.path), from, to, duration, cancel)
+            .hear(
+                Path::new(&a.path),
+                entries.as_deref(),
+                from,
+                to,
+                duration,
+                cancel,
+            )
             .map_err(|e| format!("speech check failed: {e}"))?;
         let h = Hearing {
             version: HEARING_VERSION,

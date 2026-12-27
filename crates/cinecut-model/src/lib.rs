@@ -2,8 +2,9 @@
 //!
 //! Exact time (`time`), the versioned project model (`project`), transactional history
 //! (`history`), structural validation and analysis-free lint (`validate`), state diffs
-//! (`diff`), backend-independent render planning (`plan`), the time map of a clip (`pace`: speed,
-//! speed keys, freezes), speech transcripts (`transcript`),
+//! (`diff`), backend-independent render planning (`plan`) and where it starts reading sources
+//! FFmpeg does not seek exactly (`entry`), the time map of a clip (`pace`: speed, speed keys,
+//! freezes), speech transcripts (`transcript`),
 //! agreement between repeated recognitions (`hearing`) and the stored form of drawings and
 //! effects (`effect`, `fx`). No I/O, no processes, no media backend: everything here is
 //! deterministic and unit-testable.
@@ -12,6 +13,7 @@ pub mod diff;
 pub mod duck;
 pub mod edl;
 pub mod effect;
+pub mod entry;
 pub mod fcpxml;
 pub mod fx;
 pub mod hearing;

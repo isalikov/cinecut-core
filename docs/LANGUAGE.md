@@ -176,7 +176,7 @@ odd  = city | trim(0, 3s) | speed(1.25)        # exactly 5/4: 2.4 s
 - Picture: timeline frame k shows the source frame nearest to `src_in + k · speed / fps` (FFmpeg `setpts` + `fps`, as for rate conversion); at 0.5x a source at the timeline rate shows each frame twice, at 2x every second frame.
 - Sound: time-stretched with its pitch kept (FFmpeg `atempo`, chained in steps within 0.5..2) and cut to the exact sample count of the clip's frames.
 - `trim` and `phrase` keep selecting **source** time; `fade_in`/`fade_out`, dissolves and `dur(c)` are timeline durations. Speed works on V1 clips, overlay clips and A2 music.
-- A range render that starts inside a sped clip decodes it from the clip's start through the same graph as the full render and drops the frames before the range, so it shows exactly the full render's frames. A clip whose source runs at another constant frame rate goes through that same graph, but decoding starts near the range when the file is MP4/MOV or Matroska (other containers, such as MPEG-TS, from the clip's start): the same frames.
+- A range render that starts inside a sped clip decodes it from the clip's start through the same graph as the full render and drops the frames before the range, so it shows exactly the full render's frames. A clip whose source runs at another constant frame rate goes through that same graph, but decoding starts near the range when the file is MP4/MOV or Matroska (other containers, such as MPEG-TS, from the clip's start, reading from a key frame before it): the same frames.
 - Rules (validated): speeds outside 0.1..10 are errors (`BAD_SPEED`). Observations show `fast[00:00.000+75f 4x]`.
 
 ### Speed keys
