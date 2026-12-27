@@ -253,12 +253,12 @@ fn out_of_resources(err: &str) -> bool {
 
 /// The cache key of transcripts and hearings of `a` made with model key `key`. A source FFmpeg
 /// does not seek exactly is read as its entries say (D57); what was heard of it before may be
-/// timed by where reading landed, so it has keys of its own.
+/// timed by where reading landed, so it has keys of its own, new again where its reading changed
+/// again (Ogg and MPEG-TS, `entry::reading`).
 pub(crate) fn speech_key(key: &str, a: &Asset) -> String {
-    if a.drawing.is_none() && cinecut_media::entry::needed(&a.media.container) {
-        format!("{key}-e1")
-    } else {
-        key.to_string()
+    match cinecut_media::entry::reading(&a.media.container) {
+        n if n > 0 && a.drawing.is_none() => format!("{key}-e{n}"),
+        _ => key.to_string(),
     }
 }
 

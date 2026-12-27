@@ -176,7 +176,9 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// the time or from their start, not from where a seek landed (D57).
 /// 4: the frames of sources whose time base is coarser than 1/600 s (AVI, MXF, Ogg Theora, MP4
 /// written with the frame rate as its time scale) timed exactly (D58).
-pub const RENDER_VERSION: u32 = 4;
+/// 5: Ogg sources read from their start unless their only stream is Opus; MPEG-TS read from a
+/// row only where each stream read begins there with a time of its own (D57, amended).
+pub const RENDER_VERSION: u32 = 5;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.

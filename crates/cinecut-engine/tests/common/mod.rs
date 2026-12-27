@@ -42,6 +42,43 @@ pub fn ffmpeg_available() -> bool {
     ok
 }
 
+/// Whether this FFmpeg has every encoder that output options `opts` name (`-c`, `-c:v`, `-c:a`),
+/// so that test footage `file` can be made with them. Footage that cannot is left out of its test
+/// with a line that names it and the encoder (Homebrew's plain `ffmpeg` has no libtheora,
+/// libvorbis or libspeex); with `CINECUT_EXPECT_ENCODERS=1` (Linux CI, scripts/ci_linux.sh) that
+/// fails instead.
+pub fn can_make(file: &str, opts: &[&str]) -> bool {
+    static ENCODERS: OnceLock<String> = OnceLock::new();
+    let list = ENCODERS.get_or_init(|| {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .expect("spawn ffmpeg");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    });
+    // " A....D flac   FLAC (Free Lossless Audio Codec)"
+    let has = |name: &str| {
+        list.lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name))
+    };
+    let missing = (opts.windows(2))
+        .filter(|w| matches!(w[0], "-c" | "-c:v" | "-c:a"))
+        .map(|w| w[1])
+        .find(|enc| *enc != "copy" && !has(enc));
+    match missing {
+        None => true,
+        Some(enc) if std::env::var("CINECUT_EXPECT_ENCODERS").is_ok_and(|v| v == "1") => {
+            panic!("CINECUT_EXPECT_ENCODERS=1 but FFmpeg has no encoder {enc} for {file}")
+        }
+        Some(enc) => {
+            eprintln!(
+                "SKIPPED {file}: FFmpeg has no encoder {enc} (set CINECUT_EXPECT_ENCODERS=1 to fail instead)"
+            );
+            false
+        }
+    }
+}
+
 fn run(args: &[&str]) {
     let out = Command::new("ffmpeg")
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])

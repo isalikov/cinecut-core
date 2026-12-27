@@ -30,20 +30,23 @@ pub struct Entries {
     /// its timestamps by whole units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tb: Option<(i64, i64)>,
-    /// How far before the time asked for a seek of this container may be made so that it lands
-    /// before it (Ogg). `None`: it may land anywhere after it, and the source is read from a row
-    /// or from its start.
+    /// How far before the time asked for a seek of this source may be made so that it lands
+    /// before it with every timestamp its own (Ogg whose only stream is Opus). `None`: it may land
+    /// anywhere after it, or give the packets read first other times, and the source is read
+    /// from a row or from its start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<i64>,
     /// Bytes where reading may start (MPEG-TS), ascending: each at a video key frame (at an audio
     /// packet in a file without video), with where the first video and audio packets from there
     /// on start. Only bytes where FFmpeg, told to read from the start of what follows, stays
-    /// there.
+    /// there, and whose first packets have times of their own: a row whose first sound has none
+    /// is kept without it, for the picture alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Row>,
 }
 
-/// A byte where reading may start, and the first video and audio times read from there.
+/// A byte where reading may start, and the first video and audio times read from there (`None`:
+/// that stream is not read from there).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     #[serde(rename = "p")]

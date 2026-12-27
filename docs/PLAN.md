@@ -864,6 +864,28 @@ transparency from any tool still goes in through `place()`.
   the sources' timestamps: whole, ranges, parts with `-itsoffset`, speeds, keys, freezes, an
   overlay with keys and fades, effects, watched frames, a pass, proxies), D57's films with in
   points on frames, which fail without the change. `RENDER_VERSION` 4.
+  Then, D57 amended (found by the coordinator): the second of lead was not safe in Ogg. After a
+  seek the packets read first have no timestamps of their own unless the codec's parser works
+  them out, and FFmpeg moves every stream by where their own times then lie: with FFmpeg 9.1,
+  Theora with Vorbis whose key frames lie close showed a frame held for in points in its first
+  three seconds and was heard up to 941 ms off, and Vorbis, FLAC and Speex whose pages begin with
+  the rest of a packet up to 965 ms. Only Ogg whose only stream is Opus and whose clock runs on
+  is now read a second early (its packets listed); every other Ogg from its start. Frames `watch`
+  keeps, transcripts and speech checks of Ogg are made again (`entry::reading`). Theora with
+  Opus, measured exact when sought, stays with the rule (DECISIONS, considered). In MPEG-TS a
+  stream is read from a key frame only where its first packet there has a time of its own (a
+  second listing with `-fflags +nofillin`): sound whose packets carry few times was up to 171 ms
+  off. A chained Ogg is refused at load with a command that makes one stream of its sound
+  (checked on Vorbis, Opus and FLAC chains), or to split it where its parts hold a picture. Lint
+  now finds the speech checks of sources read through entries. Tests: `entries.rs` and
+  `time_bases.rs` with Theora whose key frames lie 12 frames apart and in points through the first
+  three seconds, sound-only Vorbis, FLAC and Opus whose pages begin with the rest of a packet and
+  Opus as FFmpeg writes it (their pages checked, their arguments asserted), on V1 and A2; an
+  MPEG-TS with a time on every fourth sound packet (A2, held, V1); chains refused and made whole;
+  a check of an MPEG-TS in lint (`hearing.rs`); all fail without the change. Footage whose
+  encoder the FFmpeg lacks is left out with a line (`CINECUT_EXPECT_ENCODERS=1` in CI on Linux
+  makes it a failure). `ENTRIES_VERSION` 3, `RENDER_VERSION` 5. Not changed: Matroska's whole
+  milliseconds (P13.2).
 - [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),

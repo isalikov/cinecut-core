@@ -50,8 +50,14 @@ pub fn import_path(
         });
     }
     let backend = backend.ok_or_else(|| format!("cannot import media: {backend_err}"))?;
-    let media = probe::probe(backend, p, cancel)
-        .map_err(|e| format!("cannot read '{}': {e}", p.display()))?;
+    let probed = probe::probe(backend, p, cancel);
+    // A chained Ogg is refused with what to do (FFmpeg reports no length for some, which fail).
+    if !probed.as_ref().is_ok_and(|m| m.container != "ogg")
+        && let Some(why) = probe::chained_ogg(p)
+    {
+        return Err(format!("cannot read '{}': {why}", p.display()));
+    }
+    let media = probed.map_err(|e| format!("cannot read '{}': {e}", p.display()))?;
     let fingerprint = probe::fingerprint(p).map_err(|e| e.to_string())?;
     // Where to start reading a source FFmpeg does not seek exactly is learnt with its probe
     // (D57); the engine learns it on first use when this is missing.

@@ -8,7 +8,8 @@
 //! in films at the footage's rate and at others, whole, in ranges and in parts; at speeds, along
 //! speed keys and through freezes; on an overlay with opacity keys and fades, under an effect and
 //! shown by one; the timeline watched; the source watched one frame at a time, in a pass and from
-//! a proxy, which previews read too.
+//! a proxy, which previews read too. The Ogg has a key frame every 12 frames and clips through its
+//! first three seconds, where it was sought a second early and moved (D57, amended).
 
 #![allow(
     clippy::unwrap_used,
@@ -122,6 +123,8 @@ fn recipes() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
             ),
         ),
         (
+            // A key frame every 12 frames: sought a second before in points in its first three
+            // seconds, FFmpeg landed before the sound's first page and moved the picture (D57).
             "t25.ogg",
             "25",
             vec![
@@ -130,7 +133,7 @@ fn recipes() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 "-q:v",
                 "9",
                 "-g",
-                "48",
+                "12",
                 "-c:a",
                 "libvorbis",
             ],
@@ -138,7 +141,8 @@ fn recipes() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     ]
 }
 
-/// The folder of the footage (pink noise for its sound), made once, three files at a time.
+/// The folder of the footage (pink noise for its sound), made once, three files at a time; what
+/// this FFmpeg has no encoder for is left out (`common::can_make`).
 fn footage() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -147,7 +151,10 @@ fn footage() -> &'static Path {
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
         let noise = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7";
-        for chunk in recipes().chunks(3) {
+        let recipes: Vec<_> = (recipes().into_iter())
+            .filter(|(file, _, opts)| common::can_make(file, opts))
+            .collect();
+        for chunk in recipes.chunks(3) {
             std::thread::scope(|s| {
                 for (file, rate, opts) in chunk {
                     let dir = &dir;
@@ -463,9 +470,22 @@ fn clips_of_coarse_time_bases_show_the_frames_of_the_rule_whole_in_ranges_and_in
         ("t25.ogg", ["25", "30", "24"]),
     ];
     let mut bad = Vec::new();
-    for (file, fpss) in films {
+    for (file, fpss) in films.into_iter().filter(|f| dir.join(f.0).exists()) {
         let src = Decoded::of(&dir.join(file));
-        let ins: Vec<i64> = (in_points(&src).into_iter())
+        let mut points = in_points(&src);
+        if file.ends_with(".ogg") {
+            // And through its first three seconds.
+            points.extend([
+                (46, (3, 10)),
+                (49, (0, 1)),
+                (52, (1, 2)),
+                (55, (7, 10)),
+                (58, (0, 1)),
+                (66, (3, 10)),
+                (70, (0, 1)),
+            ]);
+        }
+        let ins: Vec<i64> = (points.into_iter())
             .map(|(n, phase)| src.at(n, phase))
             .collect();
         for fps in fpss {
@@ -477,7 +497,7 @@ fn clips_of_coarse_time_bases_show_the_frames_of_the_rule_whole_in_ranges_and_in
             let out = format!("whole_{stem}.mp4");
             export(&mut e, "final", &out, None);
             let got = grey_frames(&dir.join(&out));
-            assert_eq!(got.len(), 48, "{out}");
+            assert_eq!(got.len(), 4 * ins.len(), "{out}");
             compare(&format!("{file} in {fps}"), &got, 0, &src, want, &mut bad);
             // At another rate (decoded from the in point, or from near the range in MP4/MOV) and
             // at the footage's (sought to the frame).
@@ -600,7 +620,7 @@ fn speeds_speed_keys_and_freezes_of_coarse_time_bases_show_the_frames_of_the_rul
         ("t50.mp4", "24"),
     ];
     let mut bad = Vec::new();
-    for (file, fps) in films {
+    for (file, fps) in films.into_iter().filter(|f| dir.join(f.0).exists()) {
         let src = Decoded::of(&dir.join(file));
         let f = rate(fps);
         let stem = format!("paced_{}_{}", file.replace('.', "_"), fps);
@@ -866,13 +886,18 @@ fn watched_frames_of_coarse_time_bases_and_of_their_proxies_are_those_renders_sh
         ("o", "t25.ogg"),
         ("m", "t24.mov"),
     ];
+    let files: Vec<(&str, &str)> = files
+        .into_iter()
+        .filter(|f| dir.join(f.1).exists())
+        .collect();
     let src: Vec<Decoded> = files
         .iter()
         .map(|(_, f)| Decoded::of(&dir.join(f)))
         .collect();
-    let (a, m) = (&src[0], &src[3]);
+    let of = |id: &str| &src[files.iter().position(|f| f.0 == id).unwrap()];
+    let (a, m) = (of("a"), of("m"));
     let mut film = String::from("project(\"w\", fps=30, size=(320,180))\n");
-    for (id, f) in files {
+    for (id, f) in &files {
         film += &format!("{id} = load(\"{f}\")\n");
     }
     // A clip of `a` alone, one under an effect, and clips of `m` (24 fps in 30: every fourth
@@ -974,11 +999,11 @@ fn watched_frames_of_coarse_time_bases_and_of_their_proxies_are_those_renders_sh
     }
     // Their proxies, whose time bases are finer (1/12800, 1/30000, 1/12288): the same frames
     // watched, and a preview reads them.
-    for (id, _) in files {
+    for (id, _) in &files {
         let r = e.inspect(
             &InspectReq {
                 q: Some("proxy".into()),
-                id: Some(id.into()),
+                id: Some(id.to_string()),
                 ..Default::default()
             },
             &CancelToken::new(),
@@ -1000,7 +1025,7 @@ fn watched_frames_of_coarse_time_bases_and_of_their_proxies_are_those_renders_sh
         let PlacedKind::Clip { asset, pace, .. } = &x.kind else {
             panic!("only clips here");
         };
-        let i = files.iter().position(|(id, _)| id == asset).unwrap();
+        let i = files.iter().position(|(id, _)| *id == asset).unwrap();
         want.extend((0..x.frames).map(|k| (i, along(&src[i], pace, fps, k).unwrap())));
     }
     assert_eq!(got.len(), want.len());

@@ -38,6 +38,9 @@ jobs:
           CINECUT_REQUIRE_FFMPEG: "1"
           # Ubuntu's FFmpeg has zscale (libzimg): the HDR tone-mapping path must be tested.
           CINECUT_EXPECT_TONEMAP: ${{ runner.os == 'Linux' && '1' || '' }}
+          # And every encoder the tests make footage with (Homebrew's has no libtheora,
+          # libvorbis or libspeex: footage made with them is left out on macOS).
+          CINECUT_EXPECT_ENCODERS: ${{ runner.os == 'Linux' && '1' || '' }}
       - run: cargo build --release --locked
       - name: Smoke test the binary
         run: |

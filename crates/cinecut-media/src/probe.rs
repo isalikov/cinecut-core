@@ -235,9 +235,179 @@ pub fn probe(
     parse_probe(&String::from_utf8_lossy(&out))
 }
 
+/// How much of each end of an Ogg file `chained_ogg` reads: the pages that begin within its first
+/// 8 KiB (those that begin its streams come first), and its last 128 KiB (two pages of the
+/// largest size).
+const OGG_HEAD: u64 = 8 << 10;
+const OGG_TAIL: u64 = 128 << 10;
+
+/// Why a source is refused if it is a chained Ogg (`ogg_chain`): several Ogg streams joined one
+/// after another, as `cat` of Ogg files and recordings of internet radio make them. FFmpeg
+/// reports only part of its length and stops reading at the first join when it is told where to
+/// start (`-ss`, even at 0), so its clips would be silent or end after it. Checked when a source
+/// is probed, not in projects that hold one already; a file that cannot be read is left to the
+/// probe.
+pub fn chained_ogg(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let mut head = Vec::new();
+    (&mut f).take(OGG_HEAD).read_to_end(&mut head).ok()?;
+    f.seek(SeekFrom::Start(size.saturating_sub(OGG_TAIL)))
+        .ok()?;
+    let mut tail = Vec::new();
+    f.take(OGG_TAIL).read_to_end(&mut tail).ok()?;
+    let what = "several Ogg streams are joined one after another in it (a chained Ogg), and FFmpeg reports only part of its length, or none, and stops reading at the first join";
+    Some(match ogg_chain(&head, &tail)? {
+        // Measured with FFmpeg 9.1: Opus and FLAC come out whole (Opus settles within a few
+        // milliseconds after each join), Vorbis 128 samples later after each join.
+        true => format!(
+            "{what}. Make one stream of its sound and load that: ffmpeg -i chained.ogg -vn -c:a flac whole.flac"
+        ),
+        // FFmpeg reads nothing after the first join of parts with several streams.
+        false => format!(
+            "{what}; its parts hold a picture or several streams, which FFmpeg does not read past the join. Split it into its parts and load each"
+        ),
+    })
+}
+
+/// Whether the first and last bytes of an Ogg file show a chain: the serial number of its last
+/// whole page is not among those of the pages that begin its streams, which come first (in its
+/// first bytes, with a page after them). `Some(true)`: they begin one stream of sound (Vorbis,
+/// Opus, FLAC or Speex), which FFmpeg reads on past a join when it starts at the start. `None`
+/// where it cannot tell (not Ogg, damaged).
+fn ogg_chain(head: &[u8], tail: &[u8]) -> Option<bool> {
+    let mut i = (0..head.len()).find(|&i| ogg_page(head, i).is_some())?;
+    let mut begun: Vec<OggPage> = Vec::new();
+    loop {
+        let page = ogg_page(head, i)?;
+        if page.flags & 2 == 0 {
+            break;
+        }
+        i += page.len;
+        begun.push(page);
+    }
+    let last = (0..tail.len()).rev().find_map(|j| ogg_page(tail, j))?;
+    if begun.is_empty() || begun.iter().any(|p| p.serial == last.serial) {
+        return None;
+    }
+    let sound: [&[u8]; 4] = [b"\x01vorbis", b"OpusHead", b"\x7fFLAC", b"Speex   "];
+    Some(matches!(&begun[..], [p] if sound.iter().any(|m| p.packet.starts_with(m))))
+}
+
+/// An Ogg page: its header's flags (2: it begins a stream), serial number and length, and what
+/// follows its header.
+struct OggPage<'a> {
+    flags: u8,
+    serial: u32,
+    len: usize,
+    packet: &'a [u8],
+}
+
+/// The page that begins at `b[i]`, if it is whole within `b` and its checksum holds.
+fn ogg_page(b: &[u8], i: usize) -> Option<OggPage<'_>> {
+    let h = b.get(i..i + 27)?;
+    if &h[..4] != b"OggS" || h[4] != 0 {
+        return None;
+    }
+    let n = usize::from(h[26]);
+    let body: usize = b
+        .get(i + 27..i + 27 + n)?
+        .iter()
+        .map(|&x| usize::from(x))
+        .sum();
+    let page = b.get(i..i + 27 + n + body)?;
+    let crc = u32::from_le_bytes([h[22], h[23], h[24], h[25]]);
+    (ogg_crc(page) == crc).then(|| OggPage {
+        flags: h[5],
+        serial: u32::from_le_bytes([h[14], h[15], h[16], h[17]]),
+        len: page.len(),
+        packet: &page[27 + n..],
+    })
+}
+
+/// Ogg's checksum of a page: CRC-32 with polynomial 0x04c11db7, not reflected, from 0, its own
+/// field counted as zeros.
+fn ogg_crc(page: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for (i, &byte) in page.iter().enumerate() {
+        let byte = if (22..26).contains(&i) { 0 } else { byte };
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = match crc & 0x8000_0000 {
+                0 => crc << 1,
+                _ => (crc << 1) ^ 0x04c1_1db7,
+            };
+        }
+    }
+    crc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Ogg page of stream `serial` holding `data` (one packet, which it ends).
+    fn page(flags: u8, serial: u32, data: &[u8]) -> Vec<u8> {
+        let mut table = vec![255u8; data.len() / 255];
+        table.push((data.len() % 255) as u8);
+        let mut p = b"OggS\0".to_vec();
+        p.push(flags);
+        p.extend([0; 8]);
+        p.extend(serial.to_le_bytes());
+        p.extend([0; 8]);
+        p.push(table.len() as u8);
+        p.extend(table);
+        p.extend(data);
+        let crc = ogg_crc(&p);
+        p[22..26].copy_from_slice(&crc.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn chained_ogg_is_told_by_the_serial_of_its_last_page() {
+        let opus = |serial| {
+            let mut f = page(2, serial, b"OpusHead\x01\x02");
+            f.extend(page(0, serial, b"OpusTags"));
+            f.extend(page(0, serial, &[7; 600]));
+            f
+        };
+        let one = opus(11);
+        assert_eq!(ogg_chain(&one, &one), None);
+        // Two files joined: its last page is of a stream it does not begin with.
+        let two = [opus(11), opus(22)].concat();
+        assert_eq!(ogg_chain(&two, &two), Some(true));
+        // Read from its ends only: what lies after the last whole page, or a page whose checksum
+        // fails, is passed over.
+        let mut end = two[two.len() - 700..].to_vec();
+        end.extend(b"OggS\0\0junk");
+        assert_eq!(ogg_chain(&two[..100], &end), Some(true));
+        let mut bad = two.clone();
+        let n = bad.len();
+        bad[n - 1] ^= 1;
+        assert_eq!(ogg_chain(&bad, &bad), Some(true));
+        let broken: Vec<u8> = [&one[..], &page(0, 22, b"x")[..]].concat();
+        let mut last = broken.clone();
+        last[broken.len() - 1] ^= 1;
+        assert_eq!(ogg_chain(&last, &last), None);
+        // A stream that does not begin the file is a chain to FFmpeg too.
+        assert_eq!(ogg_chain(&one, &broken), Some(true));
+        // Picture and sound: FFmpeg reads nothing after the join.
+        let both = |a, b| {
+            let mut f = page(2, a, b"\x80theora");
+            f.extend(page(2, b, b"\x01vorbis"));
+            f.extend(page(0, a, b"\x81theora"));
+            f.extend(page(0, b, &[1; 300]));
+            f
+        };
+        let chain = [both(1, 2), both(3, 4)].concat();
+        assert_eq!(ogg_chain(&chain, &chain), Some(false));
+        assert_eq!(ogg_chain(&both(1, 2), &both(1, 2)), None);
+        // Not Ogg, only pages that begin streams, or none: cannot tell.
+        assert_eq!(ogg_chain(b"RIFF....WAVE", b"data"), None);
+        let begun = page(2, 1, b"OpusHead");
+        assert_eq!(ogg_chain(&begun, &page(0, 2, b"x")), None);
+        assert_eq!(ogg_chain(&one[one.len() - 608..], &two), None);
+    }
 
     const SAMPLE_JSON: &str = r#"{
       "streams": [

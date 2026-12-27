@@ -1192,14 +1192,16 @@ fn call_for(p: &Project, cue: &Cue, spans: &[Span], holes: &[Hole]) -> Option<St
     ))
 }
 
-/// The V1 sound and the cached checks of its sources.
+/// The V1 sound and the cached checks of its sources (under the keys `hearing` keeps them by,
+/// `speech_key`: of their own for sources read as their entries say).
 fn sources<'a>(p: &'a Project, cache: &Cache, key: &str) -> (Vec<Span<'a>>, Checks<'a>) {
     let spans = spans(p);
     let mut checks = Checks::new();
     for s in &spans {
+        let a = &p.assets[s.asset];
         checks
             .entry(s.asset)
-            .or_insert_with(|| cache.hearings(&p.assets[s.asset].fingerprint, key));
+            .or_insert_with(|| cache.hearings(&a.fingerprint, &crate::speech_key(key, a)));
     }
     (spans, checks)
 }

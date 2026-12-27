@@ -5,7 +5,9 @@
 //! of short clips from in points on frames and between them all through the footage, in a range
 //! and in parts, under an overlay of other such footage, under an effect and shown by one, in
 //! previews, in frames watched one by one, in a pass and from a proxy; the sound of its clips
-//! starts at its sample.
+//! starts at its sample. Ogg is read from its start unless its only stream is Opus: Theora with
+//! Vorbis whose key frames lie close, sound-only Vorbis and FLAC whose pages begin with the rest
+//! of a packet, and Opus, from in points through their first three seconds and later.
 //! And 42 s footage read from far before the time asked for (more than 10 s, where FFmpeg takes
 //! a first timestamp for a broken clock): MPEG-PS, MPEG-TS with a single key frame, MPEG-TS
 //! whose clock jumps or goes back, Ogg whose picture starts late, VP8 in IVF, sound-only MPEG-TS
@@ -103,6 +105,8 @@ fn recipes() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
         ),
         ("ps.mpg", with(&m2v, &["-c:a", "mp2", "-f", "mpeg"]), None),
         (
+            // A key frame every 12 frames: sought a second before in points in its first three
+            // seconds, FFmpeg landed before the sound's first page and moved the picture (D57).
             "theora.ogg",
             vec![
                 "-c:v",
@@ -110,7 +114,7 @@ fn recipes() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
                 "-q:v",
                 "9",
                 "-g",
-                "48",
+                "12",
                 "-c:a",
                 "libvorbis",
             ],
@@ -165,7 +169,8 @@ fn recipes() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
     ]
 }
 
-/// The folder of the footage (pink noise for its sound), made once, three files at a time.
+/// The folder of the footage (pink noise for its sound), made once, three files at a time; what
+/// this FFmpeg has no encoder for is left out (`common::can_make`).
 fn footage() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -175,7 +180,10 @@ fn footage() -> &'static Path {
         let dir = dir.canonicalize().unwrap();
         let picture = picture(13);
         let noise = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7";
-        for chunk in recipes().chunks(3) {
+        let recipes: Vec<_> = (recipes().into_iter())
+            .filter(|(file, opts, _)| common::can_make(file, opts))
+            .collect();
+        for chunk in recipes.chunks(3) {
             std::thread::scope(|s| {
                 for (file, opts, piped) in chunk {
                     let (dir, picture) = (&dir, &picture);
@@ -393,9 +401,14 @@ fn block_diff(a: &[u8], b: &[u8]) -> f64 {
     worst
 }
 
-/// Starting frames of the clips of a film: 12, spread over the footage and the phases of its GOPs.
-fn starts() -> Vec<i64> {
-    (0..12).map(|i| 20 + 21 * i).collect()
+/// Starting frames of the clips of a film: 12, spread over the footage and the phases of its GOPs;
+/// in Ogg, 13 more through its first three seconds.
+fn starts(file: &str) -> Vec<i64> {
+    let mut s: Vec<i64> = (0..12).map(|i| 20 + 21 * i).collect();
+    if file.ends_with(".ogg") {
+        s.extend([5, 13, 25, 33, 37, 46, 49, 52, 55, 58, 64, 67, 70]);
+    }
+    s
 }
 
 /// A film of `file`: a clip of 4 frames from each of `starts`, its in point on that frame or
@@ -447,9 +460,9 @@ fn footage_in_every_container_shows_its_frames_in_whole_films_ranges_and_parts()
     }
     let dir = footage();
     let mut bad = Vec::new();
-    for (file, _, _) in recipes() {
+    for (file, _, _) in recipes().into_iter().filter(|r| dir.join(r.0).exists()) {
         let src = Decoded::of(&dir.join(file));
-        let starts = starts();
+        let starts = starts(file);
         let stem = file.replace('.', "_");
         let mut e = engine(dir, &stem);
         eval(&mut e, &film(file, &src, &starts));
@@ -460,7 +473,7 @@ fn footage_in_every_container_shows_its_frames_in_whole_films_ranges_and_parts()
         let out = format!("whole_{stem}.mp4");
         export(&mut e, &out, None);
         let got = grey_frames(&dir.join(&out));
-        assert_eq!(got.len(), 48, "{out}");
+        assert_eq!(got.len(), 4 * starts.len(), "{out}");
         compare(file, &got, 0, want, &mut bad);
         if file == "g48.ts" || file == "ps.mpg" {
             // A range across four clips, and the film in parts.
@@ -846,6 +859,454 @@ fn sound_of_clips_from_transport_and_program_streams_starts_at_its_sample() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// Sound-only Ogg beside the footage, 13 s: Vorbis (two noises at its best quality, pages of up
+/// to 10 s), FLAC (24 bits) and Opus (two noises at 256 kb/s, pages of up to 20 s), most of whose
+/// pages begin with the rest of a packet, and Opus as FFmpeg writes it by default.
+fn ogg_sound(dir: &Path) {
+    let two = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7[l];anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=8[r];[l][r]amerge=inputs=2";
+    let pink = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7";
+    let files: [(&str, &str, &[&str]); 4] = [
+        (
+            "vorbis.ogg",
+            two,
+            &[
+                "-c:a",
+                "libvorbis",
+                "-q:a",
+                "10",
+                "-page_duration",
+                "10000000",
+            ],
+        ),
+        ("flac.ogg", pink, &["-c:a", "flac", "-sample_fmt", "s32"]),
+        ("opus.ogg", pink, &["-c:a", "libopus"]),
+        (
+            "opus_c.ogg",
+            two,
+            &[
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "256k",
+                "-page_duration",
+                "20000000",
+            ],
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (file, sound, opts) in files {
+            if !common::can_make(file, opts) {
+                continue;
+            }
+            s.spawn(move || {
+                let r = Command::new("ffmpeg")
+                    .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+                    .args(["-filter_complex", sound])
+                    .args(opts)
+                    .arg(dir.join(file))
+                    .output()
+                    .unwrap();
+                assert!(
+                    r.status.success(),
+                    "{file}: {}",
+                    String::from_utf8_lossy(&r.stderr)
+                );
+            });
+        }
+    });
+}
+
+/// How many pages of an Ogg file begin with the rest of a packet, and how many it has.
+fn continued_pages(file: &Path) -> (usize, usize) {
+    let b = std::fs::read(file).unwrap();
+    let (mut continued, mut pages, mut i) = (0, 0, 0);
+    while i + 27 <= b.len() && &b[i..i + 4] == b"OggS" {
+        pages += 1;
+        continued += usize::from(b[i + 5] & 1);
+        let n = usize::from(b[i + 26]);
+        let body: usize = b[i + 27..i + 27 + n].iter().map(|&x| usize::from(x)).sum();
+        i += 27 + n + body;
+    }
+    assert_eq!(i, b.len(), "{}", file.display());
+    (continued, pages)
+}
+
+/// Ogg is read from its start unless its only stream is Opus (D57). Sought a second before the
+/// time asked for, FFmpeg 9.1 moved the picture of Theora with Vorbis whose key frames are close
+/// (by up to 22 frames) and the sound of Theora with Vorbis, of Vorbis and of FLAC whose pages
+/// begin with the rest of a packet (by up to 941 ms): the packets read first after the seek have
+/// no timestamps of their own. Opus works them out, also where its pages begin with the rest of a
+/// packet, and is still sought. Clips from in points through the first three seconds and later,
+/// with their sound on V1 (picture and sound read together) and on A2; their frames and samples
+/// those of the source decoded from its start.
+#[test]
+fn ogg_is_read_from_its_start_unless_its_only_stream_is_opus() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = footage();
+    ogg_sound(dir);
+    let files = [
+        "theora.ogg",
+        "vorbis.ogg",
+        "flac.ogg",
+        "opus.ogg",
+        "opus_c.ogg",
+    ];
+    let files: Vec<&str> = files.into_iter().filter(|f| dir.join(f).exists()).collect();
+    for file in ["vorbis.ogg", "flac.ogg", "opus_c.ogg"] {
+        if files.contains(&file) {
+            let (continued, pages) = continued_pages(&dir.join(file));
+            assert!(
+                2 * continued > pages,
+                "{file}: {continued} of {pages} pages begin with the rest of a packet"
+            );
+        }
+    }
+    // 0.7 of a frame after these frames of the picture, which starts with the file: 0.31 to
+    // 2.87 s, and later.
+    let ns = [7, 29, 36, 41, 49, 55, 64, 71, 132, 227, 290];
+    let ins: Vec<i64> = ns.iter().map(|n| n * FRAME + AFTER).collect();
+    let theora = files.contains(&"theora.ogg").then(|| {
+        let src = Decoded::of(&dir.join("theora.ogg"));
+        assert_eq!(src.times[0], 0);
+        src
+    });
+    let n = ins.len();
+    let mut bad = Vec::new();
+    let mut worst: f64 = 1.0;
+    for file in files {
+        let path = dir.join(file);
+        let stem = format!("ogg_{}", file.replace('.', "_"));
+        // Only Opus is sought, a second before the time asked for.
+        let backend = engine(dir, &stem).backend().unwrap().clone();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let cancel = CancelToken::new();
+        let entries = cinecut_media::entry::scan(&backend, &path, "ogg", size, &cancel).unwrap();
+        let at = cinecut_model::Time::from_millis(2_500);
+        let read = cinecut_media::entry::seek(
+            Some(&entries),
+            &[cinecut_media::entry::Stream::Audio],
+            at,
+            at,
+        );
+        let args: Vec<String> = (read.args.iter())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let want = match file {
+            "opus.ogg" | "opus_c.ogg" => ["-ss", "1.500000"],
+            _ => ["-ss", "0"],
+        };
+        assert_eq!(args, want, "{file}");
+        let picture = file == "theora.ogg";
+        let (start, _, _) = stream_starts(&path);
+        let mut clips = format!("project(\"o\", fps=25, size=(320,180))\na = load(\"{file}\")\n");
+        for (i, t) in ins.iter().enumerate() {
+            clips += &format!("c{i} = a | trim({}, dur=1s)\n", secs(*t));
+        }
+        let v1 = |mute: &str| {
+            let clips: Vec<String> = (0..n).map(|i| format!("c{i}{mute}")).collect();
+            format!("timeline({})\n", clips.join(", "))
+        };
+        let mut a2 = match picture {
+            true => v1(" | mute"),
+            false => format!("timeline(gap({n}s))\n"),
+        };
+        for i in 0..n {
+            a2 += &format!("music(c{i}, at={i}s, volume=0db)\n");
+        }
+        let mut films = vec![("A2", a2)];
+        if picture {
+            films.push(("V1", v1("")));
+        }
+        for (what, film) in films {
+            let mut e = engine(dir, &format!("{stem}_{what}"));
+            eval(&mut e, &format!("{clips}{film}"));
+            let out = format!("{stem}_{what}.mp4");
+            export(&mut e, &out, None);
+            let mix = sound(&dir.join(&out), None, n * 48_000);
+            for (i, t) in ins.iter().enumerate() {
+                // 0.2 s from 20 ms into the clip, against the source from 50 ms earlier.
+                let got = &mix[i * 48_000 + 960..i * 48_000 + 10_560];
+                let at = (start + t + 20_000 - 50_000) as f64 / 1e6;
+                let reference = sound(&path, Some(at), 9_600 + 4_800);
+                let (l, c) = lag(got, &reference, 2_400);
+                worst = worst.min(c);
+                if l.abs() > 1 || c < 0.9 {
+                    bad.push(format!(
+                        "{file} on {what}, clip {i} from {}: sound {l} samples from where it belongs (correlation {c:.3})",
+                        secs(*t)
+                    ));
+                }
+            }
+            if let Some(src) = theora.as_ref().filter(|_| what == "V1") {
+                // Its picture, read with its sound: film frame k of clip i shows frame n + 1 + k.
+                let got = grey_frames(&dir.join(&out));
+                assert_eq!(got.len(), 25 * n, "{out}");
+                compare(
+                    &format!("{file} on V1"),
+                    &got,
+                    0,
+                    |k| {
+                        let j = (ns[k / 25] + 1) as usize + k % 25;
+                        Some((src.codes[j], src.frames[j].clone()))
+                    },
+                    &mut bad,
+                );
+            }
+        }
+    }
+    eprintln!("lowest correlation: {worst:.3}");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A copy of MPEG-TS `src` whose PES of PID `pid` have a time of their own only every `keep`-th
+/// (FFmpeg's muxer gives each one; a PES needs one only every 0.7 s): the number of PES, and of
+/// those cleared. The five bytes of a time cleared stay, read as stuffing of the PES header.
+fn with_few_times(src: &Path, dst: &Path, pid: u16, keep: usize) -> (usize, usize) {
+    let mut d = std::fs::read(src).unwrap();
+    let (mut pes, mut cleared) = (0, 0);
+    for i in (0..d.len() / 188).map(|k| k * 188) {
+        assert_eq!(d[i], 0x47, "{}: sync at {i}", src.display());
+        let (b1, b3) = (d[i + 1], d[i + 3]);
+        if (u16::from(b1 & 0x1f) << 8 | u16::from(d[i + 2])) != pid || b1 & 0x40 == 0 {
+            continue;
+        }
+        // After the adaptation field, a payload that begins a PES.
+        let j = i
+            + 4
+            + if b3 & 0x20 != 0 {
+                1 + usize::from(d[i + 4])
+            } else {
+                0
+            };
+        if b3 & 0x10 == 0 || d[j..j + 3] != [0, 0, 1] || d[j + 7] & 0x80 == 0 {
+            continue;
+        }
+        if pes % keep != 0 {
+            d[j + 7] &= 0x3f;
+            cleared += 1;
+        }
+        pes += 1;
+    }
+    std::fs::write(dst, d).unwrap();
+    (pes, cleared)
+}
+
+/// MPEG-TS whose sound PES have a time of their own only every fourth (D57, amended). Read from a
+/// row whose first sound PES had none, FFmpeg gave its packets the time the seek found and moved
+/// the sound where the next time came: up to 171 ms late. Rows whose sound begins without a time
+/// serve the picture alone. Clips of a second from in points through the file: their sound on A2,
+/// held (stretched, read by another reader) and on V1 with their picture (read together), at its
+/// sample; their frames those of the source.
+#[test]
+fn sound_of_transport_streams_with_few_times_starts_at_its_sample() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = footage();
+    // A key frame every second, no B-frames: a row every second.
+    let plain = dir.join("times.ts");
+    let r = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i", &picture(13)])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7",
+        ])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "16"])
+        .args([
+            "-pix_fmt", "yuv420p", "-g", "25", "-bf", "0", "-threads", "2",
+        ])
+        .args(["-c:a", "aac", "-t", "13"])
+        .arg(&plain)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let file = "few.ts";
+    let path = dir.join(file);
+    let (pes, cleared) = with_few_times(&plain, &path, 0x101, 4);
+    assert!(4 * cleared >= 2 * pes && pes > 40, "{cleared} of {pes} PES");
+    let backend = engine(dir, "few").backend().unwrap().clone();
+    let size = std::fs::metadata(&path).unwrap().len();
+    let entries =
+        cinecut_media::entry::scan(&backend, &path, "mpegts", size, &CancelToken::new()).unwrap();
+    let kept = entries.rows.iter().filter(|r| r.audio.is_some()).count();
+    assert!(
+        kept > 0 && kept + 4 <= entries.rows.len(),
+        "{kept} of {} rows read sound",
+        entries.rows.len()
+    );
+    let src = Decoded::of(&path);
+    let (start, _, _) = stream_starts(&path);
+    let ns = [14, 40, 66, 90, 115, 141, 167, 190, 216, 241, 266, 290];
+    let n = ns.len();
+    let ins: Vec<i64> = ns.iter().map(|k| src.in_point(*k)).collect();
+    let mut clips = format!("project(\"t\", fps=25, size=(320,180))\na = load(\"{file}\")\n");
+    for (i, t) in ins.iter().enumerate() {
+        clips += &format!("c{i} = a | trim({}, dur=1s)\n", secs(*t));
+    }
+    let v1 = |hold: &str| {
+        let clips: Vec<String> = (0..n).map(|i| format!("c{i}{hold}")).collect();
+        format!("timeline({})\n", clips.join(", "))
+    };
+    let a2 = |hold: &str, step: usize| {
+        let mut s = v1(&format!(" | mute{hold}"));
+        for i in 0..n {
+            s += &format!("music(c{i}{hold}, at={}ms, volume=0db)\n", i * step / 48);
+        }
+        s
+    };
+    let held = " | freeze(dur=0.4s)";
+    let films = [
+        ("A2", a2("", 48_000), 48_000),
+        ("A2 held", a2(held, 67_200), 67_200),
+        ("V1", v1(""), 48_000),
+    ];
+    let mut bad = Vec::new();
+    let mut worst: f64 = 1.0;
+    for (what, film, step) in films {
+        let name = format!("few_ts_{}", what.replace(' ', "_"));
+        let mut e = engine(dir, &name);
+        eval(&mut e, &format!("{clips}{film}"));
+        let out = format!("{name}.mp4");
+        export(&mut e, &out, None);
+        let mix = sound(&dir.join(&out), None, n * step);
+        for (i, t) in ins.iter().enumerate() {
+            // 50 ms from 20 ms into the clip, against the source from 50 ms earlier.
+            let got = &mix[i * step + 960..i * step + 3_360];
+            let at = (start + t + 20_000 - 50_000) as f64 / 1e6;
+            let (l, c) = lag(got, &sound(&path, Some(at), 7_200), 2_400);
+            worst = worst.min(c);
+            if l.abs() > 1 || c < 0.9 {
+                bad.push(format!(
+                    "{file} {what}, clip {i} from {}: sound {l} samples from where it belongs (correlation {c:.3})",
+                    secs(*t)
+                ));
+            }
+        }
+        if what == "V1" {
+            // Read with its sound: film frame k of clip i shows frame n + 1 + k.
+            let got = grey_frames(&dir.join(&out));
+            assert_eq!(got.len(), 25 * n, "{out}");
+            let want = |k: usize| {
+                let j = (ns[k / 25] + 1) as usize + k % 25;
+                Some((src.codes[j], src.frames[j].clone()))
+            };
+            compare(&format!("{file} on V1"), &got, 0, want, &mut bad);
+        }
+    }
+    eprintln!("lowest correlation: {worst:.3}");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Mono samples at 48 kHz of a whole file's first sound stream, decoded from its beginning.
+fn all_sound(file: &Path) -> Vec<f32> {
+    sound(file, None, usize::MAX)
+}
+
+/// Two Ogg files joined (a chained Ogg, as `cat` and recordings of internet radio make them) are
+/// refused when loaded, with what to do: FFmpeg reports part of the length or none and stops
+/// reading at the join when told where to start. Made whole as the refusal says, the sound of
+/// both is there, one after the other. Opus and FLAC, which every FFmpeg can write; and picture
+/// with sound, which FFmpeg does not read past the join, where this FFmpeg has Theora.
+#[test]
+fn chained_ogg_is_refused_with_what_to_do() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = footage();
+    let ffmpeg = |args: &[&str], out: &Path| {
+        let r = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+            .args(args)
+            .arg(out)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    };
+    // A film that loads `file`, by an engine of its own.
+    let load = |file: &str| {
+        let film = format!("project(\"c\", fps=25, size=(320,180))\na = load(\"{file}\")\n");
+        let mut e = engine(dir, &file.replace('.', "_"));
+        e.eval(&film, &EvalOpts::default(), &CancelToken::new())
+    };
+    let theora = ["-c:v", "libtheora", "-c:a", "libvorbis"];
+    let kinds: [(&str, &[&str], bool); 3] = [
+        ("opus", &["-c:a", "libopus"], false),
+        ("flac", &["-c:a", "flac"], false),
+        ("theora", &theora, true),
+    ];
+    for (kind, opts, picture) in kinds {
+        let chain = format!("chain_{kind}.ogg");
+        if !common::can_make(&chain, opts) {
+            continue;
+        }
+        // Two parts of 4 s, the second of another noise, each with its own serial numbers.
+        let mut parts = Vec::new();
+        for (k, serial) in [(7, "11"), (8, "22")] {
+            let part = dir.join(format!("chain_{kind}_{k}.ogg"));
+            let mut args: Vec<String> = Vec::new();
+            if picture {
+                args.extend(["-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=4"].map(String::from));
+            }
+            args.extend(["-f".into(), "lavfi".into(), "-i".into()]);
+            args.push(format!("anoisesrc=d=4:c=pink:r=48000:a=0.25:seed={k}"));
+            args.extend(opts.iter().map(|o| o.to_string()));
+            args.extend(["-fflags", "+bitexact", "-serial_offset", serial].map(String::from));
+            ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>(), &part);
+            parts.push(part);
+        }
+        let bytes: Vec<u8> = parts
+            .iter()
+            .flat_map(|p| std::fs::read(p).unwrap())
+            .collect();
+        std::fs::write(dir.join(&chain), bytes).unwrap();
+        let r = load(&chain);
+        let what = match picture {
+            false => "ffmpeg -i chained.ogg -vn -c:a flac whole.flac",
+            true => "Split it into its parts",
+        };
+        assert!(
+            !r.ok && r.text.contains("(a chained Ogg)") && r.text.contains(what),
+            "{chain}: {}",
+            r.text
+        );
+        // Its parts alone are not refused.
+        let first = format!("chain_{kind}_7.ogg");
+        let r = load(&first);
+        assert!(r.ok, "{first}: {}", r.text);
+        if picture {
+            continue;
+        }
+        // Made whole as the refusal says: both parts, one after the other.
+        let whole = dir.join(format!("whole_{kind}.flac"));
+        let chained = dir.join(&chain).to_string_lossy().into_owned();
+        ffmpeg(&["-i", &chained, "-vn", "-c:a", "flac"], &whole);
+        let r = load(&format!("whole_{kind}.flac"));
+        assert!(r.ok, "{}", r.text);
+        let (got, a, b) = (
+            all_sound(&whole),
+            all_sound(&parts[0]),
+            all_sound(&parts[1]),
+        );
+        assert_eq!(got.len(), a.len() + b.len(), "{kind}");
+        for (at, part, from) in [(48_000, &a, 48_000), (a.len() + 48_000, &b, 48_000)] {
+            let (l, c) = lag(
+                &got[at..at + 9_600],
+                &part[from - 2_400..from + 12_000],
+                2_400,
+            );
+            assert!(
+                l == 0 && c > 0.999,
+                "{kind} at {at}: lag {l}, correlation {c:.4}"
+            );
+        }
+    }
+}
+
 /// Footage of 42 s that FFmpeg reads from far before the time asked for: MPEG-PS with B-frames
 /// and MPEG-TS with a single key frame (read from their start, or from that key frame); two
 /// MPEG-TS joined whose clock jumps 100 s forward or goes 6 s back where they meet (read from
@@ -935,6 +1396,9 @@ fn long_footage() -> &'static Path {
                 vec!["-map", "1:a", "-c:a", "pcm_s16le", "-t", "42", "-f", "w64"],
             ),
         ];
+        let recipes: Vec<_> = (recipes.into_iter())
+            .filter(|(file, opts)| common::can_make(file, opts))
+            .collect();
         for chunk in recipes.chunks(3) {
             std::thread::scope(|s| {
                 for (file, opts) in chunk {
@@ -957,17 +1421,19 @@ fn long_footage() -> &'static Path {
             });
         }
         // The Ogg with its picture from 0.52 s on.
-        let r = Command::new("ffmpeg")
-            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
-            .args(["-itsoffset", "0.52", "-i"])
-            .arg(dir.join("both.ogg"))
-            .arg("-i")
-            .arg(dir.join("both.ogg"))
-            .args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-copyts"])
-            .arg(dir.join("late.ogg"))
-            .output()
-            .unwrap();
-        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        if dir.join("both.ogg").exists() {
+            let r = Command::new("ffmpeg")
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+                .args(["-itsoffset", "0.52", "-i"])
+                .arg(dir.join("both.ogg"))
+                .arg("-i")
+                .arg(dir.join("both.ogg"))
+                .args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-copyts"])
+                .arg(dir.join("late.ogg"))
+                .output()
+                .unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        }
         for (joined, second) in [("jump.ts", "later.ts"), ("back.ts", "earlier.ts")] {
             let bytes = [dir.join("first.ts"), dir.join(second)]
                 .iter()
@@ -990,7 +1456,8 @@ fn long_decoded(file: &str) -> Decoded {
 
 /// Starting frames of the clips of a film of the long footage: from the start, past 10 s (the
 /// first at 10.2 s), where the joined files meet (frame 525) and to the end (to 35 s in the one
-/// whose clock goes back: what lies after is beyond the length its clock gives).
+/// whose clock goes back: what lies after is beyond the length its clock gives); in Ogg, 6 more
+/// through its first three seconds.
 fn long_starts(file: &str) -> Vec<i64> {
     let mut s = vec![0, 100, 255, 262, 270, 375, 518, 524, 530, 625];
     s.extend(if file == "back.ts" {
@@ -998,6 +1465,9 @@ fn long_starts(file: &str) -> Vec<i64> {
     } else {
         [925, 1040]
     });
+    if file.ends_with(".ogg") {
+        s.extend([13, 30, 41, 49, 55, 62]);
+    }
     s
 }
 
@@ -1008,9 +1478,10 @@ fn long_footage_shows_its_frames_however_far_before_them_reading_starts() {
     }
     let dir = long_footage();
     let mut bad = Vec::new();
-    for file in [
+    let files = [
         "ps.mpg", "gop.ts", "jump.ts", "back.ts", "late.ogg", "ivf.webm",
-    ] {
+    ];
+    for file in files.into_iter().filter(|f| dir.join(f).exists()) {
         let src = long_decoded(file);
         let starts = long_starts(file);
         let stem = format!("long_{}", file.replace('.', "_"));
@@ -1023,7 +1494,7 @@ fn long_footage_shows_its_frames_however_far_before_them_reading_starts() {
         let out = format!("{stem}.mp4");
         export(&mut e, &out, None);
         let got = grey_frames(&dir.join(&out));
-        assert_eq!(got.len(), 48, "{out}");
+        assert_eq!(got.len(), 4 * starts.len(), "{out}");
         compare(file, &got, 0, want, &mut bad);
         if file == "ps.mpg" || file == "jump.ts" {
             // A range from within a clip, and the film in parts.
@@ -1099,7 +1570,7 @@ fn sound_of_long_footage_starts_at_its_sample_however_far_before_it_reading_star
     let files = [
         "ps.mpg", "gop.ts", "jump.ts", "back.ts", "late.ogg", "sound.ts", "w64.wav",
     ];
-    for file in files {
+    for file in files.into_iter().filter(|f| dir.join(f).exists()) {
         let run_on = file == "jump.ts" || file == "back.ts";
         let (start, video, audio) = stream_starts(&dir.join(file));
         if run_on {
@@ -1109,10 +1580,15 @@ fn sound_of_long_footage_starts_at_its_sample_however_far_before_it_reading_star
         let picture = video.is_some();
         // In points 0.7 of a frame after frames, as in the films of pictures.
         let first = video.map_or(0, |v| v - start);
-        let ns = match file {
-            "back.ts" => [262, 625, 800],
-            _ => [262, 625, 925],
+        let mut ns = match file {
+            "back.ts" => vec![262, 625, 800],
+            _ => vec![262, 625, 925],
         };
+        if file.ends_with(".ogg") {
+            // And through its first three seconds.
+            ns.extend([13, 30, 41, 49, 55, 62]);
+        }
+        let n = ns.len();
         let ins: Vec<i64> = ns.iter().map(|n| first + n * FRAME + AFTER).collect();
         let mut clips = format!("project(\"s\", fps=25, size=(320,180))\na = load(\"{file}\")\n");
         for (i, t) in ins.iter().enumerate() {
@@ -1120,13 +1596,16 @@ fn sound_of_long_footage_starts_at_its_sample_however_far_before_it_reading_star
         }
         // Clips of a second on V1 and on A2; and holding their last frame 0.4 s more, which
         // makes their sound stretched, read by another reader.
-        let v1 = |hold: &str| format!("timeline(c0{hold}, c1{hold}, c2{hold})\n");
+        let v1 = |hold: &str| {
+            let clips: Vec<String> = (0..n).map(|i| format!("c{i}{hold}")).collect();
+            format!("timeline({})\n", clips.join(", "))
+        };
         let a2 = |hold: &str, step: usize| {
             let mut s = match picture {
                 true => v1(&format!(" | mute{hold}")),
-                false => format!("timeline(gap({}ms))\n", 3 * step / 48),
+                false => format!("timeline(gap({}ms))\n", n * step / 48),
             };
-            for i in 0..3 {
+            for i in 0..n {
                 s += &format!("music(c{i}{hold}, at={}ms, volume=0db)\n", i * step / 48);
             }
             s
@@ -1142,7 +1621,7 @@ fn sound_of_long_footage_starts_at_its_sample_however_far_before_it_reading_star
         }
         let stem = format!("long_sound_{}", file.replace('.', "_"));
         let mut check = |what: &str, out: &Path, step: usize| {
-            let mix = sound(out, None, 3 * step);
+            let mix = sound(out, None, n * step);
             for (i, t) in ins.iter().enumerate() {
                 // 50 ms from 20 ms into the clip, against the source from 50 ms earlier.
                 let got = &mix[i * step + 960..i * step + 3_360];

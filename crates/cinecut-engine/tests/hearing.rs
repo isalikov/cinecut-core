@@ -735,6 +735,30 @@ fn lint_says_how_many_cues_were_compared() {
     );
 }
 
+/// Checks of a source read as its entries say (MPEG-TS here, D57) are kept under keys of their
+/// own, and lint finds them there (it looked under those of sources sought, and compared no cue).
+#[test]
+fn checks_of_transport_streams_are_compared_too() {
+    let Some(mut lab) = Lab::new("hearing-ts") else {
+        return;
+    };
+    let st = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
+        .arg(lab.dir.join("talk.mp4"))
+        .args(["-c", "copy"])
+        .arg(lab.dir.join("talk.ts"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    lab.eval("ts = load(\"talk.ts\")\nc = ts | trim(9s, 13s)\ntimeline(c)");
+    let srt = "1\n00:00:01,800 --> 00:00:03,000\nначинаешь вроде неплохо\n";
+    std::fs::write(lab.dir.join("one.srt"), srt).unwrap();
+    lab.eval("subtitles(\"one.srt\")");
+    assert!(lab.verify("ts", 9.5, 12.5).ok);
+    let line = "subtitles: 1 of 1 cues compared with speech checks, all words confirmed";
+    assert!(lab.compared().starts_with(line), "{}", lab.compared());
+}
+
 #[test]
 fn words_without_v1_sound_or_behind_a_cut_are_not_judged() {
     let Some(mut lab) = Lab::new("hearing-silence") else {

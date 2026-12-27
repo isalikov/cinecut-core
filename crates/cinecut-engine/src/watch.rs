@@ -151,10 +151,17 @@ const PROXY_FRAMES: u64 = 1;
 const PROXY_FRAMES_ON_CLOCK: u64 = 2;
 
 /// The frame-cache key of frames of a source converted with look key `k`, read from half a
-/// second before each time or as its entries say (D57): frames kept before were read from the
-/// time itself, which in MPEG-TS and fragmented MP4 can land after the frame. Frames of a source
-/// whose time base is coarse are found on its clock (D58): those kept before may be a frame off.
-fn source_frames(k: u64, entered: bool, on_clock: bool) -> u64 {
+/// second before each time or as its entries say (`reading`, D57): frames kept before were read
+/// from the time itself, which in MPEG-TS and fragmented MP4 can land after the frame, and those
+/// of Ogg kept before its amendment a second early. Frames of a source whose time base is coarse
+/// are found on its clock (D58): those kept before may be a frame off.
+fn source_frames(k: u64, reading: u32, on_clock: bool) -> u64 {
+    // Sources whose reading did not change keep their keys.
+    let entered = match reading {
+        0 => "false".to_string(),
+        1 => "true".to_string(),
+        n => format!("true-{n}"),
+    };
     match on_clock {
         false => fnv1a64(format!("reads-2:{k}:{entered}").as_bytes()),
         true => fnv1a64(format!("reads-2:{k}:{entered}:clock").as_bytes()),
@@ -921,7 +928,11 @@ impl Engine {
             ),
             (None, Some((_, picture)), Some(b)) => {
                 let l = decode::Look::of(b, picture);
-                let k = source_frames(l.key(), entries.is_some(), clock.is_some());
+                let reading = match (&entries, &asset) {
+                    (Some(_), Some(a)) => cinecut_media::entry::reading(&a.media.container),
+                    _ => 0,
+                };
+                let k = source_frames(l.key(), reading, clock.is_some());
                 (file, l, k)
             }
             _ => (file, decode::Look::default(), 0),
@@ -1549,5 +1560,22 @@ fn drawn_kind(id: &str) -> &'static str {
         "an effect"
     } else {
         "a drawing"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_frames_are_read_again_only_where_reading_changed() {
+        // The keys D57 and D58 gave frames of sources sought and read through entries.
+        for (clock, tail) in [(false, ""), (true, ":clock")] {
+            let key = |entered: &str| fnv1a64(format!("reads-2:7:{entered}{tail}").as_bytes());
+            assert_eq!(source_frames(7, 0, clock), key("false"));
+            assert_eq!(source_frames(7, 1, clock), key("true"));
+            assert_ne!(source_frames(7, 2, clock), key("true"));
+            assert_ne!(source_frames(7, 3, clock), source_frames(7, 2, clock));
+        }
     }
 }

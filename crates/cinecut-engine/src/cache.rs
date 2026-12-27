@@ -71,8 +71,10 @@ const PROBE_VERSION: u32 = 2;
 
 /// Version of the cached `Entries` of sources FFmpeg does not seek exactly (learnt from their
 /// packets, per FFmpeg major version, whose demuxers they describe). 2: with the video stream's
-/// time base, and no rows in an MPEG-TS whose clock jumps by more than 5 s.
-const ENTRIES_VERSION: u32 = 2;
+/// time base, and no rows in an MPEG-TS whose clock jumps by more than 5 s. 3: Ogg sought only
+/// when its only stream is Opus and its clock runs on; MPEG-TS read from a row only where each
+/// stream read begins there with a time of its own.
+const ENTRIES_VERSION: u32 = 3;
 
 /// Version of the cached `Clock`s of sources and their proxies (the time base of their video and
 /// their start, per FFmpeg major version, whose demuxers report them).
