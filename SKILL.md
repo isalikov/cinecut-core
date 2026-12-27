@@ -67,7 +67,7 @@ effect tag(label="LIVE") {
 live = a | trim(2s, 6s) | tag(label="ON AIR")
 ```
 
-Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take `transform`, `mask`, `blend`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain` and `shift`. No freeze or split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
+Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take `transform`, `mask`, `blend`, `blur`, `sharpen`, `pixelate`, `vignette`, `grain` and `shift`. No split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
 
 ## Rules that save turns
 
@@ -87,7 +87,7 @@ Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take 
 - Markers: `marker(12.5s, "drop")`, then `at=marker("drop")` wherever a time goes (music, titles, overlays).
 - Split: `split(c, at=2.5s)` (time from the clip's start) replaces `c` with `c_a` and `c_b` everywhere; edit or remove the halves by name.
 - Keyframes: `c | volume(keys=[(0s, -30db), (2s, 0db)])`; on overlays `transform(scale=[(0s, 0.2), (1s, 0.4)], pos=[(0s, (1.1, 0.8)), (1s, (0.8, 0.8))], opacity=[(0s, 0), (0.5s, 1)])`. Times are from the clip's start; motion is linear.
-- Speed: `c | speed(2)` (or `0.5`, 0.1..10) changes how long a clip plays; `trim` still selects source time, and the sound keeps its pitch.
+- Speed: `c | speed(2)` (or `0.5`, 0.1..10) changes how long a clip plays; `trim` still selects source time, and the sound keeps its pitch. `speed(keys=[(30.8s, 1), (31s, 0.25)])` changes speed smoothly and `freeze(at=12.2s, dur=1.5s)` holds a frame; their times are source times, like `trim`'s.
 - Dissolve: `timeline(a, dissolve(0.5s), b)` overlaps the clips (the cut gets 0.5 s shorter); each clip must be at least as long as its dissolves.
 - Speech: when `inspect {"q":"doctor"}` shows a transcription backend, `inspect {"q":"transcript","id":"a"}` returns timestamped lines of what is said (first call transcribes, later calls are cached). Then `c = a | phrase("exact words")` cuts on the spoken words, `inspect {"q":"search","text":"..."}` finds a phrase everywhere, and lint flags `CUT_IN_SPEECH`. Without a backend, never claim to know what is said.
 - Loudness: `project(loudness=-14)` normalizes every render to the target (one gain, peaks limited to −1 dBFS); the export reply reports the measured loudness. Set a target for speech or music meant for the web (about −14); a film of quiet ambience needs none, as −14 would lift its noise, and without a target the sources keep their level.

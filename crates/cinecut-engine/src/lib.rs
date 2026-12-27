@@ -633,16 +633,13 @@ impl Engine {
                 .iter()
                 .take(12)
                 .map(|x| match &x.kind {
-                    PlacedKind::Clip { clip, speed, .. } => format!(
+                    PlacedKind::Clip { clip, .. } => format!(
                         "{}{clip}[{}+{}f{}]",
                         seq_prefix(p, x.index),
                         fps.frames_to_time(x.start).clock_short(),
                         x.frames,
-                        if speed.is_one() {
-                            String::new()
-                        } else {
-                            format!(" {speed}")
-                        }
+                        (p.clips.get(clip).and_then(|c| c.pace_label()))
+                            .map_or(String::new(), |l| format!(" {l}"))
                     ),
                     PlacedKind::Gap => format!("gap[{}f]", x.frames),
                     PlacedKind::Transition { kind, .. } => {
@@ -1074,21 +1071,41 @@ impl Engine {
             .ok_or_else(|| format!("export kind={ext} needs out=\"name.{ext}\""))?;
         let path = self.fs.output(&self.base_dir, out, &[ext], &[])?;
         fs::write_atomic(&path, text.as_bytes())?;
+        let paced = self.timeline_is_paced();
         Ok(if ext == "edl" {
             let events = text
                 .lines()
                 .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
                 .count();
             format!(
-                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs)",
-                path.display()
+                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs{})",
+                path.display(),
+                if paced {
+                    "; speed keys and freezes as one average speed (M2) and comments"
+                } else {
+                    ""
+                }
             )
         } else {
             format!(
-                "OK wrote {} (FCPXML 1.10; fades, gain, transforms, keyframes and titles are not exported)",
-                path.display()
+                "OK wrote {} (FCPXML 1.10; fades, gain, transforms, keyframes and titles are not exported{})",
+                path.display(),
+                if paced {
+                    "; speed keys and freezes as timeMaps of linear pieces"
+                } else {
+                    ""
+                }
             )
         })
+    }
+
+    /// True when a clip on the timeline has speed keys or freezes.
+    fn timeline_is_paced(&self) -> bool {
+        let p = self.project();
+        let paced = |id: &str| p.clips.get(id).is_some_and(|c| c.is_paced());
+        (p.layout().iter()).any(|x| matches!(&x.kind, PlacedKind::Clip { clip, .. } if paced(clip)))
+            || p.overlay_layout().iter().any(|o| paced(&o.clip))
+            || p.audio_layout().iter().any(|a| paced(&a.clip))
     }
 
     /// Write the timeline as OpenTimelineIO (`.otio` JSON).
@@ -1103,9 +1120,14 @@ impl Engine {
         fs::write_atomic(&path, text.as_bytes())?;
         let tracks = doc["tracks"]["children"].as_array().map_or(0, |t| t.len());
         Ok(format!(
-            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata)",
+            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata{})",
             path.display(),
-            self.project().markers.len()
+            self.project().markers.len(),
+            if self.timeline_is_paced() {
+                "; speed keys as average speeds and freezes as FreezeFrame pieces, both also in metadata.cinecut"
+            } else {
+                ""
+            }
         ))
     }
 
@@ -1453,13 +1475,11 @@ impl Engine {
                             asset,
                             src_in,
                             src_out,
-                            speed,
+                            ..
                         } => {
                             let c = &p.clips[clip];
                             let mut extra = Vec::new();
-                            if !speed.is_one() {
-                                extra.push(speed.to_string());
-                            }
+                            extra.extend(c.pace_label());
                             extra.extend(key_flags(c));
                             if c.mute {
                                 extra.push("mute".to_string());
@@ -1543,9 +1563,7 @@ impl Engine {
                             x.frames,
                             x.asset,
                             x.src_in.clock_short(),
-                            x.src_in
-                                .saturating_add(x.speed.src(fps.frames_to_time(x.frames)))
-                                .clock_short(),
+                            x.pace.src(fps.frames_to_time(x.frames)).clock_short(),
                             overlay_flags(c).join(", ")
                         ));
                         t.push_str(&anchor_note(&p, &x.clip));
@@ -2264,9 +2282,7 @@ fn audio_flags(c: &cinecut_model::Clip) -> Vec<String> {
     } else {
         format!("{:+.1}dB", c.gain_db)
     }];
-    if !c.speed.is_one() {
-        f.push(c.speed.to_string());
-    }
+    f.extend(c.pace_label());
     if let Some(l) = c.level {
         f.push(format!("loudness {l} LUFS"));
     }
@@ -2352,9 +2368,7 @@ fn overlay_flags(c: &cinecut_model::Clip) -> Vec<String> {
             }
         }
     }
-    if !c.speed.is_one() {
-        f.push(c.speed.to_string());
-    }
+    f.extend(c.pace_label());
     f.extend(key_flags(c));
     if c.mute {
         f.push("mute".into());

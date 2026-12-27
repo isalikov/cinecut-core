@@ -16,9 +16,10 @@ use crate::cache::Cache;
 use crate::{Engine, InspectReq, Reply, watch};
 use cinecut_media::CancelToken;
 use cinecut_model::hearing::{HEARING_VERSION, Hearing, Pass, Slot, agree};
+use cinecut_model::pace::Pace;
 use cinecut_model::project::{PlacedKind, Project};
 use cinecut_model::subtitle::{Cue, SubtitleSource};
-use cinecut_model::time::{Speed, Time};
+use cinecut_model::time::Time;
 use cinecut_model::transcript::tokens;
 use cinecut_model::validate::{Diagnostic, Severity};
 use serde_json::{Value, json};
@@ -495,20 +496,19 @@ struct Span<'a> {
     asset: &'a str,
     src: (Time, Time),
     tl: (Time, Time),
-    speed: Speed,
+    /// Where the clip's source plays: speed or keys, and freezes.
+    pace: Box<Pace>,
     /// Length of the source's sound.
     sound: Time,
 }
 
 impl Span<'_> {
     fn to_timeline(&self, t: Time) -> Time {
-        let from_start = self.speed.timeline(t.saturating_sub(self.src.0));
-        self.tl.0.saturating_add(from_start)
+        self.tl.0.saturating_add(self.pace.timeline(t))
     }
 
     fn to_source(&self, t: Time) -> Time {
-        let from_start = self.speed.src(t.saturating_sub(self.tl.0));
-        self.src.0.saturating_add(from_start)
+        self.pace.src(t.saturating_sub(self.tl.0))
     }
 
     /// The clip plays `[a, b)` of its source, allowing for word times being a little off.
@@ -536,30 +536,31 @@ fn spans(p: &Project) -> Vec<Span<'_>> {
     let fps = p.settings.fps;
     let mut out = Vec::new();
     for placed in p.layout() {
+        let tl = (
+            fps.frames_to_time(placed.start),
+            fps.frames_to_time(placed.end()),
+        );
         let PlacedKind::Clip {
             clip,
             asset,
             src_in,
             src_out,
-            speed,
-        } = &placed.kind
+            pace,
+        } = placed.kind
         else {
             continue;
         };
-        let Some(a) = p.assets.get(asset) else {
+        let Some(a) = p.assets.get(&asset) else {
             continue;
         };
-        if a.media.audio.is_none() || p.clips.get(clip).is_none_or(|c| c.mute) {
+        if a.media.audio.is_none() || p.clips.get(&clip).is_none_or(|c| c.mute) {
             continue;
         }
         out.push(Span {
             asset: &a.id,
-            src: (*src_in, *src_out),
-            tl: (
-                fps.frames_to_time(placed.start),
-                fps.frames_to_time(placed.end()),
-            ),
-            speed: *speed,
+            src: (src_in, src_out),
+            tl,
+            pace,
             sound: a.audio_duration(),
         });
     }

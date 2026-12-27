@@ -86,12 +86,14 @@ struct Still {
     bytes: Vec<u8>,
 }
 
-/// A drawn source: its clock is `src_in + speed · k / fps` at clip frame `k`.
+/// A drawn source: its clock is `src_in + speed · k / fps` at clip frame `k`, or where its time
+/// map (`pace`) places frame `k`.
 struct Source {
     bound: Bound,
     stack: Stack,
     src_in: Time,
     speed: cinecut_model::time::Speed,
+    pace: Option<Box<cinecut_model::pace::Pace>>,
     /// The `Paint`'s look, for a drawn source with effects (footage gets it from FFmpeg).
     look: Option<cinecut_model::look::Look>,
 }
@@ -199,6 +201,7 @@ impl Composer {
                     stack: Stack::new(library.clone(), frame, size, fit).facts_at(at, visible),
                     src_in: paint.src_in,
                     speed: paint.speed,
+                    pace: paint.pace.clone(),
                     look: if paint.fx.is_empty() {
                         None
                     } else {
@@ -310,7 +313,10 @@ impl Composer {
         };
         let mut all: Vec<Vec<Layer>> = Vec::with_capacity(self.effects.len() + 1);
         if let Some(s) = &self.source {
-            let clock = s.src_in.saturating_add(s.speed.src(k));
+            let clock = match &s.pace {
+                Some(p) => p.frame_src(n),
+                None => s.src_in.saturating_add(s.speed.src(k)),
+            };
             all.push(s.bound.frame(clock, &*self.library).map_err(failed(None))?);
         }
         for (i, step) in self.effects.iter().enumerate() {
@@ -616,6 +622,7 @@ mod tests {
             effects: BTreeMap::new(),
             src_in: Time::ZERO,
             speed: Speed::ONE,
+            pace: None,
             src_len: Rate { num: 25, den: 1 }.frames_to_time(10),
             clip_frames: 10,
             inputs: Vec::new(),

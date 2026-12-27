@@ -723,9 +723,18 @@ shaders (differ between machines).
   radius (SVG's blur in P12.1: 27 ms, 36 fps; on a drawing redrawn every frame SVG's blur of σ 8
   adds 20 ms, ours 12), the other operations 4 to 34 ms; an export of 8 s of 1080p with one of the
   three effects takes 3.2 to 4.3 s, with an effect that only shows the picture 3.0 to 3.6 s.
-- [ ] **P12.7 Time.** `freeze(at=, dur=)` and speed ramps on clips. Separate from drawing, because
-  speed takes part in every time mapping (anchors, transcripts, subtitles, ducking, beats). Accept:
-  exact frame counts, words and subtitles follow, `split` identical, the sound rule documented.
+- [x] **P12.7 Time.** Done; decisions in D52. `speed(keys=[(t, v), ...])` (source times, constant
+  acceleration between keys) and `freeze(at=, dur=)` on clips, one map (`cinecut_model::pace::Pace`)
+  for every time mapping, format version 3 only for projects that use them. Accept met: every frame
+  of rendered ramps, freezes and both, on V1, overlays and clips with effects, in ranges, parts and
+  after `split`, is the source frame the model says (frame codes read back,
+  `cinecut-engine/tests/pace.rs`, also with 64 keys and 64 freezes); words and subtitles follow the
+  map (`cinecut-lang` tests); the sound rule is documented (LANGUAGE, D52): stretched by Cinecut
+  along the map with its pitch kept (`perception::stretch`), silent during a hold. Measured: 88 clicks
+  through two ramps and a freeze within 1.56 ms of the map (1.50 ms after splits inside them), parts
+  equal to the whole within 0.001, A2 beds and overlays on time, the hold silent (RMS below 0.001);
+  `atempo` driven along a ramp was 2.8 s off and `rubberband` 11.7 ms. Plain projects keep their
+  bytes, arguments and pixels (the goldens unchanged).
 - [ ] **P12.8 Two pictures.** Clips as effect parameters (split screen) and effects as transitions
   between V1 clips (`from`, `to`, `p`). Accept: a split screen and a custom transition written in
   Cine-Pipe; frame counts of dissolves unchanged.

@@ -15,7 +15,8 @@
 //! A range that starts inside a clip seeks into it only when that is frame-exact (normal
 //! speed, source at the timeline rate); otherwise the clip is decoded from its start through
 //! the same graph as a full render and `skip` frames are dropped after resampling, so a range
-//! shows exactly the frames of the full render.
+//! shows exactly the frames of the full render. A clip with speed keys or freezes carries its
+//! time map (`pace`) and is always decoded from its start.
 //!
 //! A dissolve makes a segment overlap the previous one (`dissolve_in`). A range render never
 //! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
@@ -30,6 +31,7 @@
 use crate::effect::{self, Drawing, EffectDef, EffectUse};
 use crate::fx::{FxValue, ImageFile, LutFile};
 use crate::look::Look;
+use crate::pace::Pace;
 use crate::project::{
     Clip, Item, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind,
     fnv1a64,
@@ -95,6 +97,9 @@ pub struct Segment {
     pub transition: TransitionKind,
     /// Playback speed of the source (picture resampled, sound time-stretched).
     pub speed: Speed,
+    /// The clip's time map when it has speed keys or freezes that act (`None` otherwise): its
+    /// source is then decoded from its start and mapped by it, picture and sound.
+    pub pace: Option<Box<Pace>>,
     /// Frames and samples decoded from `src_in` and dropped before the segment starts (a
     /// range starting inside a sped or rate-converted clip).
     pub skip: i64,
@@ -138,14 +143,17 @@ pub struct Paint {
     /// The project's frame: the units of drawings and the `w`, `h` of effects (a preview draws
     /// the same composition smaller).
     pub frame: (u32, u32),
-    /// What a drawn source shows. Its clock at clip frame k is `src_in + speed · k / fps`,
-    /// exact (nothing is sampled), on a source of length `src_len` (its `dur`).
+    /// What a drawn source shows. Its clock at clip frame k is `src_in + speed · k / fps`
+    /// (`pace.frame_src(k)` with a time map), exact (nothing is sampled), on a source of length
+    /// `src_len` (its `dur`).
     pub drawing: Option<Drawing>,
     /// Effects in the order applied, and the definitions they name.
     pub fx: Vec<EffectUse>,
     pub effects: BTreeMap<String, EffectDef>,
     pub src_in: Time,
     pub speed: Speed,
+    /// The clip's time map when it has speed keys or freezes that act.
+    pub pace: Option<Box<Pace>>,
     pub src_len: Time,
     /// Clip length in frames: `dur` of effects without a `part`, whose `t` is k / fps.
     pub clip_frames: i64,
@@ -174,6 +182,8 @@ pub struct PaintInput {
     pub fingerprint: String,
     pub src_in: Time,
     pub speed: Speed,
+    /// The clip's time map when it has speed keys or freezes that act.
+    pub pace: Option<Box<Pace>>,
     /// Display size of the source.
     pub size: (u32, u32),
     pub picture: SourcePicture,
@@ -235,6 +245,9 @@ impl Paint {
         if let Some(d) = &self.drawing {
             v["drawing"] = json!(d);
             v["clock"] = json!([self.src_in, self.speed, self.src_len]);
+            if let Some(p) = &self.pace {
+                v["pace"] = p.key();
+            }
         }
         if !self.fx.is_empty() {
             v["fx"] = json!(self.fx);
@@ -243,7 +256,13 @@ impl Paint {
             v["inputs"] = self
                 .inputs
                 .iter()
-                .map(|i| json!([i.fingerprint, i.src_in, i.speed, i.size, i.picture]))
+                .map(|i| {
+                    let mut x = json!([i.fingerprint, i.src_in, i.speed, i.size, i.picture]);
+                    if let (Some(p), Some(a)) = (&i.pace, x.as_array_mut()) {
+                        a.push(p.key());
+                    }
+                    x
+                })
                 .collect();
             if self.fx.iter().any(|u| u.part.is_none()) {
                 v["frames"] = json!(self.clip_frames);
@@ -329,6 +348,7 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
         &project.effects,
         names.chain(drawing.as_ref().and_then(Drawing::effect)),
     );
+    let pace = paced(&c.pace(fps));
     let inputs = match (&drawing, a.media.video.as_ref()) {
         (None, Some(v)) => vec![PaintInput {
             asset: a.id.clone(),
@@ -336,9 +356,10 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
             fingerprint: a.fingerprint.clone(),
             src_in: c.src_in,
             speed: c.speed,
+            pace: pace.clone(),
             size: (v.display_width, v.display_height),
             picture: source_picture(a),
-            seekable: seekable(project, &a.id, c.speed),
+            seekable: pace.is_none() && seekable(project, &a.id, c.speed),
         }],
         _ => Vec::new(),
     };
@@ -351,6 +372,7 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
         effects,
         src_in: c.src_in,
         speed: c.speed,
+        pace,
         src_len: a.media.duration,
         clip_frames: c.frames(fps).max(0),
         inputs,
@@ -385,6 +407,7 @@ pub fn effect_paint(
             fingerprint: "neutral".into(),
             src_in: Time::ZERO,
             speed: Speed::ONE,
+            pace: None,
             size: frame,
             picture: SourcePicture::default(),
             seekable: true,
@@ -407,6 +430,7 @@ pub fn effect_paint(
         effects: effect::needed(&project.effects, std::iter::once(name)),
         src_in: Time::ZERO,
         speed: Speed::ONE,
+        pace: None,
         src_len: fps.frames_to_time(frames),
         clip_frames: frames.max(1),
         inputs,
@@ -566,6 +590,8 @@ pub struct PlannedOverlay {
     pub fade_in_frames: i64,
     pub fade_out_frames: i64,
     pub speed: Speed,
+    /// The clip's time map when it has speed keys or freezes that act.
+    pub pace: Option<Box<Pace>>,
     /// Seeking into the item is frame-exact (normal speed, source at the timeline rate).
     pub seekable: bool,
     pub picture: SourcePicture,
@@ -577,6 +603,11 @@ pub struct PlannedOverlay {
     /// The picture to show instead of the source's (a drawing or effects); its sound comes
     /// from the source.
     pub paint: Option<Box<Paint>>,
+}
+
+/// The time map a plan carries for a clip: only one with keys or holds that act.
+fn paced(p: &Pace) -> Option<Box<Pace>> {
+    (!p.is_plain()).then(|| Box::new(p.clone()))
 }
 
 /// Seeking a source to a timeline frame lands on the frame a full render shows there only at
@@ -621,6 +652,8 @@ pub struct AudioLayer {
     pub gain_db: f64,
     /// Playback speed: `item_samples` of output come from `speed` times as much source.
     pub speed: Speed,
+    /// The clip's time map when it has speed keys or freezes that act.
+    pub pace: Option<Box<Pace>>,
     /// Volume keyframes at item-local times (they replace `gain_db`).
     pub volume_keys: Vec<Key>,
 }
@@ -688,7 +721,10 @@ pub fn cache_parts_within(
         if s.dissolve_in != 0 || at <= from || at >= to {
             continue;
         }
-        let id = format!("{:?}|{:?}|{}|{:?}", s.clip, s.source, s.frames, s.speed);
+        let mut id = format!("{:?}|{:?}|{}|{:?}", s.clip, s.source, s.frames, s.speed);
+        if let Some(p) = &s.pace {
+            id.push_str(&p.key().to_string());
+        }
         let last = *bounds.last().unwrap_or(&from);
         if crate::project::fnv1a64(id.as_bytes()).is_multiple_of(4) || at - last >= max_frames {
             bounds.push(at);
@@ -866,12 +902,13 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         // Sample counts from cumulative positions relative to the render start.
         let samples = pos(b) - pos(a);
         let mut skip = 0;
+        let mut seg_pace = None;
         let (source, clip, fade_in, fade_out, gain_db, mute, speed) = match &placed.kind {
             PlacedKind::Clip {
                 clip,
                 asset,
                 src_in,
-                speed,
+                pace,
                 ..
             } => {
                 let c = &project.clips[clip];
@@ -880,7 +917,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 let fo = fps.time_to_frames_round(c.fade_out);
                 // Fades keep their timeline position when a range cuts into the clip.
                 let tail = placed.end() - b;
-                let seek = if seekable(project, asset, *speed) {
+                seg_pace = paced(pace);
+                let seek = if seg_pace.is_none() && seekable(project, asset, c.speed) {
                     head
                 } else {
                     skip = head;
@@ -903,7 +941,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                         0.0
                     },
                     c.mute,
-                    *speed,
+                    c.speed,
                 )
             }
             PlacedKind::Gap | PlacedKind::Transition { .. } => {
@@ -935,6 +973,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             dissolve_in_samples,
             transition,
             speed,
+            pace: seg_pace,
             skip,
             skip_samples: fps.frames_to_samples(placed.start + skip, sr)
                 - fps.frames_to_samples(placed.start, sr),
@@ -978,6 +1017,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 0.0
             },
             speed: c.speed,
+            pace: paced(&c.pace(fps)),
             volume_keys: c.keys.volume.clone(),
         });
     }
@@ -992,6 +1032,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let fi = fps.time_to_frames_round(c.fade_in).clamp(0, x.frames);
         let fo = fps.time_to_frames_round(c.fade_out).clamp(0, x.frames);
         let paint = paint_of(project, c);
+        let pace = paced(&x.pace);
         overlays.push(PlannedOverlay {
             track: x.track.clone(),
             clip: x.clip.clone(),
@@ -1017,7 +1058,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_in_frames: fi,
             fade_out_frames: fo,
             speed: c.speed,
-            seekable: seekable(project, &x.asset, c.speed),
+            pace: pace.clone(),
+            seekable: pace.is_none() && seekable(project, &x.asset, c.speed),
             picture: source_picture(a),
             keys: Keys {
                 volume: Vec::new(),
@@ -1050,6 +1092,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 0.0
             },
             speed: c.speed,
+            pace,
             volume_keys: c.keys.volume.clone(),
         });
     }

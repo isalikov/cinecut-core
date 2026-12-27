@@ -304,14 +304,14 @@ fn only_projects_with_drawings_or_effects_are_version_2() {
     q.assets.remove("d9");
     assert_eq!((q.to_json(), q.content_id()), (plain, id));
 
-    // Version 2 is read; a newer one is refused as before.
-    assert_eq!(PROJECT_VERSION, 2);
+    // Version 2 is read; a newer one than this build's (3: time maps) is refused as before.
+    assert_eq!(PROJECT_VERSION, 3);
     let v2 = film().to_json();
     assert_eq!(Project::from_json(&v2).unwrap().version, 2);
-    let v3 = v2.replace("\"version\": 2,", "\"version\": 3,");
+    let v4 = v2.replace("\"version\": 2,", "\"version\": 4,");
     assert_eq!(
-        Project::from_json(&v3).unwrap_err(),
-        "project format version 3 is newer than this build supports (2)"
+        Project::from_json(&v4).unwrap_err(),
+        "project format version 4 is newer than this build supports (3)"
     );
 }
 

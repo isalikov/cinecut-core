@@ -13,11 +13,12 @@ use crate::{Engine, ImageOut, Reply};
 use cinecut_media::decode::{self, fit_size};
 use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
+use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     Paint, SourcePicture, clip_alone, effect_paint, paint_of, source_picture,
 };
 use cinecut_model::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
-use cinecut_model::time::{Rate, Speed, Time};
+use cinecut_model::time::{Rate, Time};
 use cinecut_perception::encode::{self, Format};
 use cinecut_perception::image::{ACCENT, Image};
 use cinecut_perception::sheet::{Tile, auto_cols, contact_sheet};
@@ -107,8 +108,8 @@ enum Subject {
         id: String,
         asset: String,
         fingerprint: String,
-        src_in: Time,
-        speed: Speed,
+        /// Where the clip's source plays: speed or keys, and freezes.
+        pace: Box<Pace>,
         frames: i64,
         len: Time,
         /// On V2..V9: with alpha, cropped, fitted into the frame and transparent around it.
@@ -216,8 +217,7 @@ impl Engine {
                 id: c.id.clone(),
                 asset: a.id.clone(),
                 fingerprint: a.fingerprint.clone(),
-                src_in: c.src_in,
-                speed: c.speed,
+                pace: Box::new(c.pace(fps)),
                 frames,
                 len: fps.frames_to_time(frames),
                 overlay,
@@ -450,8 +450,7 @@ impl Engine {
                 Subject::Painted {
                     asset,
                     fingerprint,
-                    src_in,
-                    speed,
+                    pace,
                     len,
                     ..
                 },
@@ -461,10 +460,7 @@ impl Engine {
                     analysis_note = Some(self.analyze(asset, cancel)?);
                 }
                 let v = (self.cache().video(fingerprint)).ok_or("video analysis unavailable")?;
-                let (s0, s1) = (
-                    src_in.saturating_add(speed.src(from)),
-                    src_in.saturating_add(speed.src(to)),
-                );
+                let (s0, s1) = (pace.src(from), pace.src(to));
                 let in_range: Vec<_> = (v.shots.iter())
                     .filter(|s| s.end > s0 && s.start < s1)
                     .collect();
@@ -475,7 +471,7 @@ impl Engine {
                 }
                 let last = len.saturating_sub(fps.frame_duration());
                 for s in in_range.iter().step_by(step) {
-                    let t = speed.timeline(s.rep.max(s0).saturating_sub(*src_in));
+                    let t = pace.timeline(s.rep.max(s0));
                     picks.push(Shot {
                         t: snap_floor(t.min(last)),
                         label: String::new(),
@@ -643,8 +639,7 @@ impl Engine {
             Subject::Painted {
                 id,
                 asset,
-                src_in,
-                speed,
+                pace,
                 overlay,
                 rules,
                 effects,
@@ -652,7 +647,7 @@ impl Engine {
             } => {
                 for p in picks.iter_mut() {
                     let frame = fps.time_to_frames_floor(p.t);
-                    let src = src_in.saturating_add(speed.src(p.t));
+                    let src = pace.picture_src(p.t);
                     p.label = format!("{id} +{}", p.t.clock_short());
                     if p.sub.is_none() {
                         p.sub = Some(format!("{asset} {} frame {frame}", src.clock_short()));
@@ -745,13 +740,24 @@ impl Engine {
                         .collect();
                     let (item, src) = match project.locate(frame) {
                         Some((placed, src)) => match &placed.kind {
-                            PlacedKind::Clip { clip, asset, .. } => (
-                                format!(
-                                    "{clip}@{}",
-                                    src.map(|s| s.clock_short()).unwrap_or_default()
-                                ),
-                                json!({ "clip": clip, "asset": asset, "src": src.map(|s| s.clock_short()), "item": placed.index + 1 }),
-                            ),
+                            PlacedKind::Clip {
+                                clip, asset, pace, ..
+                            } => {
+                                // A frame a freeze repeats says so.
+                                let held = pace.held(frame - placed.start);
+                                let mut meta = json!({ "clip": clip, "asset": asset, "src": src.map(|s| s.clock_short()), "item": placed.index + 1 });
+                                if held {
+                                    meta["held"] = json!(true);
+                                }
+                                (
+                                    format!(
+                                        "{clip}@{}{}",
+                                        src.map(|s| s.clock_short()).unwrap_or_default(),
+                                        if held { " held" } else { "" }
+                                    ),
+                                    meta,
+                                )
+                            }
                             PlacedKind::Gap => (
                                 "gap".to_string(),
                                 json!({ "gap": true, "item": placed.index + 1 }),

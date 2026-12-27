@@ -83,6 +83,81 @@ pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
 pub const TRANSFORM_SCALE: (f64, f64) = (0.01, 4.0);
 /// Accepted playback speeds.
 pub const SPEED_RANGE: (f64, f64) = (0.1, 10.0);
+/// The longest hold of one freeze.
+pub const MAX_FREEZE: Time = Time(3600 * crate::time::FLICKS);
+
+/// What is wrong with a clip's speed keys, if anything: speeds within `SPEED_RANGE` in steps of
+/// 0.001, source times inside the asset (of length `len`), increasing, not too many, and a speed
+/// factor of 1 beside them (keys replace it).
+pub fn speed_keys_problem(c: &crate::project::Clip, asset: &str, len: Time) -> Option<String> {
+    use crate::pace::{MAX_KEY_GAP, MAX_SPEED_KEYS};
+    let keys = &c.speed_keys;
+    if keys.is_empty() {
+        return None;
+    }
+    if !c.speed.is_one() {
+        return Some(format!(
+            "speed keys replace the speed factor, which must then be 1 (it is {})",
+            c.speed
+        ));
+    }
+    if keys.len() > MAX_SPEED_KEYS {
+        return Some(format!("at most {MAX_SPEED_KEYS} speed keys per clip"));
+    }
+    for k in keys {
+        let v = k.speed.as_f64();
+        if k.steps().is_none() || !(SPEED_RANGE.0..=SPEED_RANGE.1).contains(&v) {
+            return Some(format!(
+                "speed key {} at {}: speeds must be within {}..{} in steps of 0.001 (a stop is a freeze)",
+                k.speed, k.at, SPEED_RANGE.0, SPEED_RANGE.1
+            ));
+        }
+        if k.at.is_negative() || k.at > len {
+            return Some(format!(
+                "speed key at {} is outside '{asset}' (0..{len}): key times are source times, like trim's (the clip plays {}..{})",
+                k.at, c.src_in, c.src_out
+            ));
+        }
+    }
+    if let Some(w) = keys
+        .windows(2)
+        .find(|w| w[1].at <= w[0].at || w[1].at.saturating_sub(w[0].at) > MAX_KEY_GAP)
+    {
+        return Some(if w[1].at <= w[0].at {
+            format!(
+                "speed key times must increase ({} then {})",
+                w[0].at, w[1].at
+            )
+        } else {
+            format!(
+                "speed keys {} and {} are more than 24 h apart",
+                w[0].at, w[1].at
+            )
+        });
+    }
+    None
+}
+
+/// What is wrong with a clip's freezes, if anything: holds within 0..1 h, source times inside
+/// the asset (of length `len`), not too many.
+pub fn freezes_problem(c: &crate::project::Clip, asset: &str, len: Time) -> Option<String> {
+    use crate::pace::MAX_FREEZES;
+    if c.freezes.len() > MAX_FREEZES {
+        return Some(format!("at most {MAX_FREEZES} freezes per clip"));
+    }
+    for f in &c.freezes {
+        if f.dur.is_negative() || f.dur > MAX_FREEZE {
+            return Some(format!("freeze dur {} must be within 0s..1h", f.dur));
+        }
+        if let Some(at) = f.at.filter(|at| at.is_negative() || *at > len) {
+            return Some(format!(
+                "freeze at {at} is outside '{asset}' (0..{len}): freeze times are source times, like trim's (the clip plays {}..{})",
+                c.src_in, c.src_out
+            ));
+        }
+    }
+    None
+}
 
 /// `BAD_GRADE` for a grade value or LUT mix outside its range.
 fn bad_look(look: Option<&crate::look::Look>, object: &str) -> Option<Diagnostic> {
@@ -493,6 +568,20 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
             continue;
         }
+        let problems = [
+            ("BAD_SPEED", speed_keys_problem(c, &a.id, a.media.duration)),
+            ("BAD_FREEZE", freezes_problem(c, &a.id, a.media.duration)),
+        ];
+        let mut bad = false;
+        for (code, msg) in problems {
+            if let Some(msg) = msg {
+                out.push(Diagnostic::new(Severity::Error, code, c.id.clone(), msg));
+                bad = true;
+            }
+        }
+        if bad {
+            continue;
+        }
         let frames = c.frames(fps);
         if frames < 1 {
             out.push(Diagnostic::new(
@@ -506,19 +595,24 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         // Clips used only on audio tracks play their exact source range (no frame
         // quantization) and are measured against the audio stream.
         let audio_only = on_audio.contains(c.id.as_str()) && !on_video.contains(c.id.as_str());
+        let pace = c.is_paced().then(|| c.pace(fps));
         let (eff_out, avail, clip_len) = if audio_only {
-            (c.src_out, a.audio_duration(), c.timeline_len())
+            (c.src_out, a.audio_duration(), c.timeline_len(fps))
         } else {
             let len = fps.frames_to_time(frames);
-            (
-                c.src_in.saturating_add(c.speed.src(len)),
-                a.video_duration(),
-                len,
-            )
+            let end = match &pace {
+                Some(p) => p.src(len),
+                None => c.src_in.saturating_add(c.speed.src(len)),
+            };
+            (end, a.video_duration(), len)
         };
         // Allow half a timeline frame of quantization slack past the end of the source
         // (renderers hold the last frame to fill it), in source time at the clip's speed.
-        let slack = c.speed.src(Time(fps.frame_duration().0 / 2));
+        let half = Time(fps.frame_duration().0 / 2);
+        let slack = match &pace {
+            Some(p) => p.src_len_from(eff_out, half),
+            None => c.speed.src(half),
+        };
         if eff_out > avail.saturating_add(slack) {
             out.push(Diagnostic::new(
                 Severity::Error,

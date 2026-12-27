@@ -2,7 +2,8 @@
 //!
 //! Exact time (`time`), the versioned project model (`project`), transactional history
 //! (`history`), structural validation and analysis-free lint (`validate`), state diffs
-//! (`diff`), backend-independent render planning (`plan`), speech transcripts (`transcript`),
+//! (`diff`), backend-independent render planning (`plan`), the time map of a clip (`pace`: speed,
+//! speed keys, freezes), speech transcripts (`transcript`),
 //! agreement between repeated recognitions (`hearing`) and the stored form of drawings and
 //! effects (`effect`, `fx`). No I/O, no processes, no media backend: everything here is
 //! deterministic and unit-testable.
@@ -17,6 +18,7 @@ pub mod hearing;
 pub mod history;
 pub mod look;
 pub mod otio;
+pub mod pace;
 pub mod plan;
 pub mod project;
 pub mod subtitle;

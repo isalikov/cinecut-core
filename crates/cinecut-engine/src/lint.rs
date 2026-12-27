@@ -293,7 +293,7 @@ pub fn checks(
             asset,
             src_in,
             src_out,
-            speed,
+            pace,
         } = &placed.kind
         else {
             continue;
@@ -303,7 +303,7 @@ pub fn checks(
         };
         let Some(c) = p.clips.get(clip) else { continue };
         let tl0 = fps.frames_to_time(placed.start);
-        let to_tl = |t: Time| tl0.saturating_add(speed.timeline(t.saturating_sub(*src_in)));
+        let to_tl = |t: Time| tl0.saturating_add(pace.timeline(t));
         let src = (*src_in, *src_out);
         if let (false, Some(_), Some(t)) = (
             c.mute,

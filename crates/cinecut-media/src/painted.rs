@@ -195,6 +195,7 @@ impl Graph<'_> {
             } => {
                 let cut = render::Cut {
                     speed: seg.speed,
+                    pace: seg.pace.as_deref(),
                     skip: first,
                     end,
                 };
@@ -307,7 +308,7 @@ pub(crate) fn jobs<'a>(
 /// the render uses for the clip without effects (speed, rate, fit, conversions, look).
 fn segment_decode(
     plan: &RenderPlan,
-    cut: render::Cut,
+    cut: render::Cut<'_>,
     src_in: Time,
     path: &str,
     picture: &SourcePicture,
@@ -357,7 +358,6 @@ fn overlay_decode(
     r: &cinecut_model::project::OverlayRect,
     look: &str,
 ) -> Vec<OsString> {
-    let fps = plan.fps.ratio();
     let from = render::overlay_skip(o).min(skip);
     let (mut args, off) = render::overlay_input(plan, o, from, skip - from + count);
     let trim = if skip > from {
@@ -373,8 +373,8 @@ fn overlay_decode(
     args.extend([
         "-filter_complex".into(),
         format!(
-            "[0:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,{trim}[p]",
-            render::setpts(o.speed, off),
+            "[0:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,{trim}[p]",
+            render::timing(plan, o.speed, o.pace.as_deref(), off),
             render::stretch(&o.picture),
             r.w,
             r.h,
@@ -888,7 +888,11 @@ impl<'a> Painting<'a> {
     /// the clip's start that it decodes.
     fn cost(&self, at: (usize, usize)) -> Time {
         let job = &self.jobs[at.0][at.1];
-        (job.paint.speed).src(job.paint.fps.frames_to_time(job.first))
+        let t = job.paint.fps.frames_to_time(job.first);
+        match &job.paint.pace {
+            Some(p) => p.src(t).saturating_sub(p.src_in),
+            None => (job.paint.speed).src(t),
+        }
     }
 
     /// Whether a decoder that has decoded `decoded` frames of its clip, about to give the first

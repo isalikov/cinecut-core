@@ -19,8 +19,12 @@
 //! and a clip may carry effects (`Clip::fx`) defined in `Project::effects`. A project that has
 //! either is written as format version 2, so an older Cinecut refuses it instead of rendering
 //! without them; every other project stays version 1, byte for byte.
+//!
+//! Time inside a clip (`pace`): a clip with speed keys or freezes is written as version 3, which
+//! 0.6.0 refuses; its length and source mapping come from its `Pace`.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
+use crate::pace::{Freeze, Pace, SpeedKey};
 use crate::time::{FLICKS, Rate, Speed, Time, div_round};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -28,8 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// The newest format version this build reads and writes. Version 1 is a project without
-/// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them.
-pub const PROJECT_VERSION: u32 = 2;
+/// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
+/// version 3 has a clip with speed keys or freezes.
+pub const PROJECT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -303,6 +308,13 @@ pub struct Clip {
     /// Playback speed (omitted when 1): the clip plays `src_len / speed` of timeline time.
     #[serde(default, skip_serializing_if = "Speed::is_one")]
     pub speed: Speed,
+    /// Speed keys at source times (omitted when there are none); they replace `speed`, which is
+    /// then 1. See `pace`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_keys: Vec<SpeedKey>,
+    /// Held frames (omitted when there are none). See `pace`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub freezes: Vec<Freeze>,
     /// Keyframes (omitted when there are none), at clip-local timeline times.
     #[serde(default, skip_serializing_if = "Keys::is_empty")]
     pub keys: Box<Keys>,
@@ -774,6 +786,8 @@ impl Clip {
             fade_out: Time::ZERO,
             transform: None,
             speed: Speed::ONE,
+            speed_keys: Vec::new(),
+            freezes: Vec::new(),
             keys: Box::default(),
             look: None,
             duck: None,
@@ -783,27 +797,36 @@ impl Clip {
     }
 
     /// Split after `frames` timeline frames into two clips covering the same source: the first
-    /// keeps the fade-in, the second the fade-out; speed, gain, mute and transform are kept;
-    /// keyframes are split so both parts play the same curves, and effects keep the clock of the
-    /// whole clip (`EffectPart`). `None` unless `0 < frames < self.frames(fps)`.
+    /// keeps the fade-in, the second the fade-out; speed, speed keys, gain, mute and transform are
+    /// kept; keyframes are split so both parts play the same curves, freezes go to the part that
+    /// shows them (a hold that the cut divides is shared, `Pace::split`), and effects keep the
+    /// clock of the whole clip (`EffectPart`). `None` unless `0 < frames < self.frames(fps)`.
     pub fn split(&self, frames: i64, fps: Rate, ids: (&str, &str)) -> Option<(Clip, Clip)> {
         let total = self.frames(fps);
         if frames <= 0 || frames >= total {
             return None;
         }
         let cut = fps.frames_to_time(frames);
-        let mid = self.src_in.saturating_add(self.speed.src(cut));
+        let (a_out, b_in, fa, fb) = if self.is_paced() {
+            let s = self.pace(fps).split(frames, &self.freezes)?;
+            (s.a_out, s.b_in, s.a, s.b)
+        } else {
+            let mid = self.src_in.saturating_add(self.speed.src(cut));
+            (mid, mid, Vec::new(), Vec::new())
+        };
         let (ka, kb) = self.keys.split(cut);
         let mut a = self.clone();
         a.id = ids.0.to_string();
-        a.src_out = mid;
+        a.src_out = a_out;
         a.fade_out = Time::ZERO;
         a.keys = Box::new(ka);
+        a.freezes = fa;
         let mut b = self.clone();
         b.id = ids.1.to_string();
-        b.src_in = mid;
+        b.src_in = b_in;
         b.fade_in = Time::ZERO;
         b.keys = Box::new(kb);
+        b.freezes = fb;
         // A part of a part stays on the clock of the first whole clip.
         let whole = EffectPart {
             offset: Time::ZERO,
@@ -855,18 +878,88 @@ impl Clip {
         self.src_out.saturating_sub(self.src_in)
     }
 
+    /// True when the clip has speed keys or freezes: its time map is a `Pace` of its own. Every
+    /// other clip takes the arithmetic of a constant `Speed`, as before them.
+    pub fn is_paced(&self) -> bool {
+        !(self.speed_keys.is_empty() && self.freezes.is_empty())
+    }
+
+    /// How the clip's time reads in listings: `2x`, `ramp 1x→0.25x→1x`, `freeze 1.5s@12.2s`
+    /// (a source time; `@end` for the last frame), or both; freezes outside the source range
+    /// (which hold nothing until a trim reaches them) as `+1 outside`; `None` at normal speed
+    /// without keys and freezes.
+    pub fn pace_label(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.speed_keys.is_empty() {
+            let mut v: Vec<String> = Vec::new();
+            for k in &self.speed_keys {
+                let s = k.speed.to_string();
+                if v.last() != Some(&s) {
+                    v.push(s);
+                }
+            }
+            parts.push(match v.as_slice() {
+                [first, .., last] if v.len() > 4 => {
+                    format!("ramp {first}→…→{last} ({} keys)", self.speed_keys.len())
+                }
+                _ => format!("ramp {}", v.join("→")),
+            });
+        } else if !self.speed.is_one() {
+            parts.push(self.speed.to_string());
+        }
+        let (acting, outside): (Vec<&Freeze>, Vec<&Freeze>) = (self.freezes.iter())
+            .partition(|f| f.at.is_none_or(|t| t >= self.src_in && t <= self.src_out));
+        match acting.as_slice() {
+            [] => {}
+            [f] => parts.push(format!(
+                "freeze {}@{}",
+                f.dur,
+                f.at.map_or("end".to_string(), |t| t.to_string())
+            )),
+            fs => {
+                let total = fs.iter().fold(Time::ZERO, |s, f| s.saturating_add(f.dur));
+                parts.push(format!("{} freezes {total}", fs.len()));
+            }
+        }
+        if !outside.is_empty() {
+            parts.push(format!("+{} outside", outside.len()));
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// Where the clip's source plays on the timeline at `fps`: speed or keys, and freezes.
+    pub fn pace(&self, fps: Rate) -> Pace {
+        Pace::new(
+            self.speed,
+            &self.speed_keys,
+            &self.freezes,
+            (self.src_in, self.src_out),
+            fps,
+        )
+    }
+
     /// Timeline length in whole frames: `round(src_len / speed · fps)`, ties to even, in exact
-    /// integer arithmetic.
+    /// integer arithmetic; with keys or freezes, those of its `Pace`.
     pub fn frames(&self, fps: Rate) -> i64 {
+        if self.is_paced() {
+            return self.pace(fps).frames();
+        }
         div_round(
             self.src_len().0 as i128 * self.speed.den as i128 * fps.num as i128,
             FLICKS as i128 * fps.den as i128 * self.speed.num.max(1) as i128,
         ) as i64
     }
 
-    /// Exact timeline length of the source range (audio items, which are not frame-quantized).
-    pub fn timeline_len(&self) -> Time {
-        self.speed.timeline(self.src_len())
+    /// Exact timeline length of the source range (audio items, which are not frame-quantized);
+    /// holds are whole frames at `fps`.
+    pub fn timeline_len(&self, fps: Rate) -> Time {
+        if !self.is_paced() {
+            return self.speed.timeline(self.src_len());
+        }
+        let p = self.pace(fps);
+        let held: i64 = p.holds().iter().map(|h| h.extra).sum();
+        p.motion_timeline(self.src_out)
+            .saturating_add(fps.frames_to_time(held))
     }
 }
 
@@ -998,7 +1091,7 @@ pub struct Marker {
 }
 
 /// An overlay video item resolved to timeline frames: it shows the clip from `src_in` over
-/// `[start, start + frames)`.
+/// `[start, start + frames)`, its source mapped by `pace`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedOverlay {
     pub track: String,
@@ -1008,7 +1101,7 @@ pub struct PlacedOverlay {
     pub start: i64,
     pub frames: i64,
     pub src_in: Time,
-    pub speed: Speed,
+    pub pace: Box<Pace>,
 }
 
 impl PlacedOverlay {
@@ -1159,7 +1252,8 @@ pub enum PlacedKind {
         src_in: Time,
         /// Effective (frame-quantized) source out point.
         src_out: Time,
-        speed: Speed,
+        /// Where its source plays: speed or keys, and freezes.
+        pace: Box<Pace>,
     },
     Gap,
     /// The overlap of two clips: `start..end` is shown by both `from` and `to`.
@@ -1348,9 +1442,13 @@ impl Project {
         Some((v.display_width, v.display_height))
     }
 
-    /// The format version the project is written with: 2 when it has a drawing or an effect,
-    /// otherwise 1, so files without them stay byte for byte what 0.5.0 wrote.
+    /// The format version the project is written with: 3 when a clip has speed keys or freezes,
+    /// 2 when it has a drawing or an effect, otherwise 1, so files without them stay byte for byte
+    /// what 0.5.0 and 0.6.0 wrote.
     pub fn format_version(&self) -> u32 {
+        if self.clips.values().any(Clip::is_paced) {
+            return 3;
+        }
         let v2 = !self.effects.is_empty()
             || self.assets.values().any(Asset::is_drawn)
             || self.clips.values().any(|c| !c.fx.is_empty());
@@ -1479,15 +1577,16 @@ impl Project {
                 let Some(c) = self.clips.get(clip) else {
                     continue;
                 };
+                let pace = c.pace(fps);
                 items.push(PlacedOverlay {
                     track: track.id.clone(),
                     index,
                     clip: c.id.clone(),
                     asset: c.asset.clone(),
                     start: fps.time_to_frames_round(*at),
-                    frames: c.frames(fps).max(0),
+                    frames: pace.frames().max(0),
                     src_in: c.src_in,
-                    speed: c.speed,
+                    pace: Box::new(pace),
                 });
             }
             items.sort_by_key(|x| (x.start, x.index));
@@ -1564,7 +1663,7 @@ impl Project {
                     clip: c.id.clone(),
                     asset: c.asset.clone(),
                     start: *at,
-                    end: at.saturating_add(c.timeline_len()),
+                    end: at.saturating_add(c.timeline_len(self.settings.fps)),
                     src_in: c.src_in,
                     src_out: c.src_out,
                 });
@@ -1592,7 +1691,8 @@ impl Project {
                     let Some(c) = self.clips.get(clip) else {
                         continue;
                     };
-                    let frames = c.frames(fps).max(0);
+                    let pace = c.pace(fps);
+                    let frames = pace.frames().max(0);
                     out.push(Placed {
                         index,
                         start: cursor,
@@ -1601,10 +1701,8 @@ impl Project {
                             clip: c.id.clone(),
                             asset: c.asset.clone(),
                             src_in: c.src_in,
-                            src_out: c
-                                .src_in
-                                .saturating_add(c.speed.src(fps.frames_to_time(frames))),
-                            speed: c.speed,
+                            src_out: pace.src(fps.frames_to_time(frames)),
+                            pace: Box::new(pace),
                         },
                     });
                     cursor = cursor.saturating_add(frames);
@@ -1765,10 +1863,9 @@ impl Project {
         self.settings.fps.frames_to_time(self.total_frames())
     }
 
-    /// Map a timeline frame to the item that shows it and, for clips, the source time.
-    /// Frames inside a transition map to the transition (both clips are visible).
+    /// Map a timeline frame to the item that shows it and, for clips, the source time of its
+    /// picture. Frames inside a transition map to the transition (both clips are visible).
     pub fn locate(&self, frame: i64) -> Option<(Placed, Option<Time>)> {
-        let fps = self.settings.fps;
         let layout = self.layout();
         let hit = |p: &&Placed| frame >= p.start && frame < p.end();
         layout
@@ -1779,9 +1876,7 @@ impl Project {
             .cloned()
             .map(|p| {
                 let src = match &p.kind {
-                    PlacedKind::Clip { src_in, speed, .. } => {
-                        Some(src_in.saturating_add(speed.src(fps.frames_to_time(frame - p.start))))
-                    }
+                    PlacedKind::Clip { pace, .. } => Some(pace.frame_src(frame - p.start)),
                     PlacedKind::Gap | PlacedKind::Transition { .. } => None,
                 };
                 (p, src)
@@ -1875,7 +1970,7 @@ impl Project {
         serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
     }
 
-    /// Reads versions 1 and 2; `version` is then the one the content needs.
+    /// Reads versions 1 to 3; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
         let mut p: Project =
             serde_json::from_str(text).map_err(|e| format!("invalid project file: {e}"))?;
@@ -2303,12 +2398,12 @@ mod tests {
             })
             .collect();
         let l = p.layout();
-        let PlacedKind::Clip { src_out, speed, .. } = &l[1].kind else {
+        let PlacedKind::Clip { src_out, pace, .. } = &l[1].kind else {
             panic!("clip")
         };
         assert_eq!(
-            (*src_out, *speed),
-            (Time::parse_secs("10.5").unwrap(), Speed::new(1, 2).unwrap())
+            (*src_out, pace.speed()),
+            (Time::parse_secs("10.5").unwrap(), Speed::new(1, 2))
         );
         // Timeline frame 10 of the 2x clip shows source 1 s + 20 frames; frame 45 of the
         // timeline (15 into the 0.5x clip) shows source 10.25 s.

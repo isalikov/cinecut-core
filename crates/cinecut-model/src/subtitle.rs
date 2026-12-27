@@ -210,7 +210,9 @@ fn shifted(cues: &[Cue], origin: Time, end: Time) -> Vec<Cue> {
 }
 
 /// Words of `transcripts` (asset id -> words) heard on V1, in timeline time: each unmuted
-/// clip's words shifted to its position (and scaled by its speed) and cut to its span.
+/// clip's words mapped to its position through its time map (speed, keys, freezes) and cut to
+/// its span. A word is heard only where the clip plays its sound: a freeze silences it, and a
+/// word the freeze cuts in two counts once, from its start to its end on the timeline.
 pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<Word> {
     let fps = p.settings.fps;
     let mut out = Vec::new();
@@ -220,7 +222,7 @@ pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<W
             asset,
             src_in,
             src_out,
-            speed,
+            pace,
         } = &placed.kind
         else {
             continue;
@@ -232,14 +234,22 @@ pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<W
             continue;
         };
         let tl0 = fps.frames_to_time(placed.start);
-        let shift = |x: Time| tl0.saturating_add(speed.timeline(x.saturating_sub(*src_in)));
+        let shift = |x: Time, end: bool| tl0.saturating_add(pace.heard(x, end));
         for w in words
             .iter()
             .filter(|w| w.end > *src_in && w.start < *src_out)
         {
+            let (start, end) = (
+                shift(w.start.max(*src_in), false),
+                shift(w.end.min(*src_out), true),
+            );
+            // Wholly under a frozen frame: never heard.
+            if end < start {
+                continue;
+            }
             out.push(Word {
-                start: shift(w.start.max(*src_in)),
-                end: shift(w.end.min(*src_out)),
+                start,
+                end,
                 text: w.text.clone(),
                 conf: w.conf,
             });

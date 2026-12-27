@@ -31,7 +31,7 @@ impl Engine {
                 asset,
                 src_in,
                 src_out,
-                speed,
+                pace,
             } = &x.kind
             else {
                 continue;
@@ -57,10 +57,10 @@ impl Engine {
             for (s0, s1) in source {
                 let (s0, s1) = (s0.max(*src_in), s1.min(*src_out));
                 if s1 > s0 {
-                    out.push((
-                        start.saturating_add(speed.timeline(s0.saturating_sub(*src_in))),
-                        start.saturating_add(speed.timeline(s1.saturating_sub(*src_in))),
-                    ));
+                    // Through the clip's time map; a freeze silences what it holds.
+                    for (a, b) in pace.heard_spans(s0, s1) {
+                        out.push((start.saturating_add(a), start.saturating_add(b)));
+                    }
                 }
             }
         }

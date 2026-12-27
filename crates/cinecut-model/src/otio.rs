@@ -11,7 +11,10 @@
 //! - Overlay tracks V2..V9 and A2 become tracks with gaps between their positioned items.
 //! - Timeline markers become `Marker.2` on the top-level stack.
 //! - Speed becomes a `LinearTimeWarp.1` effect with the clip's timeline duration as its source
-//!   range duration. Fades, gain, mute, transform, keyframes and the grade/LUT go to the
+//!   range duration. A clip with speed keys or freezes becomes pieces: what moves, with its
+//!   average speed (OTIO has no ramps), and each freeze's held frames, with `FreezeFrame.1`; its
+//!   keys and freezes as Cinecut stores them go to every piece's `metadata.cinecut`, with the
+//!   piece's number. Fades, gain, mute, transform, keyframes and the grade/LUT go to the
 //!   clip's `metadata.cinecut`; titles, subtitles and the whole frame's grade/LUT to the
 //!   timeline's `metadata.cinecut` (OTIO has no representation for them).
 //! - A drawn clip has no file: its media reference is a `GeneratorReference.1` of kind
@@ -20,6 +23,7 @@
 //!   `metadata.cinecut.fx` as Cinecut stores them.
 
 use crate::fx::FxValue;
+use crate::pace::Pace;
 use crate::project::{Asset, Clip, Item, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Rate, Time};
 use serde_json::{Value, json};
@@ -85,6 +89,12 @@ fn clip_meta(c: &Clip) -> Value {
     if !c.fx.is_empty() {
         m["fx"] = json!(c.fx);
     }
+    if !c.speed_keys.is_empty() {
+        m["speed_keys"] = json!(c.speed_keys);
+    }
+    if !c.freezes.is_empty() {
+        m["freezes"] = json!(c.freezes);
+    }
     m
 }
 
@@ -145,7 +155,99 @@ fn clip_item(p: &Project, c: &Clip, src_start: Time, frames: Value, fps: Rate) -
             "metadata": {}
         }));
     }
-    let meta = clip_meta(c);
+    item(a, c, (src_start, frames), fps, effects, clip_meta(c))
+}
+
+/// The OTIO items of clip frames `[from, to)` of a clip, `len` of timeline: one, or with speed keys
+/// or freezes its pieces (see the module documentation), the last one ending at `len` exactly.
+fn clip_items(
+    p: &Project,
+    c: &Clip,
+    (from, to, len): (i64, i64, Time),
+    src_start: Time,
+    frames: Value,
+    fps: Rate,
+) -> Vec<Value> {
+    if !c.is_paced() {
+        return vec![clip_item(p, c, src_start, frames, fps)];
+    }
+    let pace = c.pace(fps);
+    let mut pieces: Vec<(i64, i64, bool)> = Vec::new();
+    let mut k = from;
+    for (a, b) in pace.held_frames() {
+        let (a, b) = (a.max(from), b.min(to));
+        if a >= b {
+            continue;
+        }
+        if a > k {
+            pieces.push((k, a, false));
+        }
+        pieces.push((a, b, true));
+        k = b;
+    }
+    if to > k {
+        pieces.push((k, to, false));
+    }
+    let n = pieces.len();
+    let a = &p.assets[&c.asset];
+    (pieces.into_iter().enumerate())
+        .map(|(i, (k0, k1, held))| {
+            let effect = if held {
+                Some(json!({
+                    "OTIO_SCHEMA": "FreezeFrame.1",
+                    "name": "freeze",
+                    "effect_name": "FreezeFrame",
+                    "time_scalar": 0.0,
+                    "metadata": {}
+                }))
+            } else {
+                let v = average_speed(&pace, k0, k1);
+                ((v - 1.0).abs() > 1e-9).then(|| {
+                    json!({
+                        "OTIO_SCHEMA": "LinearTimeWarp.1",
+                        "name": "speed",
+                        "effect_name": "LinearTimeWarp",
+                        "time_scalar": v,
+                        "metadata": {}
+                    })
+                })
+            };
+            let mut meta = clip_meta(c);
+            if n > 1 {
+                meta["piece"] = json!([i + 1, n]);
+            }
+            let effects: Vec<Value> = effect.into_iter().collect();
+            let src = pace.frame_src(k0);
+            let dur = if i + 1 == n {
+                rt(len.saturating_sub(fps.frames_to_time(k0 - from)), fps)
+            } else {
+                rt_frames(k1 - k0, fps)
+            };
+            item(a, c, (src, dur), fps, effects, meta)
+        })
+        .collect()
+}
+
+/// Source played per timeline second over clip frames `[k0, k1)` of a piece that moves.
+fn average_speed(pace: &Pace, k0: i64, k1: i64) -> f64 {
+    if let Some(s) = pace.speed() {
+        return s.as_f64();
+    }
+    let f = |k: i64| pace.fps.frames_to_time(k);
+    let m0 = pace.motion_frame(k0);
+    let src = (pace.motion_src(f(m0 + k1 - k0))).saturating_sub(pace.motion_src(f(m0)));
+    src.0 as f64 / f(k1 - k0).0.max(1) as f64
+}
+
+/// An OTIO clip of asset `a` from `src_start`, `frames` long.
+fn item(
+    a: &Asset,
+    c: &Clip,
+    (src_start, frames): (Time, Value),
+    fps: Rate,
+    effects: Vec<Value>,
+    meta: Value,
+) -> Value {
     json!({
         "OTIO_SCHEMA": "Clip.2",
         "name": c.id,
@@ -206,18 +308,17 @@ fn v1_items(p: &Project) -> Vec<Value> {
     let mut out = Vec::new();
     for (i, x) in layout.iter().enumerate() {
         match &x.kind {
-            PlacedKind::Clip {
-                clip,
-                src_in,
-                speed,
-                ..
-            } => {
+            PlacedKind::Clip { clip, pace, .. } => {
                 let c = &p.clips[clip];
-                let head = fps.frames_to_time(lo[i] - x.start);
-                out.push(clip_item(
+                out.extend(clip_items(
                     p,
                     c,
-                    src_in.saturating_add(speed.src(head)),
+                    (
+                        lo[i] - x.start,
+                        hi[i] - x.start,
+                        fps.frames_to_time(hi[i] - lo[i]),
+                    ),
+                    pace.frame_src(lo[i] - x.start),
                     rt_frames(hi[i] - lo[i], fps),
                     fps,
                 ));
@@ -260,9 +361,10 @@ pub fn to_otio(p: &Project) -> Value {
             if o.start > cursor {
                 children.push(gap(rt_frames(o.start - cursor, fps)));
             }
-            children.push(clip_item(
+            children.extend(clip_items(
                 p,
                 &p.clips[&o.clip],
+                (0, o.frames, fps.frames_to_time(o.frames)),
                 o.src_in,
                 rt_frames(o.frames, fps),
                 fps,
@@ -282,9 +384,11 @@ pub fn to_otio(p: &Project) -> Value {
             if x.start > cursor {
                 children.push(gap(rt(x.start.saturating_sub(cursor), fps)));
             }
-            children.push(clip_item(
+            let c = &p.clips[&x.clip];
+            children.extend(clip_items(
                 p,
-                &p.clips[&x.clip],
+                c,
+                (0, c.frames(fps), x.end.saturating_sub(x.start)),
                 x.src_in,
                 rt(x.end.saturating_sub(x.start), fps),
                 fps,
@@ -421,6 +525,83 @@ mod tests {
             label: "drop".into(),
         });
         p
+    }
+
+    /// c3 (20..22 s, before a dissolve): 1x to 0.5x between 20.5 s and 21 s, and a freeze of
+    /// 0.5 s at 21.5 s (motion frame 65, then 15 held frames).
+    fn paced() -> Project {
+        use crate::pace::{Freeze, SpeedKey};
+        let mut p = project();
+        let c3 = p.clips.get_mut("c3").unwrap();
+        c3.speed_keys = vec![
+            SpeedKey {
+                at: Time::from_millis(20_500),
+                speed: Speed::ONE,
+            },
+            SpeedKey {
+                at: Time::from_secs(21),
+                speed: Speed::new(1, 2).unwrap(),
+            },
+        ];
+        c3.freezes = vec![Freeze {
+            at: Some(Time::from_millis(21_500)),
+            dur: Time::from_millis(500),
+        }];
+        p
+    }
+
+    #[test]
+    fn ramps_and_freezes_go_out_as_each_format_can_say() {
+        let p = paced();
+        let c3 = &p.clips["c3"];
+        assert_eq!(c3.frames(Rate::fps(30)), 110);
+        // OTIO: what moves, then the held frames with FreezeFrame, then the rest (to the cut 7
+        // frames into the dissolve), the keys and freezes in each piece's metadata.
+        let v = to_otio(&p);
+        let v1 = v["tracks"]["children"][0]["children"].as_array().unwrap();
+        let pieces: Vec<&Value> = v1.iter().filter(|x| x["name"] == "c3").collect();
+        let frames: Vec<f64> = (pieces.iter())
+            .map(|x| x["source_range"]["duration"]["value"].as_f64().unwrap())
+            .collect();
+        assert_eq!(frames, [66.0, 15.0, 21.0]);
+        assert_eq!(pieces[1]["effects"][0]["OTIO_SCHEMA"], "FreezeFrame.1");
+        assert_eq!(
+            pieces[1]["source_range"]["start_time"],
+            rt(
+                p.clips["c3"].pace(Rate::fps(30)).frame_src(65),
+                Rate::fps(30)
+            )
+        );
+        let v0 = pieces[0]["effects"][0]["time_scalar"].as_f64().unwrap();
+        assert!(v0 > 0.5 && v0 < 1.0, "{v0}");
+        assert_eq!(pieces[2]["effects"][0]["time_scalar"], json!(0.5));
+        let meta = &pieces[2]["metadata"]["cinecut"];
+        assert_eq!(meta["speed_keys"], json!(c3.speed_keys));
+        assert_eq!(meta["freezes"], json!(c3.freezes));
+        assert_eq!(meta["piece"], json!([3, 3]));
+        // FCPXML: one timeMap of linear pieces, flat where the frame is held.
+        let x = crate::fcpxml::to_fcpxml(&p);
+        let clip = &x[x.find("name=\"c3\"").unwrap()..];
+        let map = &clip[clip.find("<timeMap>").unwrap()..clip.find("</timeMap>").unwrap()];
+        let values: Vec<&str> = (map.split("value=\"").skip(1))
+            .map(|s| &s[..s.find('"').unwrap()])
+            .collect();
+        assert!(values.len() > 10, "{map}");
+        assert_eq!(
+            values.windows(2).filter(|w| w[0] == w[1]).count(),
+            1,
+            "{map}"
+        );
+        // EDL: one factor (the average) and the rest in comments.
+        let edl = crate::edl::to_edl(&p);
+        assert!(
+            edl.contains("* CINECUT SPEED KEYS: (20.5s, 1), (21s, 0.5)")
+                && edl.contains("* CINECUT FREEZE: at 21.5s for 0.5s"),
+            "{edl}"
+        );
+        // A project without keys and freezes writes what it wrote before.
+        let plain = to_otio(&project());
+        assert!(!plain.to_string().contains("FreezeFrame") && !plain.to_string().contains("piece"));
     }
 
     #[test]

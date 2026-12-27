@@ -39,6 +39,22 @@ fn tc(frames: i64, base: i64) -> String {
     format!("{h:02}:{m:02}:{s:02}:{fr:02}")
 }
 
+/// The speed keys and freezes of a clip, which an EDL cannot carry, as comments.
+fn pace_comments(c: &crate::project::Clip) -> Vec<String> {
+    let mut out = Vec::new();
+    if !c.speed_keys.is_empty() {
+        let keys: Vec<String> = (c.speed_keys.iter())
+            .map(|k| format!("({}, {})", k.at, k.speed.as_f64()))
+            .collect();
+        out.push(format!("* CINECUT SPEED KEYS: {}", keys.join(", ")));
+    }
+    for f in &c.freezes {
+        let at = f.at.map_or("the last frame".to_string(), |t| t.to_string());
+        out.push(format!("* CINECUT FREEZE: at {at} for {}", f.dur));
+    }
+    out
+}
+
 /// Frames of a source time at the project rate (nearest).
 fn frames(t: Time, fps: Rate) -> i64 {
     fps.time_to_frames_round(t)
@@ -72,8 +88,8 @@ pub fn to_edl(p: &Project) -> String {
             clip,
             asset,
             src_in,
-            speed,
-            ..
+            src_out,
+            pace,
         } = &x.kind
         else {
             continue;
@@ -82,7 +98,7 @@ pub fn to_edl(p: &Project) -> String {
         let r = reel(a);
         let track = if a.media.audio.is_some() { "B" } else { "V" };
         let s_in = frames(*src_in, fps);
-        let s_out = s_in + frames(speed.src(fps.frames_to_time(x.frames)), fps);
+        let s_out = s_in + frames(src_out.saturating_sub(*src_in), fps);
         // A dissolve into this clip: the previous clip is held from where the dissolve begins.
         let dissolve = i.checked_sub(1).and_then(|j| match &layout[j].kind {
             PlacedKind::Transition { from, kind, .. } => Some((layout[j].frames, from, *kind)),
@@ -95,7 +111,17 @@ pub fn to_edl(p: &Project) -> String {
         };
         let rec_in = rec0 + x.start;
         let mut comment = vec![source_name(a)];
-        if !speed.is_one() {
+        let c = &p.clips[clip];
+        // One factor: the clip's speed, or with keys and freezes the average over the clip (its
+        // source length over its timeline length), with the keys and freezes in comments.
+        let factor = match pace.speed().filter(|_| !c.is_paced()) {
+            Some(s) => (!s.is_one()).then(|| s.as_f64()),
+            None => {
+                let len = fps.frames_to_time(x.frames).as_secs_f64();
+                Some(src_out.saturating_sub(*src_in).as_secs_f64() / len.max(1e-9))
+            }
+        };
+        if let Some(v) = factor {
             comment.insert(
                 0,
                 format!(
@@ -105,13 +131,13 @@ pub fn to_edl(p: &Project) -> String {
                         .as_ref()
                         .map(|v| v.rate.num as f64 / v.rate.den as f64)
                         .unwrap_or(base as f64)
-                        * speed.as_f64(),
+                        * v,
                     tc(s_in, base)
                 ),
             );
         }
+        comment.extend(pace_comments(c));
         comment.push(format!("* CINECUT CLIP: {clip}"));
-        let c = &p.clips[clip];
         comment.extend(
             c.fx.iter()
                 .map(|u| format!("* CINECUT EFFECT: {}", u.call())),
@@ -130,9 +156,12 @@ pub fn to_edl(p: &Project) -> String {
                 let prev_placed = layout
                     .iter()
                     .find(|y| matches!(&y.kind, PlacedKind::Clip { clip, .. } if clip == from));
-                let held = prev_placed.map_or(0, |y| {
-                    frames(prev.src_in, fps)
-                        + frames(prev.speed.src(fps.frames_to_time(y.frames - d)), fps)
+                let held = prev_placed.map_or(0, |y| match &y.kind {
+                    PlacedKind::Clip { pace, .. } => {
+                        let at = pace.src(fps.frames_to_time(y.frames - d));
+                        frames(prev.src_in, fps) + frames(at.saturating_sub(prev.src_in), fps)
+                    }
+                    _ => 0,
                 });
                 let lines = [
                     format!(

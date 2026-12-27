@@ -5,15 +5,17 @@
 //! overlap (as in the OTIO export, so the blended frames are the same). Overlay tracks V2..V9
 //! become connected clips on lanes 1..8 and A2..A9 items connected clips on lanes -1..-8, each attached
 //! to the storyline element under its start. Markers go into the storyline element that
-//! contains them. Speed becomes a two-point linear `timeMap`. Times are exact rational
-//! seconds. Fades, gain, transforms, keyframes and titles are not exported.
+//! contains them. Speed becomes a two-point linear `timeMap`; speed keys and freezes a `timeMap`
+//! of linear pieces along the picture's map, flat where a freeze holds a frame
+//! (`Pace::map_points`). Times are exact rational seconds. Fades, gain, transforms, keyframes and
+//! titles are not exported.
 //!
 //! A drawn clip has no file: on V1 it becomes a gap of its length with a note naming it; on
 //! other tracks it is left out and named in a note on the storyline element under its start.
 //! Effects on a clip are named in a note on it.
 
 use crate::project::{Asset, Clip, PlacedKind, Project, TransitionKind};
-use crate::time::{FLICKS, Time, gcd};
+use crate::time::{FLICKS, Rate, Time, gcd};
 use std::fmt::Write;
 
 /// Exact rational seconds, `N/Ds` (or `Ns`).
@@ -91,7 +93,25 @@ fn drawing_note(c: &Clip, a: &Asset, where_: &str) -> String {
     format!("{}{where_}: Cinecut drawing {} ({label})", c.id, a.id)
 }
 
-fn time_map(c: &Clip, dur: Time) -> String {
+/// The clip's `timeMap` over its clip frames `[from, from + frames)`: none at normal speed, two
+/// points at a constant speed, the picture's map in linear pieces with speed keys or freezes.
+fn time_map(c: &Clip, fps: Rate, from: i64, frames: i64, dur: Time) -> String {
+    if c.is_paced() {
+        let pace = c.pace(fps);
+        let pts = pace.map_points(from, from + frames);
+        let start = pts.first().map_or(c.src_in, |p| p.1);
+        let mut out = String::from("<timeMap>");
+        for (t, s) in pts {
+            let _ = write!(
+                out,
+                "<timept time=\"{}\" value=\"{}\" interp=\"linear\"/>",
+                secs(t),
+                secs(s.saturating_sub(start))
+            );
+        }
+        out.push_str("</timeMap>");
+        return out;
+    }
     if c.speed.is_one() {
         return String::new();
     }
@@ -139,14 +159,9 @@ pub fn to_fcpxml(p: &Project) -> String {
     let mut transitions: Vec<(usize, String)> = Vec::new();
     for (i, x) in layout.iter().enumerate() {
         match &x.kind {
-            PlacedKind::Clip {
-                clip,
-                src_in,
-                speed,
-                ..
-            } => {
+            PlacedKind::Clip { clip, pace, .. } => {
                 let c = &p.clips[clip];
-                let start = src_in.saturating_add(speed.src(f(lo[i] - x.start)));
+                let start = pace.frame_src(lo[i] - x.start);
                 let dur = f(hi[i] - lo[i]);
                 let mut notes = fx_note(c);
                 // A drawing has no file: a gap of its length stands for it.
@@ -180,7 +195,7 @@ pub fn to_fcpxml(p: &Project) -> String {
                         secs(start),
                         secs(dur),
                     ),
-                    inner: time_map(c, dur),
+                    inner: time_map(c, fps, lo[i] - x.start, hi[i] - lo[i], dur),
                     notes,
                     attached: Vec::new(),
                 });
@@ -249,7 +264,7 @@ pub fn to_fcpxml(p: &Project) -> String {
                 secs(o.src_in),
                 secs(dur),
                 note(&fx_note(c)),
-                time_map(c, dur)
+                time_map(c, fps, 0, o.frames, dur)
             )
         });
     }
@@ -277,7 +292,7 @@ pub fn to_fcpxml(p: &Project) -> String {
                 secs(local),
                 secs(x.src_in),
                 secs(dur),
-                time_map(c, dur)
+                time_map(c, fps, 0, c.frames(fps), dur)
             )
         });
     }

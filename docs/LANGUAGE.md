@@ -85,7 +85,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `loudness(lufs)` / `loudness(false)` | clip/asset | bring the clip's sound to a loudness: renders measure its whole source range (BS.1770, gated) and set the gain to the target, replacing `volume(db)` (volume keys keep their shape around it); the gain never lifts the source's sample peak above −1 dBFS. Measured within 0.6 LU of −30 and −24 on rendered clips (`BAD_LEVEL` outside −60..−5) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade); the sound alone fades with volume keys, `volume(keys=[(0s, 0db), (3s, 0db), (4s, -40db)])` |
 | `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
-| `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
+| `speed(factor)` / `speed(keys=[(t, v), ...])` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half), or change speed smoothly between keys at **source** times; see [Speed](#speed) |
+| `freeze(at=t, dur=d)` / `freeze(dur=d)` / `freeze(false)` | clip/asset | hold the frame shown at source time `t` (without `at`: the last frame) for `d` of timeline; freezes add up, `freeze(false)` removes them; see [Freeze](#freeze) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
 | `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
@@ -96,7 +97,7 @@ An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes
 
 ## Semantics
 
-- V1 is magnetic: items butt together. Clip length = `round((to-from) / speed * fps)` frames (ties to even); `gap(d)` likewise.
+- V1 is magnetic: items butt together. Clip length = `round((to-from) / speed * fps)` frames (ties to even; with speed keys or freezes see [Speed](#speed) and [Freeze](#freeze)); `gap(d)` likewise.
 - Different source frame rates are resampled to the project rate; different sizes/aspects (display aspect, with non-square pixels stretched) are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos). Renders are SDR BT.709: BT.601 and full-range sources are converted, HDR (PQ/HLG) sources tone-mapped where FFmpeg has `zscale` (`HDR_TONEMAPPED` info), otherwise refused (`HDR_UNSUPPORTED`).
 - A source without audio contributes silence (`NO_AUDIO` info).
 - Audio-track items (A2..A9), overlay video items (V2..V9) and titles are positioned, not magnetic; see below. Their `at=` may follow a V1 clip — `at=start(c) + 0.3s`, `at=end(c) - 1s` — and then moves with it whenever V1 changes (trims, inserts, removals, re-ordering), until the item is placed with a plain time. If the clip leaves V1, the item stays where it was and `ANCHOR_LOST` (warning) says so. `start(c)`/`end(c)` used where a plain time is needed give the clip's current time.
@@ -115,7 +116,7 @@ remove(interview_a)
 
 - `at` is the time from the clip's start on its track (timeline time, so at 2x speed `at=1s` is 2 s of source), rounded to a frame; it must leave at least one frame on each side.
 - `clip_a` and `clip_b` replace every use of the clip — on V1 (dissolves around it stay around the pair), on overlay tracks (`clip_b` placed where `clip_a` ends) and on A2 — and the original clip is deleted. Both keep the source, speed, gain, mute and transform; `clip_a` keeps the fade-in, `clip_b` the fade-out; keyframes are split so both halves play the same curves.
-- The render does not change: the halves show exactly the frames the clip showed (also for sped or rate-converted clips, whose second half starts between source frames). A sped clip's time-stretched sound meets with a slight phase jump at the cut (measured within 1 dB of a pure tone in the 40 ms across it).
+- The render does not change: the halves show exactly the frames the clip showed (also for sped, ramped, frozen or rate-converted clips, whose second half starts between source frames). A cut inside a freeze gives the first half its share of the hold; the second half starts on the held frame with the rest. A sped clip's time-stretched sound meets with a slight phase jump at the cut (measured within 1 dB of a pure tone in the 40 ms across it); a ramped clip's sound is stretched from each half's start along the same map (clicks measured within 1.5 ms of where they were).
 - Errors: `at` outside the clip, `clip_a`/`clip_b` already taken, an unnamed or modified clip (`split(c | trim(...), ...)`).
 
 ## Edits relative to the cut
@@ -127,7 +128,7 @@ roll(a, b, +5f)            # the cut between a and b moves 5 frames later; the t
 slip(c, -10f)              # c shows source 10 frames earlier, in the same place and length
 ```
 
-- Amounts are timeline time (frames are timeline frames; at 2x speed `1s` moves 2 s of source); a leading `+` is allowed.
+- Amounts are timeline time (frames are timeline frames; at 2x speed `1s` moves 2 s of source; with speed keys they go through the keys' map); a leading `+` is allowed. They never move a freeze or a speed key, whose times are source times.
 - `trim_in` keeps keyframes with the material (a later start drops the keys before it, keeping the value there); `trim_out` does not touch them.
 - `roll(a, b, d)` needs `b` directly after `a` on V1 (a dissolve between them stays); `slip` keeps keyframes where they are.
 - An edit that leaves less than a frame is an error; running past the source is `OUT_OF_RANGE` (strict eval rolls it back).
@@ -175,6 +176,33 @@ odd  = city | trim(0, 3s) | speed(1.25)        # exactly 5/4: 2.4 s
 - A range render that starts inside a sped clip — or inside a clip whose source runs at another frame rate — decodes it from the clip's start through the same graph as the full render and drops the frames before the range, so it shows exactly the full render's frames.
 - Rules (validated): speeds outside 0.1..10 are errors (`BAD_SPEED`). Observations show `fast[00:00.000+75f 4x]`.
 
+### Speed keys
+
+```python
+hit = game | trim(29s, 34s) | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)])
+```
+
+- Key times are **source** times, like those of `trim` and `phrase`, unlike volume and transform keys (clip-local timeline times): find the moment in the footage, and the change of speed stays on it when the clip is trimmed, rolled or slipped. A key outside the asset is an error that says so.
+- Speeds are within 0.1..10 in steps of 0.001 (a stop is a [freeze](#freeze)); key times increase; at most 64 keys. Before the first key the first key's speed holds, after the last the last's. Keys of one speed are that factor; `speed(f)` drops the keys.
+- Between two keys `(s0, v0)` and `(s1, v1)` the picture changes speed with constant acceleration: the stretch lasts `2·(s1 − s0) / (v0 + v1)` of timeline. The map is integer arithmetic with one rounding, the same on every machine, and the clip lasts a whole number of frames. Timeline frame k shows the source frame that the frame rule above picks for the map's source time at k (FFmpeg `setpts` with the map's closed form, then `fps`).
+- Sound: stretched by Cinecut itself with its pitch kept, not by `atempo`, which drifts by seconds when its tempo changes on the fly. 24 ms windows every 12 ms, each taken where the map puts it, joined where they match best; sharp onsets (a clap, a consonant) are played once and in place. Measured: clicks through 1x→0.25x→1x and 1x→3x ramps are heard within 1.6 ms of their mapped times all through a 25 s render, with the exact sample count; ranges and parts give the sound of the whole render.
+- A clip with keys or freezes is decoded from its start in every range render and part, like a sped clip.
+- Observations show `hit[00:00.000+241f ramp 1x→0.25x→1x]` (1.8 s + 0.32 s + 4 s + 0.32 s + 1.6 s).
+
+## Freeze
+
+```python
+stop = talk | trim(10s, 14s) | freeze(at=12.2s, dur=1.5s)   # 4 s of source, 5.5 s of timeline
+last = talk | trim(10s, 14s) | freeze(dur=2s)               # holds its last frame for 2 s more
+```
+
+- `at` is a source time, like `trim`'s; `dur` is timeline time, whole frames. The freeze holds the frame that the clip without it shows at the timeline frame nearest to `at`, for `round(dur · fps)` more frames; then the clip goes on with the next frame, so nothing is skipped or shown twice besides the hold. At or past the clip's last frame it holds the last frame shown; without `at` it always does.
+- Freezes add up (at most 64, each up to 1 h); `freeze(false)` removes them. They work at any speed and inside a ramp. A clip lasts its frames without freezes plus the freezes' frames.
+- A freeze whose `at` lies outside the clip's source range does nothing and stays, so that a later trim outward finds it again; eval says so in a note, and observations add `+1 outside`.
+- Sound: silent from the frozen frame until the picture moves on, with 5 ms ramps outside the silence, so the sound never runs ahead of the picture (the source under the frozen frame, one frame of motion, is not heard). Words and subtitles from a transcript, `beat` and ducking follow the map: a word under the frozen frame is never heard, a word across it spans the hold.
+- `watch target="timeline"` labels the repeated frames with the source time they show, `stop@00:12.200 held`. `FROZEN_FRAMES` judges the source footage, never a freeze.
+- Rules (validated): `BAD_FREEZE` (`dur` outside 0..1 h, `at` outside the asset, more than 64 freezes). Observations show `stop[00:00.000+165f freeze 1.5s@12.2s]`, or `2 freezes 0.7s`.
+
 ## Keyframes
 
 ```python
@@ -184,7 +212,7 @@ logo = place(mark | transform(pos=[(0s, (0.25, 0.75), "ease_in"), (2s, (0.75, 0.
 bed  = music(song | volume(keys=[(0s, -40db), (2s, 0db)], ease="ease"))
 ```
 
-- A keyframe is a `(time, value)` pair, or `(time, value, ease)`; times are clip-local timeline times (from the clip's first frame on its track) and must increase from 0. From each key to the next the value follows that key's ease (`ease=` on `volume`/`transform` sets it for keys that name none; default `linear`), and it holds before the first key and after the last.
+- A keyframe is a `(time, value)` pair, or `(time, value, ease)`; times are clip-local timeline times (from the clip's first frame on its track) and must increase from 0. (Speed keys are different: their times are source times.) From each key to the next the value follows that key's ease (`ease=` on `volume`/`transform` sets it for keys that name none; default `linear`), and it holds before the first key and after the last.
 
 | Ease | From this key to the next, at progress `u` of the time |
 |---|---|
@@ -438,7 +466,7 @@ framed = talk | trim(2s, 4s) | inset()
 - Lint reads a layer where its operations put it: a text made smaller is judged at the size it shows, one moved out of the frame is not judged, a layer moved out or masked away shows nothing, and the letters of a mask (not inverted) are texts.
 - Parameters: one with a default takes values of the default's kind (number, text, `true`/`false`, list, `image(…)`, `font(…)`; a time is a number of seconds); one without a default is required. Every parameter and local must be used. Defaults are computed once, so they cannot use `t`, `p`, `frame` or measure text.
 - `clip | NAME(args)` is for effects that show `picture`; values go by position, in the order of the parameters, or by name; up to 8 effects per clip, applied in the order written to the clip's picture after its `grade`, `lut` and `transform(crop=)`; the rest of `transform` (scale, position, opacity) and fades come after. Not on a sequence (put it on its clips) or on sound. `NAME(args, dur=)` makes a clip of an effect without `picture`. `clip | remove_effects()` takes them all off, `remove_effects("NAME")` one.
-- The clock is the clip's: `t` runs from its start. `split` keeps it running over both parts; `trim`, `trim_in`, `trim_out`, `speed`, `slip` and `roll` start it again.
+- The clock is the clip's: `t` runs from its start. `split` keeps it running over both parts; `trim`, `trim_in`, `trim_out`, `speed`, `freeze`, `slip` and `roll` start it again.
 - A second `effect NAME` replaces the first everywhere; a use that no longer fits stops the run with an error at the definition. The text of a definition and of its drawings is stored in the project, so a changed or lost file never changes an old edit; pictures, fonts and LUTs stay files with fingerprints.
 - A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name, function or operation of the language inside effects (`t`, `frame`, `lower`, `opacity`, `blur`, …); an effect a project already has under the name of a newer operation keeps working there. Effects and clips have separate names.
 - `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
@@ -552,7 +580,7 @@ effect soft() {
 s = talk | trim(0s, 2s) | soft()
 ERR line 4:27: soft on clip 's', frame 0: line 2:18: blur: radius 1280 is outside 0..320 (0.25 of the frame's larger side)
 x = talk | blur(5)
-ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, trim_in, trim_out, grade, lut, remove_effects
+ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects
 ```
 
 Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).

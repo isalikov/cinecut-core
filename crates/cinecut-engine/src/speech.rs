@@ -122,7 +122,7 @@ impl Engine {
                 asset,
                 src_in,
                 src_out,
-                speed,
+                pace,
             } = &placed.kind
             else {
                 continue;
@@ -143,11 +143,19 @@ impl Engine {
                 continue;
             };
             transcribed += 1;
-            let shift = |x: Time| tl0.saturating_add(speed.timeline(x.saturating_sub(*src_in)));
+            // Through the clip's time map; a word under a frozen frame is never heard.
+            let shift = |x: Time, end: bool| tl0.saturating_add(pace.heard(x, end));
             for w in t.words_in(*src_in, *src_out) {
+                let (start, end) = (
+                    shift(w.start.max(*src_in), false),
+                    shift(w.end.min(*src_out), true),
+                );
+                if end < start {
+                    continue;
+                }
                 words.push(Word {
-                    start: shift(w.start.max(*src_in)),
-                    end: shift(w.end.min(*src_out)),
+                    start,
+                    end,
                     text: w.text.clone(),
                     conf: w.conf,
                 });
@@ -260,11 +268,11 @@ impl Engine {
                             asset,
                             src_in,
                             src_out,
-                            speed,
+                            pace,
                         } if asset == &a.id && start >= *src_in && start < *src_out => {
                             let tl = fps
                                 .frames_to_time(x.start)
-                                .saturating_add(speed.timeline(start.saturating_sub(*src_in)));
+                                .saturating_add(pace.heard(start, false));
                             Some(format!("{clip}@{}", tl.clock_short()))
                         }
                         _ => None,

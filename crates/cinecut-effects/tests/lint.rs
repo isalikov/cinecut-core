@@ -46,6 +46,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
             .collect(),
         src_in: Time::ZERO,
         speed: Speed::ONE,
+        pace: None,
         src_len: FPS.frames_to_time(frames),
         clip_frames: frames,
         inputs: vec![PaintInput {
@@ -54,6 +55,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
             fingerprint: "0000000000000001-1".into(),
             src_in: Time::ZERO,
             speed: Speed::ONE,
+            pace: None,
             size: FRAME,
             picture: SourcePicture::default(),
             seekable: true,

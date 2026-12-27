@@ -3,8 +3,9 @@
 //! Cinecut owns timeline semantics, validation and render planning (`cinecut-model`); this
 //! crate only executes: probing (`probe`), frame and sample decoding for perception
 //! (`decode`), compiling/executing/verifying render plans (`render`), pictures painted before
-//! a render (`painted`: drawn sources and effects, through painters the engine provides), and
-//! optional speech transcription (`transcribe`, whisper.cpp). All processes run
+//! a render (`painted`: drawn sources and effects, through painters the engine provides), the
+//! sound of clips with speed keys or freezes (`stretched`), and optional speech transcription
+//! (`transcribe`, whisper.cpp). All processes run
 //! through `process`, which never uses a shell and enforces timeouts and cancellation.
 
 pub mod backend;
@@ -19,6 +20,7 @@ pub mod probe;
 pub mod process;
 pub mod proxy;
 pub mod render;
+pub mod stretched;
 mod tmp;
 pub mod transcribe;
 

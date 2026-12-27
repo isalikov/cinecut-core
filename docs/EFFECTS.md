@@ -6,7 +6,7 @@ How to make titles, lower thirds, looks and simple motion graphics with Cinecut 
 
 A **drawing** is SVG made into a clip without sound: a title card, a lower third, a chart. An **effect** is a stack of layers, written in Cine-Pipe, that a clip shows instead of its picture: the picture graded, moved, scaled, turned, cropped, masked, blurred, sharpened, pixelated, with grain or colour channels apart, laid over the others in a blend mode; fills; drawings. Any value can change over time. Previews and exports show the same frames.
 
-Not possible yet: freezing a frame or ramping speed; two clips in one effect (split screen); effects as transitions. These are planned, not built.
+Not possible yet: two clips in one effect (split screen); effects as transitions. These are planned, not built. Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
 
 ## The shortest drawing and effect
 
@@ -54,7 +54,7 @@ A parameter takes the kind of its default (number, text, `true`/`false`, list, `
 - `timecode(t)`: `HH:MM:SS:FF`. `fixed(x, 1)`, `pad(n, 3)` format numbers.
 - Locals (`k = …`) exist only in effects.
 
-`trim`, `speed`, `slip` and `roll` restart a clip's clock; `split` keeps it.
+`trim`, `speed`, `freeze`, `slip` and `roll` restart a clip's clock; `split` keeps it.
 
 ## Text
 

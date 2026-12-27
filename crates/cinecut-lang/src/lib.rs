@@ -62,7 +62,7 @@ a = load("a.mp4")   import (read-only)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
-| mute | loudness(-21) | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
+| mute | loudness(-21) | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   a nested V1 clip
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
@@ -73,12 +73,12 @@ annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   del("name")
 dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists
-Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d)/dip/wipe/slide overlap neighbours by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows clip c (also end(c)). Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects (draw, effect)."#;
+Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c)). Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects (draw, effect)."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
-        "time" | "speed" => TOPIC_TIME,
+        "time" | "speed" | "freeze" => TOPIC_TIME,
         "lint" => TOPIC_LINT,
         "watch" => TOPIC_WATCH,
         "annotations" | "annotate" => TOPIC_ANNOTATIONS,
@@ -114,14 +114,21 @@ pub const TOPICS: &[&str] = &[
 const TOPIC_TIME: &str = r#"Time semantics
 - Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
 - Source time 0 is the first presented frame of a file (container start offsets are removed).
-- All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set).
+- All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set). With speed keys or freezes, see below.
 - 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
 - Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length.
 Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_SPEED otherwise). The factor is an exact ratio (1.25 = 5/4).
 - A clip lasts round(source length / speed * fps) frames, ties to even; timeline frame k shows the source frame nearest to src_in + k*speed/fps (at 0.5x a source at the timeline rate shows each frame twice). trim/phrase still select source time; fades and dissolves are timeline durations; dur(c) is the timeline length.
 - Sound is time-stretched with its pitch kept (FFmpeg atempo, in steps of 0.5..2) and cut to the exact sample count; works on V1, overlay and A2 clips.
-- A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
+- A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render.
+Speed keys: c | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)]) changes speed smoothly. Key times are SOURCE times, like trim's (volume and transform keys are clip-local timeline times), so a change stays on its moment when the clip is trimmed, rolled or slipped. Speeds 0.1..10 in steps of 0.001, times increasing, at most 64 keys; the first key's speed holds before it, the last's after it; speed(f) drops the keys.
+- Between keys (s0, v0) and (s1, v1) the speed changes with constant acceleration: the stretch lasts 2*(s1-s0)/(v0+v1) of timeline. The map is exact integer arithmetic; frame k shows the source frame nearest to the map's source time at k.
+- The sound is stretched by Cinecut, not atempo: pitch kept, 24 ms windows placed by the map, sharp onsets played once and in place (clicks measured within 1.6 ms of the map).
+Freeze: c | freeze(at=12.2s, dur=1.5s) holds the frame the clip shows at source time 12.2 s for 1.5 s more (whole timeline frames), then goes on with the next frame; freeze(dur=2s) holds the last frame. Freezes add up (at most 64), work at any speed and inside a ramp; freeze(false) removes them. A freeze outside the clip's source range does nothing and stays (a trim outward finds it again).
+- The sound is silent from the frozen frame until the picture moves on (5 ms ramps outside). Words, subtitles, beat and ducking follow the map; watch target="timeline" labels repeated frames "held".
+- split keeps every frame, also inside a ramp or a freeze; trim_in/trim_out/roll/slip amounts are timeline time through the map and never move keys or freezes. A clip with keys or freezes is decoded from its start in ranges and parts.
+- Lint: BAD_SPEED, BAD_FREEZE. Observations: c[00:00.000+241f ramp 1x→0.25x→1x], freeze 1.5s@12.2s, 2 freezes 0.7s, +1 outside."#;
 
 const TOPIC_EFFECTS: &str = r##"Drawings and effects: pictures from SVG, and effects written in Cine-Pipe that a clip shows instead of its picture; computed by Cinecut frame by frame (resvg, no browser, no system fonts), the same in previews and exports.
   talk = load("talk.mp4")
@@ -149,7 +156,7 @@ Layers are drawn bottom first: each takes operations in the order written, then 
 - clip | NAME(args): only for effects with picture; args by position or name; up to 8 per clip, in order, after the clip's grade, lut and crop; its scale, pos, opacity and fades come after. NAME(args, dur=3s): an effect without picture as a clip. clip | remove_effects() / remove_effects("NAME"). Not on sequences (put it on their clips).
 - A parameter with a default takes that kind (number, text, true/false, list, image(), font()); without one it is required. Every parameter and local must be used. Defaults cannot use t, p, frame.
 - t: seconds since the clip's start; dur: its length; p: 0 at the first frame, 1 at the last; frame; fps; w, h: the project's frame (draw in these units). Times are seconds: 2s = 2, 500ms = 0.5, 10f = 10 frames.
-- split keeps the clock over both parts; trim, trim_in, trim_out, speed, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, nor a name, function or layer operation of effects; effects and clips have separate names.
+- split keeps the clock over both parts; trim, trim_in, trim_out, speed, freeze, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, nor a name, function or layer operation of effects; effects and clips have separate names.
 A picture in a rounded frame over its blurred copy, and a push-in:
   effect inset(size=0.8) {
     picture | blur(h * 0.03) | grade(exposure=-0.5)
@@ -189,7 +196,7 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_FREEZE BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED IMAGE_CHANGED EFFECT_EMPTY FLASHING SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED SUBTITLE_UNCHECKED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut-core scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
@@ -307,7 +314,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 - watch target="timeline" labels frames with the overlays on them (c1@00:02.000 +pip)."#;
 
 const TOPIC_EDITING: &str = r#"Editing operations
-split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change (a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
+split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change, also inside a ramp or a freeze (c_a keeps its share of the hold; a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
 Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
 Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):

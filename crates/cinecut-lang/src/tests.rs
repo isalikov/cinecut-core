@@ -1114,6 +1114,192 @@ d = dur(fast)
 }
 
 #[test]
+fn speed_keys_and_freezes_are_source_times() {
+    use cinecut_model::pace::{Freeze, SpeedKey};
+    use cinecut_model::time::Speed;
+    let s = |x: &str| Time::parse_secs(x).unwrap();
+    let out = run(r#"
+project(fps=30)
+game = load("long.mp4")
+talk = load("city.mp4")
+hit = game | trim(29s, 34s) | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)])
+stop = talk | trim(10s, 14s) | freeze(at=12.2s, dur=1.5s)
+last = talk | trim(10s, 14s) | freeze(dur=2s)
+flat = talk | trim(0, 4s) | speed(keys=[(1s, 2), (3s, 2)])
+back = hit | speed(0.5)
+none = stop | freeze(false)
+away = talk | trim(10s, 14s) | freeze(at=1s, dur=1s)
+timeline(hit, stop, last)
+d = dur(stop)
+freeze = 3
+hit
+stop
+"#)
+    .unwrap();
+    let p = &out.project;
+    let hit = &p.clips["hit"];
+    assert_eq!(hit.speed, Speed::ONE);
+    assert_eq!(
+        hit.speed_keys[1],
+        SpeedKey {
+            at: s("31"),
+            speed: Speed::new(1, 4).unwrap()
+        }
+    );
+    // 1.8 s + 2·0.2/1.25 + 4 s + 2·0.4/1.25 + 1.6 s = 8.36 s = 250.8 frames.
+    assert_eq!(hit.frames(Rate::fps(30)), 251);
+    // 4 s of source and a hold of 1.5 s: 5.5 s; without at= the last frame holds 2 s.
+    assert_eq!(p.values["d"], Scalar::Time(s("5.5")));
+    assert_eq!(
+        p.clips["stop"].freezes,
+        vec![Freeze {
+            at: Some(s("12.2")),
+            dur: s("1.5")
+        }]
+    );
+    assert_eq!(p.clips["last"].frames(Rate::fps(30)), 180);
+    // Keys of one speed are that factor; a factor replaces keys; freeze(false) removes freezes.
+    assert_eq!(
+        (p.clips["flat"].speed, p.clips["flat"].speed_keys.len()),
+        (Speed::new(2, 1).unwrap(), 0)
+    );
+    assert!(p.clips["back"].speed_keys.is_empty());
+    assert!(p.clips["none"].freezes.is_empty());
+    // A freeze outside the clip's source holds nothing (and says so).
+    assert_eq!(p.clips["away"].frames(Rate::fps(30)), 120);
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("outside the clip's source"))
+    );
+    assert_eq!(p.clips["away"].pace_label().as_deref(), Some("+1 outside"));
+    assert_eq!(p.format_version(), 3);
+    assert!(
+        out.notes.iter().any(|n| n.contains("ramp 1x→0.25x→1x")),
+        "{:?}",
+        out.notes
+    );
+    assert!(
+        out.notes.iter().any(|n| n.contains("freeze 1.5s@12.2s")),
+        "{:?}",
+        out.notes
+    );
+    assert!(
+        validate::validate(p)
+            .iter()
+            .all(|d| d.severity != validate::Severity::Error)
+    );
+
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(p, src, &mut host).unwrap_err();
+    let e = err("x = talk | trim(10s, 14s) | speed(keys=[(25s, 1), (26s, 2)])");
+    assert!(
+        e.contains("outside 'talk' (0..20s)") && e.contains("source times"),
+        "{e}"
+    );
+    assert!(err("x = talk | speed(keys=[(1s, 1), (2s, 0.1234)])").contains("steps of 0.001"));
+    assert!(err("x = talk | speed(keys=[(1s, 1), (2s, 20)])").contains("within 0.1..10"));
+    assert!(err("x = talk | speed(keys=[(2s, 1), (1s, 2)])").contains("must increase"));
+    assert!(err("x = talk | speed(keys=[1s, 2])").contains("(source time, speed) pairs"));
+    assert!(err("x = talk | speed(2, keys=[(1s, 1), (2s, 2)])").contains("at most 0 positional"));
+    assert!(err("x = talk | freeze(at=1s)").contains("needs dur="));
+    assert!(err("x = talk | freeze(at=30s, dur=1s)").contains("outside 'talk'"));
+    assert!(err("x = talk | freeze(dur=-1s)").contains("within 0s..1h"));
+    assert!(err("x = talk | freeze(true)").contains("or false to remove"));
+    assert!(err("x = talk | speed(keys=[(1s, 0), (2s, 1)])").contains("above 0"));
+    assert!(err("x = talk | speed(keys=[(1s, 1), (2s, -2)])").contains("above 0"));
+    assert!(err("x = talk | freeze(dur=7200s)").contains("within 0s..1h"));
+    let many: Vec<String> = (0..65)
+        .map(|i| format!("({}s, {})", i as f64 * 0.25, 1 + i % 2))
+        .collect();
+    let e = err(&format!("x = talk | speed(keys=[{}])", many.join(", ")));
+    assert!(e.contains("at most 64 speed keys"), "{e}");
+    let held: String = (0..65).map(|_| " | freeze(dur=1f)").collect();
+    assert!(err(&format!("x = talk{held}")).contains("at most 64 freezes"));
+}
+
+#[test]
+fn split_shares_a_hold_and_keeps_a_ramp() {
+    let out = run(r#"
+project(fps=30)
+talk = load("city.mp4")
+game = load("long.mp4")
+stop = talk | trim(10s, 14s) | freeze(at=12.2s, dur=1.5s)
+hit = game | trim(29s, 34s) | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)])
+timeline(stop, hit)
+split(stop, at=2.5s)
+split(hit, at=3s)
+"#)
+    .unwrap();
+    let p = &out.project;
+    let fps = Rate::fps(30);
+    let f = |id: &str| p.clips[id].frames(fps);
+    // The cut falls inside the hold (frames 66..=111): each half keeps its share.
+    assert_eq!((f("stop_a"), f("stop_b")), (75, 90));
+    assert_eq!(p.clips["stop_a"].freezes.len(), 1);
+    assert_eq!(
+        p.clips["stop_b"].freezes[0].at,
+        Some(p.clips["stop_b"].src_in)
+    );
+    assert_eq!((f("hit_a"), f("hit_b")), (90, 161));
+    assert_eq!(p.clips["hit_b"].speed_keys, p.clips["hit_a"].speed_keys);
+    assert_eq!(p.total_frames(), 165 + 251);
+}
+
+#[test]
+fn words_follow_ramps_and_freezes() {
+    use cinecut_model::subtitle::timeline_words;
+    use cinecut_model::transcript::Word;
+    let out = run(r#"
+project(fps=30)
+talk = load("city.mp4")
+game = load("long.mp4")
+stop = talk | trim(10s, 14s) | freeze(at=12.2s, dur=1.5s)
+hit = game | trim(29s, 34s) | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)])
+timeline(stop, hit)
+"#)
+    .unwrap();
+    let s = |x: &str| Time::parse_secs(x).unwrap();
+    let w = |a: &str, b: &str, t: &str| Word {
+        start: s(a),
+        end: s(b),
+        text: t.into(),
+        conf: None,
+    };
+    let talk = vec![
+        w("10.5", "11", "before"),
+        w("12.2", "12.22", "under"),
+        w("12.1", "12.5", "across"),
+        w("13", "13.5", "after"),
+    ];
+    let game = vec![w("30.9", "31.5", "slow")];
+    let words = timeline_words(
+        &out.project,
+        &[("talk".into(), talk), ("game".into(), game)],
+    );
+    let got: Vec<(&str, f64, f64)> = (words.iter())
+        .map(|w| (w.text.as_str(), w.start.as_secs_f64(), w.end.as_secs_f64()))
+        .collect();
+    // The freeze holds 2.2 s..3.733 s: a word under its frozen frame is never heard, a word
+    // across it spans the silence, a word after it comes 1.5 s later. The ramp: 1.8 s at 1x,
+    // 0.32 s slowing to 0.25x, then 4 s per second of source; `hit` starts at 5.5 s.
+    let slow = 5.5 + 1.8 + 0.2 / (1.0 + (1.0f64 - 4.6875 * 0.1).sqrt());
+    let want = [
+        ("before", 0.5, 1.0),
+        ("across", 2.1, 4.0),
+        ("after", 4.5, 5.0),
+        ("slow", slow, 5.5 + 1.8 + 0.32 + 2.0),
+    ];
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!(
+            g.0 == w.0 && (g.1 - w.1).abs() < 1e-6 && (g.2 - w.2).abs() < 1e-6,
+            "{got:?}"
+        );
+    }
+}
+
+#[test]
 fn keyframes_for_volume_and_transform() {
     let out = run(r#"
 project(fps=30, size=(1280,720))
@@ -2430,7 +2616,7 @@ fn effects_named_like_operations_on_pixels_still_work() {
         ),
         (
             "talk = load(\"talk.mp4\")\nx = talk | vignette()",
-            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, trim_in, trim_out, grade, lut, remove_effects",
+            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects",
         ),
     ] {
         assert_eq!(first_err(src), want, "{src}");

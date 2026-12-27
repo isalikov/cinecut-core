@@ -171,13 +171,20 @@ pub const FUNCTIONS: &[&str] = &[
 ];
 /// Functions and operations added with drawings and effects: old scripts may use these words as
 /// names of their own values, so they stay allowed as names.
-const NEW_NAMES: &[&str] = &["draw", "image", "font", "import", "remove_effects"];
+const NEW_NAMES: &[&str] = &[
+    "draw",
+    "image",
+    "font",
+    "import",
+    "remove_effects",
+    "freeze",
+];
 
 /// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
 /// starting with a digit, at most 64 bytes, and neither `true`, `false` nor a function or an
 /// operation of Cine-Pipe. The functions that came with drawings and effects (`draw`, `image`,
-/// `font`, `import`, `remove_effects`) may still be names, so scripts written before them keep
-/// working.
+/// `font`, `import`, `remove_effects`) and with time maps (`freeze`) may still be names, so
+/// scripts written before them keep working.
 pub fn is_assignable(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
@@ -203,6 +210,7 @@ pub const PIPE_OPS: &[&str] = &[
     "fade",
     "transform",
     "speed",
+    "freeze",
     "trim_in",
     "trim_out",
     "grade",
@@ -626,11 +634,12 @@ impl Ev<'_> {
 
     fn clip_summary(&self, c: &Clip) -> String {
         let frames = c.frames(self.fps());
-        let speed = if c.speed.is_one() {
-            String::new()
-        } else {
-            format!(" at {}", c.speed)
-        };
+        let speed = c
+            .pace_label()
+            .map_or(String::new(), |l| match l.as_bytes()[0] {
+                b'0'..=b'9' => format!(" at {l}"),
+                _ => format!(", {l}"),
+            });
         format!("{} {}..{} ({frames}f{speed})", c.asset, c.src_in, c.src_out)
     }
 
@@ -960,7 +969,7 @@ impl Ev<'_> {
             .copied()
             .ok_or_else(|| LangError::new(sp, format!("'{id}' has {} beats", inside.len())))?;
         Ok(Val::Time(start.saturating_add(
-            c.speed.timeline(b.saturating_sub(c.src_in)),
+            c.pace(self.p.settings.fps).heard(b, false),
         )))
     }
 
@@ -1571,15 +1580,19 @@ impl Ev<'_> {
     /// An operation on a clip. One that trims it, or changes where or how fast its source
     /// plays, starts the clock of its effects again: an effect belongs to the clip.
     fn pipe(&mut self, op: &Call, a: Args) -> Result<Val, LangError> {
+        let timing = |c: &Clip| {
+            (
+                (c.src_in, c.src_out, c.speed),
+                (c.speed_keys.clone(), c.freezes.clone()),
+            )
+        };
         let before = match a.pos.first() {
-            Some((Val::Clip(c), _)) if !c.clip.fx.is_empty() => {
-                Some((c.clip.src_in, c.clip.src_out, c.clip.speed))
-            }
+            Some((Val::Clip(c), _)) if !c.clip.fx.is_empty() => Some(timing(&c.clip)),
             _ => None,
         };
         let mut out = self.pipe_op(op, a)?;
         if let (Some(old), Val::Clip(c)) = (before, &mut out)
-            && (c.clip.src_in, c.clip.src_out, c.clip.speed) != old
+            && timing(&c.clip) != old
         {
             c.clip.restart_effects();
         }
@@ -1760,12 +1773,13 @@ impl Ev<'_> {
                 let d = self.to_time(&v, sp, "trim amount (timeline time, e.g. +0.5s or -12f)")?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "trim needs a clip"))?;
                 c.id = None;
-                let ds = c.clip.speed.src(d);
+                // Through the clip's motion: its speed, or along its keys.
+                let pace = c.clip.pace(self.fps());
                 if op.name == "trim_in" {
-                    c.clip.src_in = c.clip.src_in.saturating_add(ds);
+                    c.clip.src_in = pace.shift_src(c.clip.src_in, d);
                     c.clip.keys = Box::new(c.clip.keys.shifted(d));
                 } else {
-                    c.clip.src_out = c.clip.src_out.saturating_add(ds);
+                    c.clip.src_out = pace.shift_src(c.clip.src_out, d);
                 }
                 if c.clip.frames(self.fps()) < 1 {
                     return Err(LangError::new(
@@ -1773,6 +1787,19 @@ impl Ev<'_> {
                         format!("{}({d}) leaves less than a frame of the clip", op.name),
                     ));
                 }
+                Ok(Val::Clip(c))
+            }
+            "speed" if rest.kw("keys").is_some() => {
+                rest.check(0, &["keys"])?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "speed needs a clip"))?;
+                self.speed_keys(&mut c.clip, &rest)?;
+                c.id = None;
+                Ok(Val::Clip(c))
+            }
+            "freeze" => {
+                let mut c = cv.ok_or_else(|| LangError::new(span, "freeze needs a clip"))?;
+                self.freeze(&mut c.clip, &rest, span)?;
+                c.id = None;
                 Ok(Val::Clip(c))
             }
             "speed" => {
@@ -1796,7 +1823,9 @@ impl Ev<'_> {
                 }
                 .ok_or_else(|| LangError::new(sp, "speed must be a positive factor"))?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "speed needs a clip"))?;
+                // A factor replaces keys.
                 c.clip.speed = speed;
+                c.clip.speed_keys.clear();
                 c.id = None;
                 Ok(Val::Clip(c))
             }
@@ -2675,6 +2704,115 @@ impl Ev<'_> {
         Ok(out)
     }
 
+    /// `speed(keys=[(source time, speed), ...])`: the clip's speed changes with constant
+    /// acceleration from key to key (they replace a factor). Key times are source times, like
+    /// `trim`'s; speeds are steps of 0.001 within 0.1..10. Keys of one speed are that factor.
+    fn speed_keys(&mut self, c: &mut Clip, a: &Args) -> Result<(), LangError> {
+        let Some((v, sp)) = a.kw("keys") else {
+            return Ok(());
+        };
+        let shape = || {
+            LangError::new(
+                sp,
+                "speed keys must be a list of (source time, speed) pairs, e.g. [(30.8s, 1), (31s, 0.25)]",
+            )
+        };
+        let Val::List(items) = &v else {
+            return Err(shape());
+        };
+        if items.is_empty() {
+            return Err(shape());
+        }
+        let mut keys = Vec::with_capacity(items.len());
+        for it in items {
+            let Val::List(pair) = it else {
+                return Err(shape());
+            };
+            let [at, val] = pair.as_slice() else {
+                return Err(shape());
+            };
+            let at = self.to_time(at, sp, "speed key time (a source time, like trim's)")?;
+            let n = self.to_num(val, sp, "speed (2 = twice as fast)")?;
+            if n.is_nan() || n <= 0.0 {
+                return Err(LangError::new(
+                    sp,
+                    format!("speed key {n}: speeds must be above 0 (a stop is a freeze)"),
+                ));
+            }
+            let speed = match val {
+                // An exact decimal literal must be in steps of 0.001; a computed number is
+                // rounded to them.
+                Val::Num(_, Some(exact)) => Speed::from_decimal(*exact)
+                    .filter(|s| 1000 % s.den == 0)
+                    .ok_or_else(|| {
+                        LangError::new(
+                            sp,
+                            format!("speed key {n}: speeds of keys are steps of 0.001"),
+                        )
+                    })?,
+                _ => Speed::new((n * 1000.0).round().max(0.0) as u64, 1000)
+                    .ok_or_else(|| LangError::new(sp, "a speed key must be a positive speed"))?,
+            };
+            keys.push(cinecut_model::pace::SpeedKey { at, speed });
+        }
+        if keys.iter().all(|k| k.speed == keys[0].speed) {
+            c.speed = keys[0].speed;
+            c.speed_keys.clear();
+        } else {
+            c.speed = Speed::ONE;
+            c.speed_keys = keys;
+        }
+        let a = self.asset(&c.asset);
+        let problem = cinecut_model::validate::speed_keys_problem(c, &a.id, a.media.duration);
+        match problem {
+            Some(msg) => Err(LangError::new(sp, msg)),
+            None => Ok(()),
+        }
+    }
+
+    /// `freeze(at=, dur=)`: hold the frame the clip shows at source time `at` (without `at`: its
+    /// last frame) for `dur` more; freezes add up. `freeze(false)` removes them all.
+    fn freeze(&mut self, c: &mut Clip, a: &Args, span: Span) -> Result<(), LangError> {
+        a.check(1, &["at", "dur"])?;
+        if let Some((v, sp)) = a.pos.first().cloned() {
+            if self.to_bool(&v, sp, "freeze(false) to remove the freezes")? || !a.kw.is_empty() {
+                return Err(LangError::new(
+                    sp,
+                    "freeze takes at= (a source time) and dur=, or false to remove the freezes",
+                ));
+            }
+            c.freezes.clear();
+            return Ok(());
+        }
+        let Some((dv, dsp)) = a.kw("dur") else {
+            return Err(LangError::new(
+                span,
+                "freeze needs dur= (how long the frame holds), e.g. freeze(at=12.2s, dur=1.5s)",
+            ));
+        };
+        let dur = self.to_time(&dv, dsp, "freeze length (timeline time)")?;
+        let at = match a.kw("at") {
+            Some((v, sp)) => {
+                Some(self.to_time(&v, sp, "freeze at (a source time, like trim's)")?)
+            }
+            None => None,
+        };
+        c.freezes.push(cinecut_model::pace::Freeze { at, dur });
+        let asset = self.asset(&c.asset);
+        if let Some(msg) =
+            cinecut_model::validate::freezes_problem(c, &asset.id, asset.media.duration)
+        {
+            return Err(LangError::new(dsp, msg));
+        }
+        if let Some(t) = at.filter(|t| *t < c.src_in || *t > c.src_out) {
+            self.notes.push(format!(
+                "freeze at {t} lies outside the clip's source {}..{}: it holds nothing until a trim reaches it",
+                c.src_in, c.src_out
+            ));
+        }
+        Ok(())
+    }
+
     /// An ease name: linear, ease, ease_in, ease_out or hold.
     fn ease(&self, v: &Val, sp: Span) -> Result<Ease, LangError> {
         let name = self.to_str(v, sp, "ease")?;
@@ -2843,8 +2981,8 @@ impl Ev<'_> {
                 }
                 let mut ca = self.p.clips[&first].clone();
                 let mut cb = self.p.clips[&b].clone();
-                ca.src_out = ca.src_out.saturating_add(ca.speed.src(d));
-                cb.src_in = cb.src_in.saturating_add(cb.speed.src(d));
+                ca.src_out = ca.pace(fps).shift_src(ca.src_out, d);
+                cb.src_in = cb.pace(fps).shift_src(cb.src_in, d);
                 cb.keys = Box::new(cb.keys.shifted(d));
                 if ca.frames(fps) < 1 {
                     return Err(too_short(&first));
@@ -2859,9 +2997,9 @@ impl Ev<'_> {
             }
             None => {
                 let mut c = self.p.clips[&first].clone();
-                let ds = c.speed.src(d);
-                c.src_in = c.src_in.saturating_add(ds);
-                c.src_out = c.src_out.saturating_add(ds);
+                let pace = c.pace(fps);
+                c.src_in = pace.shift_src(c.src_in, d);
+                c.src_out = pace.shift_src(c.src_out, d);
                 c.restart_effects();
                 self.p.clips.insert(first, c);
             }
@@ -2909,7 +3047,7 @@ impl Ev<'_> {
                 ),
             ));
         };
-        let a_len = ca.timeline_len();
+        let a_len = ca.timeline_len(fps);
         for items in self.p.sequences.values_mut() {
             if items
                 .iter()

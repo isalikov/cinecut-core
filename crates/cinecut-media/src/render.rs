@@ -19,6 +19,8 @@ use crate::error::MediaError;
 use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
+use crate::stretched::{self, Of, StretchedFiles};
+use cinecut_model::pace::Pace;
 use cinecut_model::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
 use cinecut_model::project::{Curve, Ease, Key, PosKey};
 use cinecut_model::time::{Speed, Time, div_round};
@@ -160,7 +162,7 @@ const SEEK_LEAD: Time = Time(352_800_000);
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
-fn seek_point(at: Time) -> (Time, Time) {
+pub(crate) fn seek_point(at: Time) -> (Time, Time) {
     let e = at.saturating_sub(SEEK_LEAD).max(Time::ZERO);
     (e, at.saturating_sub(e))
 }
@@ -180,6 +182,94 @@ pub(crate) fn setpts(speed: Speed, off: Time) -> String {
     } else {
         format!("setpts=({base})*{}/{}", speed.den, speed.num)
     }
+}
+
+/// A number for an FFmpeg expression: every digit of the double (no exponent), negative ones in
+/// parentheses.
+fn lit(v: f64) -> String {
+    if v < 0.0 {
+        format!("({v})")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// `setpts` for a clip along speed keys: source time x (seconds from the in point, which lies
+/// `off` after the seek point) goes to the timeline time of its constant-acceleration curve
+/// (`Pace::ramp_points`), found by a balanced tree of `if`s over the keys (FFmpeg limits how
+/// deeply an expression nests). `None` at a constant speed.
+fn ramp_setpts(pace: &Pace, off: Time) -> Option<String> {
+    let keys = pace.ramp_points()?;
+    let n = keys.len();
+    let x = "ld(0)";
+    // Region j lies before key j; region n after the last key.
+    let region = |j: usize| -> String {
+        if j == 0 || j == n {
+            let (k, t, v) = keys[if j == 0 { 0 } else { n - 1 }];
+            return format!("{}+({x}-{})/{}", lit(t), lit(k), lit(v));
+        }
+        let ((k0, t0, v0), (k1, _, v1)) = (keys[j - 1], keys[j]);
+        let c = (v1 * v1 - v0 * v0) / (k1 - k0);
+        format!(
+            "{}+2*({x}-{})/({}+sqrt({}+{}*({x}-{})))",
+            lit(t0),
+            lit(k0),
+            lit(v0),
+            lit(v0 * v0),
+            lit(c),
+            lit(k0)
+        )
+    };
+    fn tree(
+        lo: usize,
+        hi: usize,
+        keys: &[(f64, f64, f64)],
+        region: &dyn Fn(usize) -> String,
+    ) -> String {
+        if lo == hi {
+            return region(lo);
+        }
+        let mid = (lo + hi) / 2;
+        format!(
+            "if(lt(ld(0),{}),{},{})",
+            lit(keys[mid].0),
+            tree(lo, mid, keys, region),
+            tree(mid + 1, hi, keys, region)
+        )
+    }
+    Some(format!(
+        "setpts='st(0,PTS*TB-{});({})/TB'",
+        off.decimal_secs(),
+        tree(0, n, &keys, &region)
+    ))
+}
+
+/// The filters that time a source for the timeline, each followed by a comma: `setpts` puts the
+/// in point (`off` after the seek point) at 0 and plays at `speed`, or along the clip's speed
+/// keys; `fps` takes the source frame nearest to each timeline frame. With freezes, the frames
+/// after a held one are then put that many frames later (on the timeline's clock, where frame k is
+/// at k exactly) and a second `fps` fills each gap with the held frame. (`loop` would do it too,
+/// but its `start` counts frames one off: `start=3` loops the third frame, as `start=1` and
+/// `start=0` both loop the first.)
+pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, off: Time) -> String {
+    let fps = plan.fps.ratio();
+    let pts = pace
+        .and_then(|p| ramp_setpts(p, off))
+        .unwrap_or_else(|| setpts(speed, off));
+    let mut out = format!("{pts},fps={fps}:start_time=0,");
+    let holds: Vec<String> = (pace.map_or(&[][..], |p| p.holds()).iter())
+        .filter(|h| h.extra > 0)
+        .map(|h| format!("+{}*gte(N,{})", h.extra, h.frame + 1))
+        .collect();
+    if !holds.is_empty() {
+        out.push_str(&format!(
+            "settb=expr={}/{},setpts='N{}',fps={fps},",
+            plan.fps.den,
+            plan.fps.num,
+            holds.concat()
+        ));
+    }
+    out
 }
 
 /// Stretch non-square pixels to the display size (before any fitting).
@@ -286,7 +376,7 @@ pub(crate) fn tonemap(p: &SourcePicture) -> String {
 }
 
 /// Drops the seek lead from a stream's sound (sample-exact).
-fn lead_trim(off: Time, sr: u32) -> String {
+pub(crate) fn lead_trim(off: Time, sr: u32) -> String {
     let n = off.to_samples(sr);
     if n > 0 {
         format!(",atrim=start_sample={n},asetpts=PTS-STARTPTS")
@@ -393,21 +483,33 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
 }
 
 /// The frames a run keeps of a segment's graph: `skip..end` after resampling, of a source played
-/// at `speed`. A segment's own are `Cut::of`; footage that cannot be seeked to a frame is decoded
-/// through one graph from the clip's start whatever frames a part keeps (`painted::link`).
+/// at `speed` (or along its time map, `pace`). A segment's own are `Cut::of`; footage that cannot
+/// be seeked to a frame is decoded through one graph from the clip's start whatever frames a part
+/// keeps (`painted::link`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Cut {
+pub(crate) struct Cut<'a> {
     pub speed: Speed,
+    pub pace: Option<&'a Pace>,
     pub skip: i64,
     pub end: i64,
 }
 
-impl Cut {
-    pub(crate) fn of(seg: &Segment) -> Cut {
+impl<'a> Cut<'a> {
+    pub(crate) fn of(seg: &'a Segment) -> Cut<'a> {
         Cut {
             speed: seg.speed,
+            pace: seg.pace.as_deref(),
             skip: seg.skip,
             end: seg.skip + seg.frames,
+        }
+    }
+
+    /// The source its frames up to `end` play, from the in point.
+    fn src_len(&self, fps: cinecut_model::time::Rate) -> Time {
+        let t = fps.frames_to_time(self.end);
+        match self.pace {
+            Some(p) => p.src(t).saturating_sub(p.src_in),
+            None => self.speed.src(t),
         }
     }
 }
@@ -416,12 +518,12 @@ impl Cut {
 /// before its in point the seek lands.
 pub(crate) fn segment_input(
     plan: &RenderPlan,
-    cut: Cut,
+    cut: Cut<'_>,
     src_in: Time,
     path: &str,
 ) -> (Vec<OsString>, Time) {
     let (seek, off) = seek_point(src_in);
-    let seg_len = cut.speed.src(plan.fps.frames_to_time(cut.end));
+    let seg_len = cut.src_len(plan.fps);
     let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
         .iter()
         .map(OsString::from)
@@ -446,16 +548,15 @@ pub(crate) fn segment_input(
 pub(crate) fn segment_picture(
     k: usize,
     plan: &RenderPlan,
-    cut: Cut,
+    cut: Cut<'_>,
     picture: &SourcePicture,
     off: Time,
     (w, h): (u32, u32),
     look: &str,
 ) -> String {
-    let fps = plan.fps.ratio();
     format!(
-        "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-        setpts(cut.speed, off),
+        "[{k}:v:0]{}{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+        timing(plan, cut.speed, cut.pace, off),
         stretch(picture),
         convert(picture),
         tonemap(picture),
@@ -505,16 +606,20 @@ pub(crate) fn overlay_input(
         .iter()
         .map(OsString::from)
         .collect();
-    let (seek, off) = seek_point(
-        o.src_in
-            .saturating_add(o.speed.src(plan.fps.frames_to_time(skip))),
-    );
+    let f = |k: i64| plan.fps.frames_to_time(k);
+    // A paced overlay is never sought (`skip` is 0): its whole source from the in point.
+    let (from, len) = match &o.pace {
+        Some(p) => (p.src_in, p.src(f(needed)).saturating_sub(p.src_in)),
+        None => (
+            o.src_in.saturating_add(o.speed.src(f(skip))),
+            o.speed.src(f(needed)),
+        ),
+    };
+    let (seek, off) = seek_point(from);
     args.push(seek.decimal_secs().into());
     args.push("-t".into());
     args.push(
-        o.speed
-            .src(plan.fps.frames_to_time(needed))
-            .saturating_add(off)
+        len.saturating_add(off)
             .saturating_add(Time::from_millis(500))
             .decimal_secs()
             .into(),
@@ -534,13 +639,14 @@ fn painted_input(file: &Path) -> Vec<OsString> {
     ]
 }
 
-/// What a picture run reads besides the plan: one image per title, the baked looks, and the
-/// painted pictures.
+/// What a run reads besides the plan: one image per title, the baked looks, the painted
+/// pictures, and the stretched sounds of clips with a time map (a sound run).
 #[derive(Clone, Copy)]
 struct Pictures<'a> {
     titles: &'a [TitleImage],
     looks: &'a LookFiles,
     painted: &'a PaintedFiles,
+    stretched: &'a StretchedFiles,
 }
 
 /// Inputs and filter graph of a plan: the picture when `video`, the sound when `sound` (a
@@ -601,11 +707,23 @@ fn build(
                     }
                     _ => None,
                 };
+                // A clip with a time map is heard from its stretched sound.
+                let stretched = match (sound && *has_audio, &seg.pace) {
+                    (true, Some(_)) => {
+                        Some(pictures.stretched.get(&Of::Segment(i)).ok_or_else(|| {
+                            MediaError::Unsupported(format!(
+                                "the stretched sound of segment {i} was not made"
+                            ))
+                        })?)
+                    }
+                    _ => None,
+                };
                 // Without video, a source without audio needs no input at all; a painted
                 // picture replaces the source's, which then serves the sound only.
+                let heard = *has_audio && stretched.is_none();
                 let need = match painted {
-                    None => video || *has_audio,
-                    Some(_) => sound && *has_audio,
+                    None => video || heard,
+                    Some(_) => sound && heard,
                 };
                 let (k, off) = if need {
                     let (a, off) = segment_input(plan, Cut::of(seg), *src_in, path);
@@ -628,7 +746,14 @@ fn build(
                     }
                     None => segment_picture(k, plan, Cut::of(seg), picture, off, (w, h), &look),
                 };
-                let a = if *has_audio {
+                let a = if let Some(file) = stretched {
+                    args.extend(stretched::input(file));
+                    input += 1;
+                    format!(
+                        "[{}:a:0]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={s},atrim=end_sample={s},asetpts=PTS-STARTPTS",
+                        input - 1
+                    )
+                } else if *has_audio {
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
                         "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
@@ -754,31 +879,46 @@ fn build(
         let mut mix_in = String::from("[abed]");
         for (j, layer) in plan.audio_layers.iter().enumerate() {
             // Decode from the item start so fades keep their shape when the range starts
-            // inside the item; the head is cut off afterwards.
+            // inside the item; the head is cut off afterwards. A clip with a time map is heard
+            // from its stretched sound, which starts there too.
             let needed = layer.head + layer.samples;
-            args.extend(
-                ["-protocol_whitelist", "file", "-ss"]
-                    .iter()
-                    .map(OsString::from),
-            );
-            args.push(layer.src_in.decimal_secs().into());
-            args.push("-t".into());
-            args.push(
-                layer
-                    .speed
-                    .src(Time::from_samples(needed, sr))
-                    .saturating_add(Time::from_millis(500))
-                    .decimal_secs()
-                    .into(),
-            );
-            args.push("-i".into());
-            args.push(Backend::input(Path::new(&layer.path)));
-            let k = input;
-            input += 1;
-            let mut a = format!(
-                "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
-                atempo(layer.speed)
-            );
+            let mut a = if layer.pace.is_some() {
+                let file = pictures.stretched.get(&Of::Layer(j)).ok_or_else(|| {
+                    MediaError::Unsupported(format!(
+                        "the stretched sound of audio layer {j} was not made"
+                    ))
+                })?;
+                args.extend(stretched::input(file));
+                input += 1;
+                format!(
+                    "[{}:a:0]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={needed},atrim=end_sample={needed}",
+                    input - 1
+                )
+            } else {
+                args.extend(
+                    ["-protocol_whitelist", "file", "-ss"]
+                        .iter()
+                        .map(OsString::from),
+                );
+                args.push(layer.src_in.decimal_secs().into());
+                args.push("-t".into());
+                args.push(
+                    layer
+                        .speed
+                        .src(Time::from_samples(needed, sr))
+                        .saturating_add(Time::from_millis(500))
+                        .decimal_secs()
+                        .into(),
+                );
+                args.push("-i".into());
+                args.push(Backend::input(Path::new(&layer.path)));
+                input += 1;
+                format!(
+                    "[{}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
+                    input - 1,
+                    atempo(layer.speed)
+                )
+            };
             if layer.fade_in_samples > 0 {
                 a.push_str(&format!(
                     ",afade=t=in:start_sample=0:nb_samples={}",
@@ -894,8 +1034,8 @@ fn build(
         };
         let mut c = match painted {
             None => format!(
-                "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-                setpts(o.speed, off),
+                "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+                timing(plan, o.speed, o.pace.as_deref(), off),
                 stretch(&o.picture),
                 convert(&o.picture),
                 tonemap(&o.picture),
@@ -1105,6 +1245,7 @@ fn graph_args(
             titles,
             looks,
             painted,
+            stretched: &StretchedFiles::new(),
         },
     )?;
     // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
@@ -1204,6 +1345,16 @@ pub fn compile_part_picture_painted(
 /// a WAV file. Its own run without video: in one run with the picture, FFmpeg 6.1 ended the
 /// sound of a part early after a dissolve (the picture was right).
 pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsString>, MediaError> {
+    compile_part_sound_stretched(plan, audio, &StretchedFiles::new())
+}
+
+/// `compile_part_sound` for a plan with clips that have a time map, whose stretched sounds are
+/// read from `stretched` (made by `render_parts_painted`).
+pub fn compile_part_sound_stretched(
+    plan: &RenderPlan,
+    audio: &Path,
+    stretched: &StretchedFiles,
+) -> Result<Vec<OsString>, MediaError> {
     let (inputs, graph) = build(
         plan,
         false,
@@ -1214,6 +1365,7 @@ pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsStrin
             titles: &[],
             looks: &LookFiles::new(),
             painted: &PaintedFiles::new(),
+            stretched,
         },
     )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
@@ -1237,6 +1389,14 @@ pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsStrin
 /// Arguments that write the plan's sound mix, before the master stage, as interleaved stereo
 /// f32 PCM to stdout. Video is not decoded.
 pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
+    compile_mix_stretched(plan, &StretchedFiles::new())
+}
+
+/// `compile_mix` reading the stretched sounds of clips with a time map from `stretched`.
+fn compile_mix_stretched(
+    plan: &RenderPlan,
+    stretched: &StretchedFiles,
+) -> Result<Vec<OsString>, MediaError> {
     let (inputs, graph) = build(
         plan,
         false,
@@ -1247,6 +1407,7 @@ pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
             titles: &[],
             looks: &LookFiles::new(),
             painted: &PaintedFiles::new(),
+            stretched,
         },
     )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
@@ -1291,7 +1452,10 @@ pub fn measure_mix(
     let mut an = AudioAnalyzer::new(first.sample_rate, 2, AudioParams::default());
     let mut samples: Vec<f32> = Vec::with_capacity(8192);
     for plan in parts {
-        let args = compile_mix(plan)?;
+        // Clips with a time map are heard from their stretched sounds, made for the run.
+        let dir = crate::tmp::TempDir::new("stretched")?;
+        let stretched = stretched::make_all(backend, plan, dir.path(), cancel)?;
+        let args = compile_mix_stretched(plan, &stretched)?;
         let fin = process::run_stream(
             &backend.ffmpeg,
             &args,
@@ -1792,56 +1956,70 @@ pub fn render_parts_painted(
     // A part's runs, picture then sound: their arguments, the files they write and, with a cache,
     // where the same run left its result; and where each of its painted pictures goes.
     type Runs = Vec<(Vec<OsString>, PathBuf, Option<PathBuf>)>;
-    let prepare = |i: usize, jobs: &[painted::Job]| -> Result<(Vec<PathBuf>, Runs), MediaError> {
-        let part = &parts[i];
-        let titles_dir = dir.path().join(format!("titles{i}"));
-        std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
-        let titles = title_images(part, size, &titles_dir)?;
-        let video = dir.path().join(format!("part{i}.mp4"));
-        let audio = dir.path().join(format!("part{i}.wav"));
-        // Painted pictures: where each is (or will be), and the names the part's key uses for
-        // them instead of their files.
-        let mut files = PaintedFiles::new();
-        let mut named = Vec::new();
-        let mut made = Vec::new();
-        for (n, job) in jobs.iter().enumerate() {
-            let (file, key) = match cache {
-                Some(c) => {
-                    let key = painted::key(c, backend, job, painters, &[look_dir.path()]);
-                    (c.dir.join(format!("{key}.mkv")), Some(key))
+    type Sounds<'p> = Vec<(stretched::Job<'p>, PathBuf)>;
+    let prepare =
+        |i: usize, jobs: &[painted::Job]| -> Result<(Vec<PathBuf>, Runs, Sounds), MediaError> {
+            let part = &parts[i];
+            let titles_dir = dir.path().join(format!("titles{i}"));
+            std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
+            let titles = title_images(part, size, &titles_dir)?;
+            let video = dir.path().join(format!("part{i}.mp4"));
+            let audio = dir.path().join(format!("part{i}.wav"));
+            // Painted pictures: where each is (or will be), and the names the part's key uses for
+            // them instead of their files.
+            let mut files = PaintedFiles::new();
+            let mut named = Vec::new();
+            let mut made = Vec::new();
+            for (n, job) in jobs.iter().enumerate() {
+                let (file, key) = match cache {
+                    Some(c) => {
+                        let key = painted::key(c, backend, job, painters, &[look_dir.path()]);
+                        (c.dir.join(format!("{key}.mkv")), Some(key))
+                    }
+                    None => (dir.path().join(format!("paint{i}-{n}.mkv")), None),
+                };
+                if let Some(k) = &key {
+                    named.push((file.display().to_string(), format!("#paint-{k}")));
                 }
-                None => (dir.path().join(format!("paint{i}-{n}.mkv")), None),
-            };
-            if let Some(k) = &key {
-                named.push((file.display().to_string(), format!("#paint-{k}")));
+                files.insert(job.at, file.clone());
+                made.push(file);
             }
-            files.insert(job.at, file.clone());
-            made.push(file);
-        }
-        let runs = [
-            (
-                compile_part_picture_painted(
-                    part, profile, &encoder, &video, &titles, &looks, &files,
-                )?,
-                video,
-            ),
-            (compile_part_sound(part, &audio)?, audio),
-        ];
-        // With a cache, a run writes into it under a key of its arguments, unless an identical
-        // run already did.
-        let runs = (runs.into_iter().enumerate())
-            .map(|(n, (args, file))| {
-                let hit = cache.map(|c| {
-                    let ext = if n == 0 { "mp4" } else { "wav" };
-                    let temp = [titles_dir.as_path(), look_dir.path()];
-                    let key = c.key(backend, &args, &file, &temp, &named);
-                    c.dir.join(format!("{key}.{ext}"))
-                });
-                (args, file, hit)
-            })
-            .collect();
-        Ok((made, runs))
-    };
+            // Stretched sounds likewise, made before the sound run unless it is cached.
+            let mut heard = StretchedFiles::new();
+            let mut sounds = Vec::new();
+            for (n, job) in stretched::jobs(part).into_iter().enumerate() {
+                let file = dir.path().join(format!("sound{i}-{n}.wav"));
+                if let Some(c) = cache {
+                    let key = stretched::key(c, backend, &job, part.sample_rate);
+                    named.push((file.display().to_string(), format!("#sound-{key}")));
+                }
+                heard.insert(job.of, file.clone());
+                sounds.push((job, file));
+            }
+            let runs = [
+                (
+                    compile_part_picture_painted(
+                        part, profile, &encoder, &video, &titles, &looks, &files,
+                    )?,
+                    video,
+                ),
+                (compile_part_sound_stretched(part, &audio, &heard)?, audio),
+            ];
+            // With a cache, a run writes into it under a key of its arguments, unless an identical
+            // run already did.
+            let runs = (runs.into_iter().enumerate())
+                .map(|(n, (args, file))| {
+                    let hit = cache.map(|c| {
+                        let ext = if n == 0 { "mp4" } else { "wav" };
+                        let temp = [titles_dir.as_path(), look_dir.path()];
+                        let key = c.key(backend, &args, &file, &temp, &named);
+                        c.dir.join(format!("{key}.{ext}"))
+                    });
+                    (args, file, hit)
+                })
+                .collect();
+            Ok((made, runs, sounds))
+        };
     // A decoder that goes on from part to part asks whether later parts read its frames, so with
     // a cache such a render prepares every part first; otherwise each part when it runs.
     let ahead = cache.is_some() && painting.goes_on();
@@ -1853,16 +2031,16 @@ pub fn render_parts_painted(
     }
     // A job needs frames unless its part's picture or its own painted picture is cached.
     let hits: Vec<Option<PathBuf>> = (prepared.iter().flatten())
-        .map(|(_, runs)| runs[0].2.clone())
+        .map(|(_, runs, _)| runs[0].2.clone())
         .collect();
     let painted_files: Vec<Vec<PathBuf>> = (prepared.iter().flatten())
-        .map(|(made, _)| made.clone())
+        .map(|(made, _, _)| made.clone())
         .collect();
     let needs = |(p, j): (usize, usize)| {
         !ahead || !(painted_files[p][j].exists() || hits[p].as_ref().is_some_and(|h| h.exists()))
     };
     for (i, part) in parts.iter().enumerate() {
-        let (made, runs) = match prepared.get_mut(i).and_then(Option::take) {
+        let (made, runs, sounds) = match prepared.get_mut(i).and_then(Option::take) {
             Some(p) => p,
             None => prepare(i, &painting.jobs[i])?,
         };
@@ -1911,6 +2089,11 @@ pub fn render_parts_painted(
                     }
                 }
             }
+            if n == 1 {
+                for (job, file) in &sounds {
+                    stretched::make(backend, job, part.sample_rate, file, cancel)?;
+                }
+            }
             if let (Some((tmp, _)), Some(last)) = (&target, args.last_mut()) {
                 *last = tmp.as_os_str().to_os_string();
             }
@@ -1928,9 +2111,15 @@ pub fn render_parts_painted(
                 let what = format!("render of part {} of {}", i + 1, parts.len());
                 process::writing(process::check(&fin, &what), into)
             });
-            // Without a cache a part's painted pictures go as soon as it is done.
+            // Without a cache a part's painted pictures go as soon as it is done; its stretched
+            // sounds always.
             if n == 0 && cache.is_none() {
                 for file in &made {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+            if n == 1 {
+                for (_, file) in &sounds {
                     let _ = std::fs::remove_file(file);
                 }
             }
@@ -2219,6 +2408,7 @@ mod tests {
                     dissolve_in_samples: 0,
                     transition: cinecut_model::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
+                    pace: None,
                     skip: 0,
                     skip_samples: 0,
                     volume_keys: Vec::new(),
@@ -2241,6 +2431,7 @@ mod tests {
                     dissolve_in_samples: 0,
                     transition: cinecut_model::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
+                    pace: None,
                     skip: 0,
                     skip_samples: 0,
                     volume_keys: Vec::new(),
@@ -2313,6 +2504,7 @@ mod tests {
                 fade_out_samples: 24_000,
                 gain_db: -18.0,
                 speed: Speed::ONE,
+                pace: None,
                 volume_keys: Vec::new(),
             },
             AudioLayer {
@@ -2328,6 +2520,7 @@ mod tests {
                 fade_out_samples: 48_000,
                 gain_db: 0.0,
                 speed: Speed::ONE,
+                pace: None,
                 volume_keys: Vec::new(),
             },
         ];
@@ -2555,6 +2748,7 @@ mod tests {
             fade_in_frames: fade_in,
             fade_out_frames: fade_out,
             speed: Speed::ONE,
+            pace: None,
             seekable: true,
             picture: Default::default(),
             keys: Default::default(),
@@ -2720,6 +2914,7 @@ mod tests {
             fade_in_frames: 0,
             fade_out_frames: 0,
             speed: Speed::ONE,
+            pace: None,
             seekable: true,
             picture: Default::default(),
             look: None,
