@@ -932,7 +932,7 @@ the new thing, the MCP schema within 1,490 o200k tokens and `SPEC` within 1,700 
 text suggests grading or effects. 0.8.0 is P14.0, P14.0b and the progress of P14.1. HDR output is
 dropped (the owner, 2026-12-28: not needed).
 
-- [ ] **P14.0 Pictures as media, HEIC included.** Why: photos of a phone go into films as clips do,
+- [x] **P14.0 Pictures as media, HEIC included.** Why: photos of a phone go into films as clips do,
   and an iPhone writes HEIC. Today `load()` takes no picture at all; `draw(..., img=image())` takes
   PNG and JPEG only, refuses a photo stored turned (EXIF orientation, as phones store most of them)
   and one above 16.8 million pixels (phones make 24 and 48 MP), and asks for an SVG around it.
@@ -970,7 +970,7 @@ dropped (the owner, 2026-12-28: not needed).
     photo more than once per part; films without pictures keep their arguments. SKILL.md, topics,
     LANGUAGE.md, EFFECTS.md (Ken Burns with a loaded photo), the message of `load()` of a picture
     (048a34f) replaced.
-  - State (2026-12-28, D62): pictures as clips, rendering from a prepared copy, effects and keyed
+  - Done (2026-12-28, D62): pictures as clips, rendering from a prepared copy, effects and keyed
     overlays painted from the photo, `image()` of any picture (from a copy when its stored pixels
     are not the picture), `watch`/`inspect`/analysis, OTIO/FCPXML/EDL, project format 4, the
     reader (`cinecut_media::still`; `perception::{heif, exif, icc, photo}`: HEIC/AVIF of tiles
@@ -979,8 +979,8 @@ dropped (the owner, 2026-12-28: not needed).
     (turned and HEIC pictures through the whole engine, profiles in `image()`),
     `cinecut-media/tests/still.rs` with the kept HEIC files, `cinecut-engine/tests/progress.rs`.
     Measured: 24 photos of 24 MP, 84.5 s of 1080p, export in 27.6 s cold and 19.8 s warm, 98.5 s
-    cold with slow zooms (about 3 s preparing the copies). Left: the lab of files and the tests on
-    FFmpeg 6.1 and 8.0.
+    cold with slow zooms (about 3 s preparing the copies). The whole suite runs on FFmpeg 6.1.1,
+    8.0.1 and 9.1.
 - [x] **P14.0b Ends with its client, more kinds of files.** Found by an application built on this engine
   (measured with 0.7.0): `notifications/cancelled` ends FFmpeg within 0.1 s, but when the client closes
   stdin a running export goes on to its end, and when the server is terminated or killed its FFmpeg goes
