@@ -441,7 +441,8 @@ fn music(dir: &Path, file: &str, opts: &[&str]) -> bool {
         ])
         .args(["-i", &format!("color=c=black:s=128x72:r=30:d={LENGTH}")])
         .args(["-itsoffset", "0.6", "-f", "lavfi", "-i", &sound])
-        .args(["-map", "0:v", "-map", "1:a"])
+        // Frames pass as they are, as in `footage`.
+        .args(["-map", "0:v", "-map", "1:a", "-fps_mode", "passthrough"])
         .args(opts)
         .arg(dir.join(file))
         .output()

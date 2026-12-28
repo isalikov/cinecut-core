@@ -1383,7 +1383,19 @@ done
                 "lavfi",
             ])
             .args([
-                "-i", beeps, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "aac",
+                "-i",
+                beeps,
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                // Frames pass as they are: no muxer evens out where the streams start.
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
             ])
             .arg(&path)
             .status()
