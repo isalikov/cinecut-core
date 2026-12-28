@@ -281,3 +281,39 @@ fn cropped_overlays_show_the_same_region_from_a_proxy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// FFmpeg 9.1's AAC encoder never ends on mono sound at 192k that begins after silence, so a proxy
+/// of footage with one microphone was never finished.
+#[test]
+fn footage_with_mono_sound_after_silence_gets_its_proxy() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("proxy-mono");
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=10:d=3"])
+        .args(["-f", "lavfi", "-i", "sine=f=300:r=48000:d=2,adelay=1000"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast"])
+        .args(["-c:a", "pcm_s16le", "-ac", "1", "mono.mov"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut e = engine(&dir);
+    eval(&mut e, "m = load(\"mono.mov\")");
+    // A build that never ends is stopped here, long before the time limit of a proxy.
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        stop.cancel();
+    });
+    let req = InspectReq {
+        q: Some("proxy".into()),
+        id: Some("m".into()),
+        ..Default::default()
+    };
+    let r = e.inspect(&req, &cancel);
+    assert!(r.ok && r.text.contains("proxy of 'm' built"), "{}", r.text);
+}

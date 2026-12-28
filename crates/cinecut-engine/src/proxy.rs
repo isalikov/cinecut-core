@@ -122,6 +122,7 @@ impl Engine {
             entries.as_deref(),
             &source_picture(&a),
             display,
+            a.media.audio.as_ref(),
             a.video_duration(),
             &out,
             cancel,

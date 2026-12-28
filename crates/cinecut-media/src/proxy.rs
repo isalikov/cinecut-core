@@ -14,6 +14,7 @@ use crate::process::{self, CancelToken, Limits};
 use crate::render::{SDR709, convert, stretch, tonemap};
 use cinecut_model::entry::Entries;
 use cinecut_model::plan::SourcePicture;
+use cinecut_model::project::AudioInfo;
 use cinecut_model::time::Time;
 use std::ffi::OsString;
 use std::path::Path;
@@ -35,6 +36,17 @@ fn os(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
+/// Bits a second for the sound of a proxy: 192k; mono 2 bits a sample, at most 96k, what a channel
+/// of stereo gets. FFmpeg 9.1's AAC encoder never ends on mono sound that begins after silence at
+/// about 4 bits a sample (192k at 44.1 and 48 kHz, 128k at 32 kHz). Renders are stereo, where it
+/// ends at every rate tried.
+fn sound_rate(sound: Option<&AudioInfo>) -> u32 {
+    match sound {
+        Some(a) if a.channels == 1 => (a.sample_rate * 2).min(96_000),
+        _ => 192_000,
+    }
+}
+
 /// Write the proxy of `src` (display size `display`, converted as `picture` says) to `out`,
 /// through a temporary sibling, so a failed or cancelled build leaves nothing. Its timestamps
 /// count from the source's container start, as source times do (`entries`, `entry::whole`).
@@ -45,6 +57,7 @@ pub fn make_proxy(
     entries: Option<&Entries>,
     picture: &SourcePicture,
     display: (u32, u32),
+    sound: Option<&AudioInfo>,
     duration: Time,
     out: &Path,
     cancel: &CancelToken,
@@ -55,6 +68,7 @@ pub fn make_proxy(
         ));
     }
     let (w, h) = proxy_size(display);
+    let abr = sound_rate(sound).to_string();
     let tmp = out.with_extension("part.mp4");
     let mut args = os(&["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     args.extend(os(&["-protocol_whitelist", "file"]));
@@ -131,7 +145,7 @@ pub fn make_proxy(
         "-c:a",
         "aac",
         "-b:a",
-        "192k",
+        &abr,
         "-movflags",
         "+faststart",
         "-f",
@@ -168,5 +182,21 @@ mod tests {
         assert_eq!(proxy_size((3840, 2160)), (1280, 720));
         assert_eq!(proxy_size((2160, 3840)), (404, 720));
         assert_eq!(proxy_size((1280, 720)), (1280, 720));
+    }
+
+    #[test]
+    fn mono_sound_gets_two_bits_a_sample() {
+        let sound = |sample_rate, channels| AudioInfo {
+            codec: "pcm_s16le".into(),
+            sample_rate,
+            channels,
+            layout: None,
+            duration: None,
+        };
+        let rate = |hz, channels| sound_rate(Some(&sound(hz, channels)));
+        assert_eq!([rate(48_000, 1), rate(96_000, 1)], [96_000, 96_000]);
+        assert_eq!([rate(44_100, 1), rate(8_000, 1)], [88_200, 16_000]);
+        assert_eq!([rate(48_000, 2), rate(32_000, 6)], [192_000, 192_000]);
+        assert_eq!(sound_rate(None), 192_000);
     }
 }
