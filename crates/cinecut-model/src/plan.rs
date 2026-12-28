@@ -1018,6 +1018,8 @@ pub fn clip_alone(
         .collect();
     p.clips.retain(|k, _| keep.contains(k));
     p.assets.retain(|k, _| assets.contains(k.as_str()));
+    // Follows of the sources left out would be follows of nothing (`BAD_FOLLOW`).
+    p.follows.retain(|_, f| assets.contains(f.asset.as_str()));
     p.timeline = Default::default();
     p.sequences.clear();
     p.annotations.clear();

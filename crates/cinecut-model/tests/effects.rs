@@ -3,6 +3,7 @@
 //! the frames of the whole, paint keys, validation and exports of other formats.
 
 use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectPart, EffectUse};
+use cinecut_model::follow::{Follow, FollowBox};
 use cinecut_model::fx::{FxValue, ImageFile, LutFile};
 use cinecut_model::look::{Grade, Look};
 use cinecut_model::plan::{Paint, RenderPlan, Seek, clip_alone, plan};
@@ -1285,6 +1286,16 @@ fn a_clip_alone_is_planned_as_on_its_track_without_the_rest() {
     );
     assert!(alone.overlays.is_empty());
     assert_eq!(paints(&alone)["c2"], whole["c2"]);
+
+    // An object followed in a source the clip does not show does not keep it from being planned.
+    let boxes = vec![FollowBox {
+        at: Time::ZERO,
+        rect: [0.5, 0.5, 0.1, 0.1],
+    }];
+    let range = (Time::ZERO, Time::from_secs(1));
+    let face = Follow::waiting("a", "fp-a", range, boxes);
+    p.follows.insert("face".into(), face);
+    assert_eq!(clip_alone(&p, "c2", false, (5, 20)).as_ref(), Ok(&alone));
 
     let missing = clip_alone(&p, "nope", false, (0, 1)).expect_err("no such clip");
     assert_eq!(missing[0].code, "UNKNOWN_CLIP");
