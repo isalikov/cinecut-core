@@ -105,6 +105,9 @@ fn previews_in_parts_report_every_step_and_keep_their_parts() {
     }
     let dir = common::workdir("progress-parts");
     let mut e = engine(&dir);
+    // At least 4 parts for 16 clips: boundaries chosen by content depend on the path of the
+    // footage, which is another one in every run.
+    e.set_render_input_limit(5);
     film(&mut e, None);
     let (token, heard) = listening();
     let r = export(&mut e, "preview", "preview.mp4", &token);

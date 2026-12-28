@@ -14,6 +14,7 @@ use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
 use cinecut_model::Rate;
+use cinecut_model::plan::cache_parts;
 use serde_json::Value;
 use std::path::Path;
 use std::time::Instant;
@@ -54,25 +55,37 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
     .unwrap();
     // 24 half-second clips, alternating red and blue, each from its own source range (no two
     // parts are the same, so the first preview has nothing to reuse).
-    let mut src = String::from(
-        "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\n",
-    );
-    let mut names = Vec::new();
-    for i in 0..24 {
-        // Starts in tenths of a second: 0.0, 0.2, … 3.2, then 0.2, 0.6, … again per colour.
-        let (asset, from) = (if i % 2 == 0 { "red" } else { "blue" }, (i * 2) % 34);
-        src.push_str(&format!(
-            "c{i} = {asset} | trim({}.{}s, {}.{}s)\n",
-            from / 10,
-            from % 10,
-            (from + 5) / 10,
-            (from + 5) % 10
-        ));
-        names.push(format!("c{i}"));
-    }
-    src.push_str(&format!("timeline({})\n", names.join(", ")));
-    let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
-    assert!(r.ok, "{}", r.text);
+    let film = |c: &str| {
+        let mut src = String::from(
+            "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\n",
+        );
+        let mut names = Vec::new();
+        for i in 0..24 {
+            // Starts in tenths of a second: 0.0, 0.2, … 3.2, then 0.2, 0.6, … again per colour.
+            let (asset, from) = (if i % 2 == 0 { "red" } else { "blue" }, (i * 2) % 34);
+            src.push_str(&format!(
+                "{c}{i} = {asset} | trim({}.{}s, {}.{}s)\n",
+                from / 10,
+                from % 10,
+                (from + 5) / 10,
+                (from + 5) % 10
+            ));
+            names.push(format!("{c}{i}"));
+        }
+        src.push_str(&format!("timeline({})\n", names.join(", ")));
+        src
+    };
+    // Where parts begin is chosen by content: clip names and the path of the footage, which is
+    // another one in every run. About one film in 80 would have fewer than 3 parts; the next
+    // names are taken then.
+    let c = ["c", "d", "e", "f", "g", "h"]
+        .into_iter()
+        .find(|c| {
+            let r = e.eval(&film(c), &EvalOpts::default(), &CancelToken::new());
+            assert!(r.ok, "{}", r.text);
+            cache_parts(e.project(), None, 1000).unwrap().len() >= 3
+        })
+        .expect("a film of 3 parts");
 
     let (first, t1) = preview(&mut e);
     let n = first["parts"].as_u64().unwrap();
@@ -88,7 +101,7 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
 
     // A local edit: c12 becomes shorter. Only the parts around it are rendered again.
     let r = e.eval(
-        "c12 = red | trim(2.5s, 2.8s)",
+        &format!("{c}12 = red | trim(2.5s, 2.8s)"),
         &EvalOpts::default(),
         &CancelToken::new(),
     );
