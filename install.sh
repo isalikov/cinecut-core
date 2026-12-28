@@ -256,10 +256,16 @@ else
 fi
 
 # 2. Cinecut Core ------------------------------------------------------------------------
+skill_url="$RAW/SKILL.md"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ -z "${CINECUT_SRC:-}" ] && [ "${CINECUT_FROM_SOURCE:-}" != 1 ] && install_release; then
   say "installed $bin ($("$bin" --version </dev/null))"
+  # The instructions of the version installed: master's may tell of what it cannot do yet.
+  tag=$("$bin" --version </dev/null | sed -n 's/^cinecut[a-z-]* \([0-9][0-9.]*\)$/v\1/p')
+  if [ -n "$tag" ] && curl -fsIL "${RAW%/master}/$tag/SKILL.md" >/dev/null 2>&1 </dev/null; then
+    skill_url="${RAW%/master}/$tag/SKILL.md"
+  fi
 else
   [ -z "${CINECUT_SRC:-}" ] && [ "${CINECUT_FROM_SOURCE:-}" != 1 ] &&
     say "no release binary for this platform; building from source"
@@ -293,7 +299,7 @@ if [ "${CINECUT_NO_AGENT:-}" != 1 ]; then
       if [ -n "${CINECUT_SRC:-}" ]; then
         cp "$CINECUT_SRC/SKILL.md" "$skill/SKILL.md"
       else
-        curl -fsSL "$RAW/SKILL.md" -o "$skill/SKILL.md"
+        curl -fsSL "$skill_url" -o "$skill/SKILL.md"
       fi
       say "Claude Code: MCP server 'cinecut-core' registered for all projects, skill in $skill"
     else
@@ -326,7 +332,7 @@ else
     args="$args${args:+, }\"$arg\""
   done
   printf '  { "mcpServers": { "cinecut-core": { "command": "%s", "args": [%s] } } }\n' "$bin" "$args"
-  say "or use the CLI: cinecut-core --help. Agent instructions: $RAW/SKILL.md"
+  say "or use the CLI: cinecut-core --help. Agent instructions: $skill_url"
 fi
 have cinecut-core || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut-core' by name"
 }
