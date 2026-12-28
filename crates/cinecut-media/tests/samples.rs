@@ -109,7 +109,13 @@ fn footage(dir: &Path, fps: &str, sr: u32) {
         let mut args = vec!["-f", "lavfi", "-i", &v, "-f", "lavfi", "-i", &a];
         args.extend(["-map", "0:v", "-map", "1:a", "-ac", "2"]);
         args.extend(x264);
-        args.extend(["-c:a", codec, "-strict", "experimental", &out]);
+        args.extend(["-c:a", codec, "-strict", "experimental"]);
+        if codec == "aac" {
+            // Or the encoder of FFmpeg 6 to 8 leaves noise to the decoder (PNS), which makes
+            // other noise of the same level after every seek (-13 dB of difference).
+            args.extend(["-aac_pns", "0"]);
+        }
+        args.push(&out);
         ffmpeg(&args);
     }
     let (v, a, out) = (
