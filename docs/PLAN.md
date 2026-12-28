@@ -1004,6 +1004,27 @@ dropped (the owner, 2026-12-28: not needed).
   - Accept: a client of MCP over stdio sees monotonic progress of an export in parts, of one with
     painted pictures and of a cancelled one; exports are byte-identical with and without a listener;
     overhead under 1 %.
+- [ ] **P14.1b Following an object.** The first item after 0.8.0. Why: hiding a face or a number plate, a
+  label that stays at a person, keeping a subject in the frame of a vertical film. Today the agent
+  watches frames and writes keys by hand, which is slow and drifts between them.
+  - The agent sees a frame and gives a box: where the object is and at what time. The engine follows it
+    from there in both directions, through the source or a range, and gives place and size for every
+    frame with how sure it is. No model is needed for that, and none is pretended: Cinecut does not say
+    what the object is. Where it is lost (covered, out of the frame, a cut) the track says so and ends
+    or waits; it never invents a place. A second box at another time corrects it.
+  - Pure code in `cinecut-perception` (candidates to measure: normalized correlation over a pyramid,
+    optical flow of points with a robust fit, correlation filters), frames decoded small in one pass,
+    kept in the cache by fingerprint, box, time and version; the same numbers on every platform.
+  - Used wherever a value over time is: in effects for `transform(pos, scale)`, `mask`, `blur`,
+    `pixelate` and in drawings, and to move the crop of a clip. Smoothing for the crop, none for a
+    mask. In source time, so that trims, speed, freezes and splits keep it on the object. `watch` draws
+    the box on frames so that the agent can check it.
+  - Accept: synthetic films whose place is known (moving, growing, turning, blurred by motion, noise,
+    light that changes, covered for half a second): within a few percent of the object's size, and lost
+    where it is lost; real footage against boxes set by hand; minutes of 4K in reasonable time
+    (measured); a blurred face covered in every frame of the test film or reported as lost.
+  - Left for a decision of its own: finding faces or people without a box, which needs a named, optional
+    model, as speech has whisper.cpp.
 - [ ] **P14.2 Colour wheels and curves.**
   - `grade()` gains `lift`, `gamma`, `gain` (one number or `(r, g, b)`; ASC CDL is the alternative:
     choose one, say why) and `curve` (points `[(x, y), ...]` of the BT.709 values, monotone cubic so
