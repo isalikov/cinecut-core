@@ -18,7 +18,7 @@ jobs:
         # the newest Ubuntu's, and Homebrew's current one.
         os: [ubuntu-24.04, ubuntu-latest, macos-26]
     # GitHub often has no Apple-silicon machine and cancels the job after 15 minutes: that alone
-    # must not fail a commit. `homebrew-ffmpeg` and `macos-intel` cover the rest of what it checks.
+    # must not fail a commit. `homebrew-ffmpeg` covers its FFmpeg.
     continue-on-error: ${{ matrix.os == 'macos-26' }}
     steps:
       - uses: actions/checkout@v4
@@ -70,18 +70,16 @@ jobs:
         env:
           CINECUT_REQUIRE_FFMPEG: "1"
 
-  macos-intel:
-    # Homebrew has no FFmpeg for Intel Macs: the tests that need none, and the program itself.
-    name: test and build (macOS, Intel, no FFmpeg)
-    runs-on: macos-26-intel
-    timeout-minutes: 40
-    # No build cache: saving it never ended on these machines, with every check already passed.
+  no-ffmpeg:
+    # What a machine without FFmpeg sees: the tests that need none, and messages that say what is missing.
+    name: test without FFmpeg (Linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: '! command -v ffmpeg'
       - run: cargo test --workspace --locked --no-fail-fast
-      - run: cargo build --release --locked
-      - run: ./target/release/cinecut-core spec | head -3
 
   minimum-rust:
     # The version that Cargo.toml, README and install.sh promise is enough to build from source.

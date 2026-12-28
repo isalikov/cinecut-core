@@ -61,11 +61,15 @@ apt_install() {
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" </dev/null >/dev/null
 }
 
+# Whether this Mac has Apple silicon (a shell under Rosetta says x86_64 there too).
+apple_silicon() {
+  [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]
+}
+
 # The release asset name for this machine; fails where no release binary is built.
 target_triple() {
   case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64) echo aarch64-apple-darwin ;;
-  Darwin/x86_64) echo x86_64-apple-darwin ;;
+  Darwin/*) echo aarch64-apple-darwin ;;
   Linux/x86_64) echo x86_64-unknown-linux-musl ;;
   Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
   *) return 1 ;;
@@ -237,8 +241,9 @@ rust_minor() { rustc --version 2>/dev/null | sed -n 's/^rustc 1\.\([0-9][0-9]*\)
 main() {
 os=$(uname -s)
 case "$os" in
-Darwin | Linux) ;;
-*) die "unsupported system '$os' (macOS and Linux are supported; on Windows use WSL)" ;;
+Darwin) apple_silicon || die "Intel Macs are not supported (macOS on Apple silicon and Linux are)" ;;
+Linux) ;;
+*) die "unsupported system '$os' (macOS on Apple silicon and Linux are supported; on Windows use WSL)" ;;
 esac
 
 # 1. FFmpeg ------------------------------------------------------------------------------

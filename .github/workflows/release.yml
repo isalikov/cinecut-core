@@ -15,11 +15,10 @@ permissions:
 
 jobs:
   build:
-    # One job per runner type: macOS builds both of its targets on one runner, because
-    # several macOS jobs at once were repeatedly left without a runner and cancelled. That
-    # runner is Intel: Apple-silicon runners were "not acquired ... even after multiple
-    # attempts" under GitHub's arm64 capacity limits (v0.2.0, v0.3.0); arm64 is cross-compiled
-    # and checked by architecture, and CI runs the tests on Apple silicon.
+    # One job per runner type. The program for macOS is for Apple silicon only, but the machine
+    # that builds it is Intel: Apple-silicon runners were "not acquired ... even after multiple
+    # attempts" under GitHub's arm64 capacity limits (v0.2.0, v0.3.0). It is cross-compiled and
+    # checked by architecture; CI runs the tests on Apple silicon when there is a machine.
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -27,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26-intel, targets: 'x86_64-apple-darwin,aarch64-apple-darwin', native: x86_64-apple-darwin }
+          - { os: macos-26-intel, targets: aarch64-apple-darwin }
           - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl, native: x86_64-unknown-linux-musl, musl: true }
           - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl, native: aarch64-unknown-linux-musl, musl: true }
           - { os: windows-latest, targets: x86_64-pc-windows-msvc, native: x86_64-pc-windows-msvc }
@@ -65,16 +64,15 @@ jobs:
           done
           ls -l dist
       - name: Smoke test
+        if: matrix.native
         shell: bash
         run: |
           dir=dist/cinecut-core-${{ matrix.native }}
           "$dir"/cinecut-core* --version
           "$dir"/cinecut-core* spec time | head -n 1
-      - name: Architectures (macOS)
+      - name: Architecture (macOS)
         if: runner.os == 'macOS'
-        run: |
-          lipo -archs dist/cinecut-core-x86_64-apple-darwin/cinecut-core | grep -qx x86_64
-          lipo -archs dist/cinecut-core-aarch64-apple-darwin/cinecut-core | grep -qx arm64
+        run: lipo -archs dist/cinecut-core-aarch64-apple-darwin/cinecut-core | grep -qx arm64
       - uses: actions/upload-artifact@v4
         with:
           name: cinecut-core-${{ matrix.os }}
