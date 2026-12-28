@@ -925,6 +925,113 @@ transparency from any tool still goes in through `place()`.
     (`PROBE_VERSION` 3). Tests: `cinecut-engine/tests/late_sound.rs` (the third test),
     `cinecut-media` `transcribe.rs` (a region of sound that starts late).
 
+### P14 — What an application needs, and the last roadmap items (opened 2026-12-28)
+
+One item after another, each with its own commit. Every item keeps the goldens of films that do not use
+the new thing, the MCP schema within 1,490 o200k tokens and `SPEC` within 1,700 bytes; no hint, lint or
+text suggests grading or effects. P14.0 is 0.8.0. HDR output is dropped (the owner, 2026-12-28: not needed).
+
+- [ ] **P14.0 Pictures as media, HEIC included.** Why: photos of a phone go into films as clips do,
+  and an iPhone writes HEIC. Today `load()` takes no picture at all; `draw(..., img=image())` takes
+  PNG and JPEG only, refuses a photo stored turned (EXIF orientation, as phones store most of them)
+  and one above 16.8 million pixels (phones make 24 and 48 MP), and asks for an SVG around it.
+  - `photo = load("photo.heic")`: PNG, JPEG, HEIC/HEIF (WebP, TIFF, AVIF if FFmpeg reads them on
+    6.1, 8.0 and 9.1 alike). An asset that is a picture: no length of its own, no sound; `photo |
+    trim(0s, 4s)` or a default length gives it one (decide, say why); then it is a clip like any
+    other on V1, V2..V9 and as an input of effects: transform, crop, grade, fades, transitions,
+    split, `watch`, OTIO and FCPXML. No RATE_CONVERSION, HEAVY_SOURCE or similar for it.
+  - Upright by EXIF/irot/imir (all 8 orientations); colours of the embedded profile (Display P3 on
+    every iPhone) converted to the film's, not taken for sRGB; 10 bits and grey; alpha kept on
+    overlays (a logo is `place(load("logo.png") | trim(..) | transform(..))`); the HDR gain map of
+    iPhone photos is left out. Large pictures are scaled down once to what the film can show (a zoom
+    included) and kept in the cache; never decoded again per frame.
+  - `image()` in drawings takes the same files by the same path (turned, large, HEIC).
+  - What FFmpeg does, measured 28 Dec on pictures `sips` made (tiles of 512, orientations 3, 5, 6,
+    8) and on photos of an iPhone: 9.1 puts the tiles of a HEIC together, turns it and keeps the
+    profile (`-vf` cannot be used in the same command as a tile grid); **8.0.1 lists the tiles and
+    gives, without a word, the first 512x512 tile as the picture; 6.1.1 refuses the file ("moov atom
+    not found")**. So FFmpeg's reading of HEIC is not used. Cinecut reads the container itself
+    (ISO/IEC 23008-12: `meta` with `pitm`, `iinf`, `iloc`, `iref`, `iprp`: `hvcC`, `ispe`, `irot`,
+    `imir`, `clap`, `colr`, `pixi`; the `grid` item; a single `hvc1` item without a grid; alpha by
+    `auxl`), writes the primary picture's tiles as one Annex B stream (each is an IDR) and lets
+    FFmpeg's HEVC decoder, which every version has, give the frames; Rust puts them together, crops
+    to the grid's size and turns. The same bytes on 6.1, 8.0 and 9.1. Strict parsing with limits:
+    sizes, counts and offsets come from an untrusted file (no allocation by a number read; fuzz-like
+    tests of cut and changed files). `sips` and `heif-convert` are only for checking. JPEG (with
+    orientation), PNG (8, 16 bit, alpha), TIFF, WebP and AVIF of one item read right on 6.1.1, 8.0.1
+    and 9.1 alike (PSNR against the source over 40 dB; AVIF with a grid not tried: refuse it if
+    FFmpeg shows one tile).
+  - Tests: small synthetic pictures made by the tests; a HEIC with tiles and one with an orientation
+    cannot be written by FFmpeg: make them once with `sips` from a synthetic picture and keep them
+    in the repository (a few KB).
+  - Accept: real photos of an iPhone (never in the repository) load, stand upright and are within a few
+    levels of ColorSync's conversion; a film of 24 photos with slow zooms exports without decoding a
+    photo more than once per part; films without pictures keep their arguments. SKILL.md, topics,
+    LANGUAGE.md, EFFECTS.md (Ken Burns with a loaded photo), the message of `load()` of a picture
+    (048a34f) replaced.
+- [ ] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
+  They cannot show how far an export is (nothing reports progress today) and no document says which
+  parts of the interface will not change.
+  - Progress. `cinecut-media` reads FFmpeg's `-progress` (a pipe, not stderr text) in the runs of a
+    render; the engine turns it into one number for the whole call (frames of all parts done /
+    planned frames of picture, painted, joined and sound runs weighted by measured cost, never going
+    back, 1.0 only when the output is verified) with the name of the stage. Interfaces: a callback
+    in the engine's API (`Send + Sync`, cheap when absent); MCP `notifications/progress` for a
+    request with `_meta.progressToken`, in both protocol eras as each defines it (read the
+    specification; at most a few a second); CLI: a line on stderr when it is a terminal, nothing
+    otherwise. The same for analysis, transcription, proxies. Cancelling stays as it is. Arguments
+    of FFmpeg change for everyone: part keys must not (leave `-progress` out of `PartCache::key`).
+  - Contract. `docs/API.md`: what is stable (project files, MCP tools with their arguments and
+    `structuredContent` fields, exit codes of the CLI, diagnostics' codes, the engine's public types
+    an embedder uses) and what is not (text of replies, cache layout, crates below the engine); how
+    a change is announced (versions of the project format, a changelog section). A JSON Schema of
+    the project file (`docs/schema/project.schema.json`, all three versions) checked by a test
+    against every example, against projects the tests write, and against broken ones. Tests that
+    fail when a stable field disappears (a recorded list of tools, arguments, reply fields and
+    diagnostic codes).
+  - Accept: a client of MCP over stdio sees monotonic progress of an export in parts, of one with
+    painted pictures and of a cancelled one; exports are byte-identical with and without a listener;
+    overhead under 1 %.
+- [ ] **P14.2 Colour wheels and curves.**
+  - `grade()` gains `lift`, `gamma`, `gain` (one number or `(r, g, b)`; ASC CDL is the alternative:
+    choose one, say why) and `curve` (points `[(x, y), ...]` of the BT.709 values, monotone cubic so
+    that it never overshoots; `curve_r`, `curve_g`, `curve_b` likewise). On clips, overlays, the
+    whole frame and in effects, where they may change over time (this is how grades are keyed today:
+    ROADMAP's "keyframed grades" is done by effects; say so there).
+  - The 33-point table of `bake`: measure its error against the exact arithmetic for steep curves;
+    raise the size or bake one-dimensional curves apart if a pixel can be more than one 8-bit level
+    off. Neutral values leave the table and the arguments of existing films unchanged.
+  - OTIO/FCPXML metadata, `Look::key`, `split`, lint `BAD_GRADE`, project format (version rises only
+    for projects that use them).
+- [ ] **P14.3 Downbeats.**
+  - From the beats already found (D33): the metre (3 or 4 beats) and the phase of the bar, from
+    low-band onsets, level and change of spectrum per beat; none when unclear, never invented, with
+    how sure it is. `bar(x, n)` beside `beat(x, n)`, listed by `inspect q=asset`. Analysis version
+    rises.
+  - Accept: synthetic patterns in 4/4 and 3/4, pick-up bars, tempo 70 to 180, accents on 2 and 4
+    (the usual trap: snare louder than the kick), noise and speech give none. Without licensed music
+    the result on real music is not measured: say so.
+- [ ] **P14.4 Finals that reuse parts.**
+  - A final export after a small edit renders everything again. Previews already reuse
+    content-defined parts (`PartCache`). Measure on the demo film and on a 10 min film of 4K
+    footage: time of a final from scratch, of one after a one-clip edit now, and with cached parts;
+    size of the parts. Then either let finals use the cache (own limit, never the reason for a wrong
+    frame: keys cover arguments, input files and FFmpeg; the joined file verified as now) or write
+    down why not.
+  - Accept: bytes of a final are the same whether its parts came from the cache or not.
+- [ ] **P14.5 Profiling and the decisions left open.**
+  - Where time goes in the usual calls (load, first watch, sheet, preview, final) on 1080p and 4K: a
+    table in docs/VERIFICATION.md, made by a script in `benchmarks/`. Fix what is cheap. Decide with
+    the numbers: native FFmpeg bindings (process start against decode time) and SQLite (time to list
+    and search the caches of 1,000 sources); if not worth it, close both roadmap lines with the
+    measurement.
+- [ ] **P14.6 Small things found by the check of the documents.**
+  - MCP tools ignore arguments they do not know (`watch {"target":"a","sampling":"shots"}` answers
+    as if it were not there). An agent that mistypes an argument gets a wrong answer without a word:
+    refuse, or say in the reply which argument was ignored and which exist. All five tools; clients
+    that add keys of their own (`_meta` is outside `arguments`) checked first.
+  - INFO LETTERBOX says "with black bars" also when an effect on the clip fills the frame.
+
 ---
 
 ## 3. Definition of done (every item)
