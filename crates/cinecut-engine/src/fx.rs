@@ -104,9 +104,27 @@ pub fn read_picture(
     backend: Option<&cinecut_media::Backend>,
     cancel: &cinecut_media::CancelToken,
 ) -> Result<ImageFile, String> {
+    let p = fs.input(base, path)?;
+    if !cinecut_media::still::is_still(&p) {
+        return Err(format!(
+            "'{path}' is not a picture drawings show ({})",
+            cinecut_media::still::STILL_EXTENSIONS
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let plain = read_image(fs, base, path);
+    let as_it_is = ["png", "jpg", "jpeg"].contains(&extension(&p).as_str());
     let Some(backend) = backend else {
-        return plain;
+        return if as_it_is {
+            plain
+        } else {
+            Err(format!(
+                "'{path}': without FFmpeg drawings show only PNG and JPEG pictures (.png, .jpg or .jpeg)"
+            ))
+        };
     };
     if let Ok(f) = &plain {
         return match cinecut_media::still::info(backend, Path::new(&f.path), cancel) {
@@ -119,17 +137,6 @@ pub fn read_picture(
             _ => plain,
         };
     }
-    let p = fs.input(base, path)?;
-    if !cinecut_media::still::is_still(&p) {
-        return Err(format!(
-            "'{path}' is not a picture drawings show ({})",
-            cinecut_media::still::STILL_EXTENSIONS
-                .iter()
-                .map(|e| format!(".{e}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
     match cinecut_media::still::info(backend, &p, cancel) {
         Ok(info) => Ok(ImageFile {
             fingerprint: probe::fingerprint(&p).map_err(|e| e.to_string())?,
@@ -139,7 +146,7 @@ pub fn read_picture(
             prepared: false,
         }),
         // A PNG or JPEG file that cannot be read either: what drawings found wrong with it.
-        Err(_) if ["png", "jpg", "jpeg"].contains(&extension(&p).as_str()) => plain,
+        Err(_) if as_it_is => plain,
         Err(e) => Err(format!("'{path}': {e}")),
     }
 }

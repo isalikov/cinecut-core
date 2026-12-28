@@ -1572,10 +1572,10 @@ fn build(
             };
             (format!("{fit}{colours}"), String::new(), String::new())
         };
-        let mut c = match painted {
+        let mut c = match (painted, still) {
             // A picture: cropped and converted once; scaled once too, unless keys change its
             // size, which they do on each of its frames.
-            None if let Some(st) = still => {
+            (None, Some(st)) => {
                 let (px, py, pw, ph) = still_crop((cx, cy, cw, ch), st.upright, st.size);
                 let crop = format!("[{k}:v:0]crop={pw}:{ph}:{px}:{py},");
                 if o.keys.scale.is_empty() {
@@ -1592,14 +1592,14 @@ fn build(
                     )
                 }
             }
-            None => format!(
+            (None, None) => format!(
                 "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{before}{early}{scale}:flags=bicubic{conv},{after}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
                 timed(plan, o.speed, o.pace.as_deref(), lead),
                 stretch(&o.picture),
             ),
             // The painted picture has the frame's size and is converted; only a drawing
             // without effects keeps its crop (in the picture's pixels) and look here.
-            Some(_) => {
+            (Some(_), _) => {
                 let crop = match o.transform.rect((w, h), (w, h)) {
                     Some(q) if o.transform.crop != [0.0; 4] => {
                         let (x, y, cw, ch) = q.crop;

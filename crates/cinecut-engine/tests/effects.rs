@@ -5,7 +5,7 @@
 mod common;
 
 use cinecut_engine::fs::FsPolicy;
-use cinecut_engine::fx::{MAX_IMAGE_FILE, Shelf, read_image, read_text};
+use cinecut_engine::fx::{MAX_IMAGE_FILE, Shelf, read_image, read_picture, read_text};
 use cinecut_engine::{Config, Engine, InspectReq, Reply};
 use cinecut_lang::fx::{Bound, Effect, Files, Stage};
 use cinecut_media::CancelToken;
@@ -100,6 +100,18 @@ fn pictures_are_png_or_jpeg_within_limits_that_name_themselves() {
     assert_eq!(
         err(read_image(&fs, &dir, "logo.gif")),
         "'logo.gif' is not a PNG or JPEG picture (.png, .jpg or .jpeg)"
+    );
+    // Without FFmpeg: PNG and JPEG still, and a refusal says what is missing.
+    let without = |file: &str| read_picture(&fs, &dir, file, None, &CancelToken::new());
+    assert_eq!(without("red.png").expect("a picture"), red);
+    assert!(
+        err(without("logo.gif"))
+            .starts_with("'logo.gif' is not a picture drawings show (.png, .jpg, .jpeg, .heic")
+    );
+    std::fs::write(dir.join("photo.heic"), b"a photo").expect("heic");
+    assert_eq!(
+        err(without("photo.heic")),
+        "'photo.heic': without FFmpeg drawings show only PNG and JPEG pictures (.png, .jpg or .jpeg)"
     );
     std::fs::write(dir.join("fake.png"), b"not a picture at all").expect("fake");
     assert!(err(read_image(&fs, &dir, "fake.png")).starts_with("'fake.png': not a PNG or JPEG"));
