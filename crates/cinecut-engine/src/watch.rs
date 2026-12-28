@@ -168,17 +168,19 @@ struct Shot {
     meta: Value,
 }
 
-/// Frame-cache key of frames read from a proxy (`decode::Look::key` is 0 or a hash).
-const PROXY_FRAMES: u64 = 1;
+/// Frame-cache key of frames read from a proxy (`decode::Look::key` is 0 or a hash). 1 and 2 were
+/// those of frames converted without exact rounding (`source_frames`).
+const PROXY_FRAMES: u64 = 3;
 /// The look key of frames of the proxy of a source whose time base is coarse, found on the
 /// proxy's clock (D58).
-const PROXY_FRAMES_ON_CLOCK: u64 = 2;
+const PROXY_FRAMES_ON_CLOCK: u64 = 4;
 
 /// The frame-cache key of frames of a source converted with look key `k`, read from half a
 /// second before each time or as its entries say (`reading`, D57): frames kept before were read
 /// from the time itself, which in MPEG-TS and fragmented MP4 can land after the frame, and those
 /// of Ogg kept before its amendment a second early. Frames of a source whose time base is coarse
-/// are found on its clock (D58): those kept before may be a frame off.
+/// are found on its clock (D58): those kept before may be a frame off. `reads-3`: converted to RGB
+/// with exact rounding; those kept before are up to 8 levels off, most of them too dark.
 fn source_frames(k: u64, reading: u32, on_clock: bool) -> u64 {
     // Sources whose reading did not change keep their keys.
     let entered = match reading {
@@ -187,8 +189,8 @@ fn source_frames(k: u64, reading: u32, on_clock: bool) -> u64 {
         n => format!("true-{n}"),
     };
     match on_clock {
-        false => fnv1a64(format!("reads-2:{k}:{entered}").as_bytes()),
-        true => fnv1a64(format!("reads-2:{k}:{entered}:clock").as_bytes()),
+        false => fnv1a64(format!("reads-3:{k}:{entered}").as_bytes()),
+        true => fnv1a64(format!("reads-3:{k}:{entered}:clock").as_bytes()),
     }
 }
 
@@ -1958,9 +1960,10 @@ mod tests {
 
     #[test]
     fn kept_frames_are_read_again_only_where_reading_changed() {
-        // The keys D57 and D58 gave frames of sources sought and read through entries.
+        // The keys of frames of sources sought and read through entries (D57, D58), converted with
+        // exact rounding.
         for (clock, tail) in [(false, ""), (true, ":clock")] {
-            let key = |entered: &str| fnv1a64(format!("reads-2:7:{entered}{tail}").as_bytes());
+            let key = |entered: &str| fnv1a64(format!("reads-3:7:{entered}{tail}").as_bytes());
             assert_eq!(source_frames(7, 0, clock), key("false"));
             assert_eq!(source_frames(7, 1, clock), key("true"));
             assert_ne!(source_frames(7, 2, clock), key("true"));

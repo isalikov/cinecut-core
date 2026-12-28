@@ -24,6 +24,7 @@ Replies now follow two rules: data is always an object, and times are seconds (e
 
 ### Fixed
 
+- Frames `watch` shows have the exact colours of their source: they were up to 3 levels of 255 too dark in greys and up to 8 off in colours. Films were always exact.
 - The info `LETTERBOX` said "with black bars" also where an effect or a zoom on the clip may fill the frame; there it now says so.
 
 ## 0.9.1 — a fix for watching single clips

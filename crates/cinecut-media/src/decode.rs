@@ -89,10 +89,11 @@ impl Look {
         }
     }
 
-    /// Scale to exactly `w` x `h` and convert to packed RGB.
+    /// Scale to exactly `w` x `h` and convert to packed RGB. Without the two flags the converter
+    /// rounds down and halves the chroma: up to 3 levels of 255 too dark in greys, 8 in colours.
     fn filter(&self, w: u32, h: u32) -> String {
         format!(
-            "scale={w}:{h}:flags=bicubic{},{}format=rgb24",
+            "scale={w}:{h}:flags=bicubic+accurate_rnd+full_chroma_int{},{}format=rgb24",
             self.scale, self.then
         )
     }

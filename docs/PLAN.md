@@ -1105,7 +1105,7 @@ dropped (the owner, 2026-12-28: not needed).
     the numbers: native FFmpeg bindings (process start against decode time) and SQLite (time to list
     and search the caches of 1,000 sources); if not worth it, close both roadmap lines with the
     measurement.
-- [ ] **P14.6 Small things found by the check of the documents.**
+- [x] **P14.6 Small things found by the check of the documents.**
   - [x] MCP tools ignore arguments they do not know (`watch {"target":"a","sampling":"shots"}` answers
     as if it were not there). An agent that mistypes an argument gets a wrong answer without a word:
     refuse, or say in the reply which argument was ignored and which exist. All five tools; clients
@@ -1114,9 +1114,9 @@ dropped (the owner, 2026-12-28: not needed).
     a command does not use.
   - [x] INFO LETTERBOX says "with black bars" also when an effect on the clip fills the frame. Done:
     with effects, a transform or zoom keys it says "unless its effects or zoom fill the frame".
-  - Frames read for `watch` are 1 to 3 levels of 255 too dark on every FFmpeg version: `decode.rs`
-    converts YUV to `rgb24` without `accurate_rnd+full_chroma_int` (exact with them). Films are
-    exact. Needs a new key of kept frames. After 0.8.0.
+  - [x] Frames read for `watch` were 1 to 3 levels of 255 too dark on every FFmpeg version (films are
+    exact). Done: `decode.rs` converts with `accurate_rnd+full_chroma_int`; measured on known colours,
+    off by up to 8 levels before, by rounding only now, for some 10 to 40 % more CPU of the decode. New keys of kept frames.
 - [ ] **P14.7 FFmpeg's threads and the turn of 4K footage.** Found while following objects (D67).
   It concerns every decode of 4K footage (proxies, analysis, renders, follows), so it is an item of
   its own.
