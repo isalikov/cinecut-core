@@ -152,8 +152,9 @@ install_release() {
     die "the release has $asset but no SHA256SUMS"
   want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
   got=$(sha256 "$tmp/$asset")
-  [ -n "$want" ] && [ "$want" = "$got" ] ||
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
     die "checksum mismatch for $asset (SHA256SUMS: '$want', downloaded: '$got'); nothing installed"
+  fi
   # Called as a condition, so `set -e` does not apply here: every step checks itself.
   tar -xzf "$tmp/$asset" -C "$tmp" || die "cannot unpack $asset"
   dir="$HOME/.local/bin"
