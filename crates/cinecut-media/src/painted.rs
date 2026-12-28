@@ -660,21 +660,9 @@ fn full((w, h): (u32, u32)) -> Rect {
 /// Where the V1 graph puts a source of display size `src` in a `frame`: fitted inside
 /// (`scale` with `force_original_aspect_ratio=decrease`, sizes rounded to nearest), centred by
 /// `pad`, which keeps position and size on the chroma grid of 4:2:0 footage.
-pub(crate) fn fitted((iw, ih): (u32, u32), (w, h): (u32, u32)) -> Rect {
-    if iw == 0 || ih == 0 {
-        return full((w, h));
-    }
-    let rescale = |a: u32, b: u32, c: u32| {
-        ((u64::from(a) * u64::from(b) + u64::from(c) / 2) / u64::from(c)) as u32
-    };
-    let sw = rescale(h, iw, ih).min(w);
-    let sh = rescale(w, ih, iw).min(h);
-    Rect {
-        x: ((w - sw) / 2) & !1,
-        y: ((h - sh) / 2) & !1,
-        w: sw & !1,
-        h: sh & !1,
-    }
+pub(crate) fn fitted(src: (u32, u32), frame: (u32, u32)) -> Rect {
+    let (x, y, w, h) = cinecut_model::plan::fitted(src, frame);
+    Rect { x, y, w, h }
 }
 
 /// The overlay's source as its picture before effects: cropped and fitted into the frame

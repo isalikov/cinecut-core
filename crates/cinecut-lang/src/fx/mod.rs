@@ -313,6 +313,9 @@ pub enum Kind {
     Font,
     /// A clip the effect shows as a layer (a parameter written as a layer); never a value.
     Clip,
+    /// An object followed through the clip's source (a parameter read with members, `obj.x`);
+    /// read only by its members.
+    Follow,
 }
 
 /// A parameter of an effect.
@@ -511,6 +514,18 @@ impl Effect {
                         ),
                     ));
                 }
+                Some(FxValue::Follow(f)) if fx.kinds[i] != Some(Kind::Follow) => {
+                    return Err(call(
+                        Some(&p.name),
+                        format!(
+                            "{} takes {}, got follow '{}': a follow goes to a parameter the effect reads by members, as {}.x",
+                            p.name,
+                            fx.kinds[i].map_or("a value", value::a),
+                            f.name,
+                            p.name
+                        ),
+                    ));
+                }
                 _ => {}
             }
             let v = match (args.get(&p.name), &fx.defaults[i]) {
@@ -562,6 +577,7 @@ fn kind_of(v: &FxValue) -> &'static str {
         FxValue::Image(_) => "an image",
         FxValue::Font(_) => "a font",
         FxValue::Clip(_) => "a clip",
+        FxValue::Follow(_) => "a follow",
     }
 }
 

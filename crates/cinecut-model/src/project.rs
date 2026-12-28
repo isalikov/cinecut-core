@@ -30,6 +30,10 @@
 //! Pictures (`Asset::picture`): a photo or a logo loaded as a source. It has no length of its
 //! own: a clip of it lasts as long as its source range says, [`PICTURE_LENGTH`] when nothing
 //! trims it. A project with a picture is version 4, which 0.7.0 refuses.
+//!
+//! Following an object (`follow`): a project keeps every object followed with its places, so
+//! that a film renders the same later and elsewhere. A project with one is version 5, which 0.8.0
+//! refuses.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::pace::{Freeze, Pace, SpeedKey};
@@ -41,8 +45,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// The newest format version this build reads and writes. Version 1 is a project without
 /// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
-/// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture.
-pub const PROJECT_VERSION: u32 = 4;
+/// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture (0.8.0);
+/// version 5 has an object followed.
+pub const PROJECT_VERSION: u32 = 5;
 
 /// The length of a clip of a picture that nothing trims: the asset's `media.duration`. A picture
 /// has no length of its own; 5 s is about as long as a photo holds the eye in a slideshow.
@@ -79,6 +84,10 @@ pub struct Project {
     /// Re-defining one changes every use, like a sequence.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub effects: BTreeMap<String, EffectDef>,
+    /// Objects followed through their sources, by name, with their places (omitted when there
+    /// are none). Effects read them by name, so following again changes every use.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follows: BTreeMap<String, crate::follow::Follow>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -1415,6 +1424,7 @@ impl Project {
             markers: Vec::new(),
             sequences: BTreeMap::new(),
             effects: BTreeMap::new(),
+            follows: BTreeMap::new(),
             values: BTreeMap::new(),
             anchors: BTreeMap::new(),
             counters: Counters::default(),
@@ -1592,10 +1602,11 @@ impl Project {
     }
 
     /// The project with its edit cleared — clips, tracks, titles, subtitles, markers,
-    /// sequences, effects, drawings, script values, lint policy, loudness target and frame
-    /// look — keeping its name, frame rate, size, sample rate, imported assets and annotations:
-    /// what a script that builds the whole edit starts from, so running it again gives the same
-    /// project (drawings are numbered from `d1` again).
+    /// sequences, effects, drawings, follows, script values, lint policy, loudness target and
+    /// frame look — keeping its name, frame rate, size, sample rate, imported assets and
+    /// annotations: what a script that builds the whole edit starts from, so running it again
+    /// gives the same project (drawings are numbered from `d1` again; the engine gives an
+    /// unchanged follow its places from before).
     pub fn without_edit(&self) -> Project {
         let mut p = self.clone();
         p.clips.clear();
@@ -1605,6 +1616,7 @@ impl Project {
         p.markers.clear();
         p.sequences.clear();
         p.effects.clear();
+        p.follows.clear();
         p.assets.retain(|_, a| !a.is_drawn());
         p.counters.drawing = 0;
         p.values.clear();
@@ -1794,11 +1806,14 @@ impl Project {
         Some((v.display_width, v.display_height))
     }
 
-    /// The format version the project is written with: 4 when it has a picture; 3 when a clip
-    /// has speed keys or freezes, or an effect shows other clips or draws a transition; 2 when it
-    /// has a drawing or an effect, otherwise 1, so files without them stay byte for byte what
-    /// 0.5.0, 0.6.0 and 0.7.0 wrote.
+    /// The format version the project is written with: 5 when it follows an object; 4 when it
+    /// has a picture; 3 when a clip has speed keys or freezes, or an effect shows other clips or
+    /// draws a transition; 2 when it has a drawing or an effect, otherwise 1, so files without
+    /// them stay byte for byte what 0.5.0 to 0.8.0 wrote.
     pub fn format_version(&self) -> u32 {
+        if !self.follows.is_empty() {
+            return 5;
+        }
         if self.assets.values().any(Asset::is_picture) {
             return 4;
         }
@@ -2331,21 +2346,40 @@ impl Project {
         serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
     }
 
-    /// Reads versions 1 to 4; `version` is then the one the content needs.
+    /// Reads versions 1 to 5; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
-        let mut p: Project =
-            serde_json::from_str(text).map_err(|e| format!("invalid project file: {e}"))?;
-        if p.format != PROJECT_FORMAT {
-            return Err(format!("not a cinecut project (format '{}')", p.format));
+        /// What says whether this build can read the file at all.
+        #[derive(Deserialize)]
+        struct Head {
+            format: String,
+            version: u32,
         }
-        if p.version > PROJECT_VERSION {
-            return Err(format!(
-                "project format version {} is newer than this build supports ({PROJECT_VERSION})",
-                p.version
-            ));
-        }
+        let readable = |format: &str, version: u32| {
+            if format != PROJECT_FORMAT {
+                return Err(format!("not a cinecut project (format '{format}')"));
+            }
+            if version > PROJECT_VERSION {
+                return Err(format!(
+                    "project format version {version} is newer than this build supports ({PROJECT_VERSION})"
+                ));
+            }
+            Ok(())
+        };
+        let mut p: Project = serde_json::from_str(text).map_err(|e| {
+            // A newer version may hold what this build has no name for: say that it is newer.
+            (serde_json::from_str::<Head>(text).ok())
+                .and_then(|h| readable(&h.format, h.version).err())
+                .unwrap_or_else(|| format!("invalid project file: {e}"))
+        })?;
+        readable(&p.format, p.version)?;
         if p.timeline.tracks.first().map(|t| t.kind) != Some(TrackKind::Video) {
             return Err("invalid project file: the first track must be the video track V1".into());
+        }
+        // Places are checked as they are read (`Places::unpack`), the rest of a follow here.
+        for (name, f) in &p.follows {
+            if let Some(why) = f.problem() {
+                return Err(format!("invalid project file: follow '{name}': {why}"));
+            }
         }
         p.version = p.format_version();
         Ok(p)

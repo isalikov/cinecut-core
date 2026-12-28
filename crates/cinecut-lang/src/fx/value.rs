@@ -2,6 +2,7 @@
 //! image, font. Cheap to clone: texts and lists are shared.
 
 use super::{Kind, font_ref, image_ref};
+use cinecut_model::follow::FramePlaces;
 use cinecut_model::fx::{FxValue, ImageFile};
 use cinecut_model::text::FontFile;
 use std::sync::Arc;
@@ -19,6 +20,8 @@ pub(crate) enum V {
     List(Arc<[V]>),
     Image(Arc<ImageFile>),
     Font(Arc<FontFile>),
+    /// Where a followed object is at each frame of the effect; read only by members.
+    Follow(Arc<FramePlaces>),
 }
 
 impl V {
@@ -30,6 +33,7 @@ impl V {
             V::List(_) => Kind::List,
             V::Image(_) => Kind::Image,
             V::Font(_) => Kind::Font,
+            V::Follow(_) => Kind::Follow,
         }
     }
 
@@ -67,6 +71,11 @@ impl V {
             FxValue::Font(f) => V::Font(Arc::new(f.clone())),
             // A clip is shown as a layer, never computed with (`Kind::Clip`).
             FxValue::Clip(id) => return Err(format!("clip '{id}' is not a value")),
+            // Its places for the frames of the clip it is used on, when known.
+            FxValue::Follow(f) => match &f.places {
+                Some(p) => V::Follow(p.clone()),
+                None => return Err(format!("follow '{}' has no places for this clip", f.name)),
+            },
         })
     }
 
@@ -82,6 +91,7 @@ impl V {
             V::List(_) => {
                 return Err("a list has no text: join(list, sep) makes one".into());
             }
+            V::Follow(_) => return Err(FOLLOW_READ.into()),
         })
     }
 }
@@ -96,8 +106,13 @@ pub(crate) fn a(kind: Kind) -> &'static str {
         Kind::Image => "an image",
         Kind::Font => "a font",
         Kind::Clip => "a clip",
+        Kind::Follow => "a follow",
     }
 }
+
+/// How a follow is read.
+pub(crate) const FOLLOW_READ: &str =
+    "a follow is read by its members: .x .y (the centre), .w .h (the size), .seen";
 
 /// A number as text: at most 4 decimals, no trailing zeros, no exponent, never "-0".
 pub(crate) fn num_text(x: f64) -> String {

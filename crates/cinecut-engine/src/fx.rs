@@ -708,16 +708,35 @@ impl Engine {
             }
         };
         if let Some(id) = req.id.as_deref() {
+            if let (None, Some(f)) = (p.effects.get(id), p.follows.get(id)) {
+                let mut t = crate::follow::lines(&p, id, f).join("\n");
+                let boxes: Vec<String> = (f.boxes.iter())
+                    .map(|b| {
+                        let [x, y, w, h] = b.rect.map(|v| v.to_string());
+                        format!("{} ({x}, {y}, {w}, {h})", b.at.short())
+                    })
+                    .collect();
+                t.push_str(&format!("\nboxes: {}", boxes.join("; ")));
+                return Reply::ok(t).with_data(crate::follow::data(id, f));
+            }
             let Some(def) = p.effects.get(id) else {
-                let known: Vec<&str> = p.effects.keys().map(String::as_str).collect();
-                return Reply::err(format!(
-                    "ERR no effect '{id}' (effects: {})",
-                    if known.is_empty() {
-                        "none".into()
+                let list = |keys: Vec<&String>| {
+                    let names: Vec<&str> = keys.into_iter().map(String::as_str).collect();
+                    if names.is_empty() {
+                        "none".to_string()
                     } else {
-                        known.join(", ")
+                        names.join(", ")
                     }
-                ));
+                };
+                let effects = list(p.effects.keys().collect());
+                return Reply::err(if p.follows.is_empty() {
+                    format!("ERR no effect '{id}' (effects: {effects})")
+                } else {
+                    format!(
+                        "ERR no effect or follow '{id}' (effects: {effects}; follows: {})",
+                        list(p.follows.keys().collect())
+                    )
+                });
             };
             let fx = self.compiled.effect(def);
             let (clips, drawings, transitions) = uses(id);
@@ -780,6 +799,20 @@ impl Engine {
         if !p.effects.is_empty() {
             t.push_str("\n(id=NAME shows a definition's source)");
         }
-        Reply::ok(t)
+        if p.follows.is_empty() {
+            return Reply::ok(t);
+        }
+        t.push_str(&format!("\nfollows: {}", p.follows.len()));
+        for (name, f) in &p.follows {
+            for (i, l) in crate::follow::lines(&p, name, f).iter().enumerate() {
+                t.push_str(if i == 0 { "\n" } else { "\n  " });
+                t.push_str(l);
+            }
+        }
+        t.push_str("\n(id=NAME shows a follow's boxes)");
+        let data: Vec<serde_json::Value> = (p.follows.iter())
+            .map(|(name, f)| crate::follow::data(name, f))
+            .collect();
+        Reply::ok(t).with_data(json!({ "follows": data }))
     }
 }

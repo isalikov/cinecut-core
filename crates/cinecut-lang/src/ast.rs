@@ -160,6 +160,11 @@ pub enum ExprKind {
     Str(String),
     Bool(bool),
     Ident(String),
+    /// `name.field`: a member of a follow (only inside effects).
+    Member {
+        name: String,
+        field: String,
+    },
     List(Vec<Expr>),
     Call(Call),
     /// `base | op(args)`

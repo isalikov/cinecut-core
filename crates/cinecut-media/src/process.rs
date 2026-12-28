@@ -139,14 +139,67 @@ pub fn run_stream(
     on_chunk: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Finished, MediaError> {
     stream(
-        program, args, None, limits, cancel, chunk, keep, on_chunk, true,
+        program, args, None, limits, cancel, chunk, keep, on_chunk, true, None,
     )
+}
+
+/// `run_stream` whose pieces are frames, each given with the stderr line `keep` selected for it
+/// (an FFmpeg graph ending in `showinfo` logs each frame before writing it, so the line of the
+/// n-th piece is the n-th line selected). A piece whose line does not come within the limit is
+/// an error.
+pub fn run_frames(
+    program: &Path,
+    args: &[OsString],
+    limits: Limits,
+    cancel: &CancelToken,
+    frame: usize,
+    keep: fn(&str) -> Option<String>,
+    on_frame: &mut dyn FnMut(&[u8], &str) -> bool,
+) -> Result<Finished, MediaError> {
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut unpaired = false;
+    let mut paired = |b: &[u8]| -> bool {
+        let deadline = Instant::now() + limits.timeout;
+        while !cancel.is_cancelled() && Instant::now() < deadline {
+            match rx.recv_timeout(POLL) {
+                Ok(line) => return on_frame(b, &line),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        unpaired = !cancel.is_cancelled();
+        false
+    };
+    let fin = stream(
+        program,
+        args,
+        None,
+        limits,
+        cancel,
+        frame,
+        keep,
+        &mut paired,
+        true,
+        Some(tx),
+    )?;
+    if unpaired {
+        return Err(MediaError::Failed {
+            what: "reading frames".into(),
+            code: None,
+            stderr: format!("a frame came without its line\n{}", fin.stderr_tail),
+        });
+    }
+    Ok(fin)
 }
 
 /// With `moving` the limit counts from the last piece of output (`run_stream`: what it reads is
 /// the work); otherwise from the start (`run`, `run_counted`, whose output says nothing of how
-/// far the work is, or only with a listener, D64).
-#[allow(clippy::too_many_arguments, reason = "`run_stream` plus the lock")]
+/// far the work is, or only with a listener, D64). `live` gets each line `keep` selects as it
+/// comes (`run_frames`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "`run_stream` plus the lock and the lines as they come"
+)]
 fn stream(
     program: &Path,
     args: &[OsString],
@@ -157,6 +210,7 @@ fn stream(
     keep: fn(&str) -> Option<String>,
     on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     moving: bool,
+    live: Option<mpsc::Sender<String>>,
 ) -> Result<Finished, MediaError> {
     let stdin = held.map_or_else(|| Ok(Stdio::null()), ModelLock::stdin)?;
     let mut cmd = Command::new(program);
@@ -190,10 +244,13 @@ fn stream(
         let mut kept = Vec::new();
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            if kept.len() < MAX_KEPT_LINES
-                && let Some(k) = keep(&line)
-            {
-                kept.push(k);
+            if let Some(k) = keep(&line) {
+                if let Some(tx) = &live {
+                    // The frames' lines go to the caller as they come, not into `kept`.
+                    let _ = tx.send(k);
+                } else if kept.len() < MAX_KEPT_LINES {
+                    kept.push(k);
+                }
             }
             if tail.len() == TAIL_LINES {
                 tail.pop_front();
@@ -388,6 +445,7 @@ pub fn run_counted(
             true
         },
         false,
+        None,
     )?;
     Ok((Vec::new(), fin))
 }
@@ -431,6 +489,7 @@ fn collect(
             true
         },
         false,
+        None,
     )?;
     if too_large {
         return Err(MediaError::TooLarge(format!("output exceeded {max} bytes")));

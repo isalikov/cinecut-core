@@ -1,8 +1,8 @@
 # Cine-Pipe v0.1 — GBNF grammar (llama.cpp / XGrammar / vLLM constrained decoding)
 # Mirrors crates/cinecut-lang/src/parser.rs. Pipe continuation lines start with optional
-# whitespace followed by "|". Comparisons, and, or, not exist only inside effect definitions
-# (fx-* rules); the words and, or, not need spaces around them here (the parser also takes
-# "(a)or(b)" and "not(x)").
+# whitespace followed by "|". Comparisons, and, or, not and members (obj.x) exist only inside
+# effect definitions (fx-* rules); the words and, or, not need spaces around them here (the
+# parser also takes "(a)or(b)" and "not(x)").
 
 root      ::= (ws-nl stmt ws comment? nl)* ws-nl
 stmt      ::= effect | ident ws "=" ws expr | expr
@@ -39,7 +39,9 @@ fx-cmp    ::= fx-sum (ws ("<" | "<=" | ">" | ">=" | "==" | "!=") ws fx-sum)?
 fx-sum    ::= fx-term (ws ("+" | "-") ws fx-term)*
 fx-term   ::= fx-unary (ws ("*" | "/") ws fx-unary)*
 fx-unary  ::= ("-" | "+") ws fx-unary | fx-atom
-fx-atom   ::= clock | number | string | "true" | "false" | fx-call | ident | fx-list | fx-tuple
+fx-atom   ::= clock | number | string | "true" | "false" | fx-call | fx-member | ident | fx-list | fx-tuple
+# A member of a parameter given a follow: obj.x, obj.y, obj.w, obj.h, obj.seen.
+fx-member ::= ident "." ident
 fx-call   ::= ident ws fx-args
 fx-args   ::= "(" ws-in (fx-arg (ws-in "," ws-in fx-arg)* (ws-in ",")?)? ws-in ")"
 fx-arg    ::= (ident ws "=" ws)? fx-expr

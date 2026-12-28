@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 struct FakeHost {
     imports: usize,
     analyzed: bool,
+    /// Follows run.
+    follows: usize,
 }
 
 impl FakeHost {
@@ -20,6 +22,7 @@ impl FakeHost {
         FakeHost {
             imports: 0,
             analyzed: true,
+            follows: 0,
         }
     }
 }
@@ -193,6 +196,58 @@ impl Host for FakeHost {
             }
         }
         Ok(())
+    }
+
+    /// Frames at 30 fps; the object moves right by 0.03 a second from 0.2, half the height
+    /// down; it is lost from 5 to 5.6 s, and looks less like the box from 8 to 8.5 s.
+    fn follow(
+        &mut self,
+        _name: &str,
+        asset: &Asset,
+        from: Time,
+        to: Time,
+        boxes: &[cinecut_model::follow::FollowBox],
+    ) -> Result<cinecut_model::follow::Follow, String> {
+        use cinecut_model::follow::{Follow, Places, PlacesData, Seen};
+        if let Some(b) = boxes.iter().find(|b| b.rect[2] < 0.01) {
+            return Err(format!("the box at {} is too small to follow", b.at));
+        }
+        self.follows += 1;
+        let fps = Rate::fps(30);
+        let first = fps.time_to_frames_floor(from);
+        let times: Vec<Time> = (first..)
+            .map(|k| fps.frames_to_time(k))
+            .take_while(|t| *t < to)
+            .collect();
+        let secs = |t: &Time| t.as_secs_f64();
+        let seen = (times.iter())
+            .map(|t| match secs(t) {
+                s if (5.0..5.6).contains(&s) => Seen::Lost,
+                s => Seen::place(0.2 + 0.03 * s, 0.5, 0.1, 0.2),
+            })
+            .collect();
+        let next = fps.frames_to_time(first + times.len() as i64);
+        let check = [(Time::from_secs(8), Time::from_millis(8500))]
+            .into_iter()
+            .filter(|(a, b)| *a >= from && *b <= to)
+            .collect();
+        Ok(Follow {
+            asset: asset.id.clone(),
+            fingerprint: asset.fingerprint.clone(),
+            from,
+            to,
+            boxes: boxes.to_vec(),
+            size: 640,
+            version: 1,
+            check,
+            disagree: Vec::new(),
+            places: Places::new(PlacesData {
+                times,
+                seen,
+                starts: first == 0,
+                next: (next < asset.media.duration).then_some(next),
+            })?,
+        })
     }
 
     fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
@@ -387,6 +442,7 @@ fn shots_select_indexed_ranges() {
     let mut host = FakeHost {
         imports: 0,
         analyzed: false,
+        follows: 0,
     };
     let err = eval_source(
         &Project::new("t"),
@@ -2635,7 +2691,7 @@ fn effects_named_like_operations_on_pixels_still_work() {
         ),
         (
             "talk = load(\"talk.mp4\")\nx = talk | vignette()",
-            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects",
+            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth",
         ),
     ] {
         assert_eq!(first_err(src), want, "{src}");
@@ -3049,3 +3105,5 @@ fixed = place(bar(dur=dur()), at=0s, track="V4")
         "{e}"
     );
 }
+
+mod follow;

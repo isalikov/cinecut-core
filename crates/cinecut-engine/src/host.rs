@@ -6,11 +6,13 @@ use crate::fx::{self, Shelf};
 use cinecut_lang::TextFile;
 use cinecut_lang::fx::{Bound, FxError};
 use cinecut_media::{Backend, CancelToken, probe};
+use cinecut_model::follow::{Follow, FollowBox};
 use cinecut_model::fx::ImageFile;
 use cinecut_model::project::Asset;
 use cinecut_model::text::{FaceChoice, FontFile};
 use cinecut_model::time::Time;
 use cinecut_model::transcript::Transcript;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Largest subtitle file read by `subtitles("…")`.
@@ -29,6 +31,9 @@ pub struct EngineHost<'a> {
     pub transcript_key: Option<&'a str>,
     /// Fonts and pictures of drawings, kept by the engine between calls.
     pub shelf: &'a mut Shelf,
+    /// The follows of the project before this call: a script run whole again (`replace`)
+    /// starts without them, and an unchanged definition gets its places back from here.
+    pub follows: &'a BTreeMap<String, Follow>,
 }
 
 impl EngineHost<'_> {
@@ -243,6 +248,40 @@ impl cinecut_lang::Host for EngineHost<'_> {
 
     fn read_image(&mut self, path: &str) -> Result<ImageFile, String> {
         fx::read_picture(self.fs, self.base, path, self.backend, self.cancel)
+    }
+
+    fn follow(
+        &mut self,
+        name: &str,
+        asset: &Asset,
+        from: Time,
+        to: Time,
+        boxes: &[FollowBox],
+    ) -> Result<Follow, String> {
+        // Kept, not followed again, so the film stays the same also with another tracker
+        // version or FFmpeg (D67).
+        let kept = self.follows.values().find(|f| {
+            (f.asset == asset.id && f.fingerprint == asset.fingerprint)
+                && (f.from, f.to) == (from, to)
+                && f.boxes == boxes
+        });
+        if let Some(f) = kept {
+            return Ok(f.clone());
+        }
+        let ask = crate::follow::Ask {
+            name: name.to_string(),
+            from,
+            to,
+            boxes: boxes.to_vec(),
+        };
+        crate::follow::find(
+            self.backend,
+            self.backend_err,
+            self.cache,
+            asset,
+            &ask,
+            self.cancel,
+        )
     }
 
     fn check_frame(&mut self, bound: &Bound, at: Time) -> Result<(), FxError> {

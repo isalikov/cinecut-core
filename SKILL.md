@@ -78,17 +78,20 @@ When a brief asks for one of these:
 - A slideshow of photos: `timeline(p1 | trim(0s, 4s), dissolve(0.5s), p2 | trim(0s, 4s), …)` (5 s each untrimmed), then `bed = music(song | trim(0s, dur()), at=0s, fade_out=2s)` so the music ends with the film; `| zoom()` on a photo for a slow zoom.
 - A photo over a clip while its sound goes on: `place(photo | trim(0s, 2s), at=start(c) + 3s)` (V2 covers V1; a photo of another shape leaves V1 at its sides unless scaled to fill). In a corner: `| transform(scale=0.3, pos=(0.8, 0.78))`; a part of it (a face): `| transform(crop=(0.55, 0.1, 0.05, 0.5))`, fractions cut from left, top, right and bottom.
 - A logo or watermark: `place(load("logo.png") | trim(0s, 20s) | transform(scale=0.12, pos=(0.9, 0.1)), at=0s, track="V3")` keeps its transparency; over the whole film, also after later edits: `logo = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.85}" y="{h * 0.05}" width="{w * 0.1}" height="{h * 0.1}"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")`.
-- A face or a number plate blurred for a while: Cinecut does not find or follow faces, so watch the frames and give the place (moving: `keys()`):
+- A face or a number plate hidden: Cinecut does not find faces. Watch the frames, give a box around it on one of them (centre and size as fractions of the picture, at its source time), and `follow()` finds it in the others:
 
 ```python
-effect hide(x=0.5, y=0.5, r=0.12, t0=0, t1=3) {
+face = follow(a, box=(0.44, 0.34, 0.08, 0.12), at=12.3s, from=10s, to=20s)
+effect hide(obj, grow=1.5) {
   picture
-  picture | blur(h * 0.03) | mask("""<svg viewBox="0 0 {w} {h}"><circle cx="{w * x}" cy="{h * y}" r="{h * r}" fill="white" opacity="{if(t >= t0 and t < t1, 1, 0)}"/></svg>""")
+  picture | pixelate(h * 0.03) | mask("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<ellipse cx="{w * obj.x}" cy="{h * obj.y}" rx="{w * obj.w * grow / 2}" ry="{h * obj.h * grow / 2}" fill="white"/>{else}<rect width="{w}" height="{h}" fill="white"/>{end}</svg>""")
 }
-c = a | trim(0s, 8s) | hide(x=0.4, y=0.35, t0=2s, t1=5s)
+c = a | trim(11s, 19s) | hide(obj=face)
 ```
 
-Not possible: keying (chroma key, green screen), stabilizing, motion tracking, playing backwards.
+The reply says where it was followed, lost or outside the picture (there this effect hides the whole picture, and `FOLLOW_LOST` names the stretch on the timeline) and which frames to check. Where the place goes wrong, add a box on that frame: `face = follow(face, box=(…), at=15.1s)`; where the reply says two boxes lead to different places, one of them is wrong (watch both frames). A wrong place can pass as followed: watch a hidden face through before the film is given away, `watch {"target":"face"}` first. Labels beside someone and a vertical film that keeps them in the middle: topic `follow`.
+
+Not possible: keying (chroma key, green screen), stabilizing, playing backwards.
 
 ## Rules that save turns
 

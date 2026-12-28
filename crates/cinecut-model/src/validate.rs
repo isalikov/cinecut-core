@@ -279,6 +279,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     }
     effects(p, &mut out);
     inputs(p, &mut out);
+    out.extend(crate::follow::lint(p));
 
     for (ti, track) in p.timeline.tracks.iter().enumerate() {
         if track.kind == TrackKind::Audio && crate::project::audio_track_number(&track.id).is_none()

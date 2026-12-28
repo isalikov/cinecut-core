@@ -8,7 +8,7 @@
 //! it (`Clip::restart_effects`). A drawn source is different: its clock is its source time, so it
 //! follows trims like footage does.
 
-use crate::fx::{FxValue, ImageFile, LutFile};
+use crate::fx::{FollowArg, FxValue, ImageFile, LutFile};
 use crate::text::FontFile;
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,10 @@ fn written(v: &FxValue) -> String {
         FxValue::Image(f) => format!("image({})", quoted(&f.path)),
         FxValue::Font(f) => format!("font({})", quoted(&f.path)),
         FxValue::Clip(id) => id.clone(),
+        FxValue::Follow(f) => match f.smooth {
+            Some(d) => format!("{} | smooth({})", f.name, d.short()),
+            None => f.name.clone(),
+        },
     }
 }
 
@@ -341,6 +345,14 @@ pub fn bad_value(v: &FxValue) -> Option<String> {
         )),
         FxValue::List(items) => items.iter().find_map(bad_value),
         FxValue::Clip(id) if id.is_empty() => Some("a clip without a name".into()),
+        FxValue::Follow(f) if f.name.is_empty() => Some("a follow without a name".into()),
+        FxValue::Follow(FollowArg {
+            smooth: Some(d), ..
+        }) if d.0 <= 0 || *d > crate::follow::MAX_SMOOTH => Some(format!(
+            "smooth({}) is outside 0..{}",
+            d.short(),
+            crate::follow::MAX_SMOOTH.short()
+        )),
         _ => None,
     }
 }

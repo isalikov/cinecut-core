@@ -281,36 +281,178 @@ pub fn detect_cuts(stats: &[FrameStat], params: &VideoParams) -> Vec<usize> {
     let mut cuts: Vec<usize> = Vec::new();
     let mut window = Vec::with_capacity(32);
     for i in 1..stats.len() {
-        let s = stats[i];
-        window.clear();
-        let lo = i.saturating_sub(15);
-        let hi = (i + 16).min(stats.len());
-        for (j, st) in stats.iter().enumerate().take(hi).skip(lo.max(1)) {
-            if j != i {
-                window.push(st.mad);
-            }
-        }
-        let local = median(&mut window);
-        let strong_change = s.mad >= 20.0 && s.mad >= 3.0 * local + 8.0 && s.hist >= 0.15;
-        let histogram_jump = s.hist >= 0.8 && s.mad >= 8.0;
-        if strong_change || histogram_jump {
-            if let Some(&last) = cuts.last() {
-                let gap = s.pts.saturating_sub(stats[last].pts);
-                if gap < params.min_shot {
-                    // Keep the stronger of two cuts that are too close together.
-                    if s.mad > stats[last].mad {
-                        cuts.pop();
-                        cuts.push(i);
-                    }
-                    continue;
-                }
-            } else if s.pts.saturating_sub(stats[0].pts) < params.min_shot {
-                continue;
-            }
-            cuts.push(i);
-        }
+        test_cut(stats, i, params.min_shot, &mut window, &mut cuts);
     }
     cuts
+}
+
+/// How far after a frame the frames that decide whether it starts a shot reach.
+const CUT_AHEAD: usize = 15;
+
+/// Whether frame `i` starts a shot, with what `cuts` holds of the frames before it: a frame
+/// that changes much more than the frames around it (15 on either side of `stats`), or whose
+/// histogram jumps; not within `min_shot` of the first frame, and of two within `min_shot` of
+/// each other only the stronger.
+fn test_cut(
+    stats: &[FrameStat],
+    i: usize,
+    min_shot: Time,
+    window: &mut Vec<f32>,
+    cuts: &mut Vec<usize>,
+) {
+    let s = stats[i];
+    window.clear();
+    let lo = i.saturating_sub(CUT_AHEAD);
+    let hi = (i + CUT_AHEAD + 1).min(stats.len());
+    for (j, st) in stats.iter().enumerate().take(hi).skip(lo.max(1)) {
+        if j != i {
+            window.push(st.mad);
+        }
+    }
+    let local = median(window);
+    let strong_change = s.mad >= 20.0 && s.mad >= 3.0 * local + 8.0 && s.hist >= 0.15;
+    let histogram_jump = s.hist >= 0.8 && s.mad >= 8.0;
+    if !(strong_change || histogram_jump) {
+        return;
+    }
+    if let Some(&last) = cuts.last() {
+        let gap = s.pts.saturating_sub(stats[last].pts);
+        if gap < min_shot {
+            // Keep the stronger of two cuts that are too close together.
+            if s.mad > stats[last].mad {
+                cuts.pop();
+                cuts.push(i);
+            }
+            return;
+        }
+    } else if s.pts.saturating_sub(stats[0].pts) < min_shot {
+        return;
+    }
+    cuts.push(i);
+}
+
+/// [`detect_cuts`] of frames as they come (64x36 grey, as analysis decodes them): the same cuts,
+/// each known for good once the frames to `min_shot` after it and 15 more have come
+/// ([`CutFinder::known`]).
+pub struct CutFinder {
+    analyzer: VideoAnalyzer,
+    min_shot: Time,
+    /// Frames tested.
+    tested: usize,
+    cuts: Vec<usize>,
+    ended: bool,
+    window: Vec<f32>,
+}
+
+impl CutFinder {
+    pub fn new(w: usize, h: usize, params: &VideoParams) -> CutFinder {
+        CutFinder {
+            analyzer: VideoAnalyzer::new(w, h),
+            min_shot: params.min_shot,
+            tested: 0,
+            cuts: Vec::new(),
+            ended: false,
+            window: Vec::with_capacity(32),
+        }
+    }
+
+    /// The next frame.
+    pub fn push(&mut self, pts: Time, gray: &[u8]) {
+        self.analyzer.push(pts, gray);
+        self.test();
+    }
+
+    /// No more frames.
+    pub fn finish(&mut self) {
+        self.ended = true;
+        self.test();
+    }
+
+    fn test(&mut self) {
+        let stats = self.analyzer.stats();
+        while self.tested < stats.len() && (self.ended || self.tested + CUT_AHEAD < stats.len()) {
+            if self.tested > 0 {
+                test_cut(
+                    stats,
+                    self.tested,
+                    self.min_shot,
+                    &mut self.window,
+                    &mut self.cuts,
+                );
+            }
+            self.tested += 1;
+        }
+    }
+
+    /// The frames before this one start a shot or not for good: tested, and the last cut no
+    /// longer within `min_shot` of a frame still to be tested.
+    pub fn known(&self) -> usize {
+        let stats = self.analyzer.stats();
+        match (self.cuts.last(), self.tested.checked_sub(1)) {
+            (Some(&c), Some(t))
+                if !self.ended && stats[t].pts.saturating_sub(stats[c].pts) < self.min_shot =>
+            {
+                c
+            }
+            _ => self.tested,
+        }
+    }
+
+    pub fn is_cut(&self, i: usize) -> bool {
+        self.cuts.binary_search(&i).is_ok()
+    }
+
+    /// The cuts found, some of them not yet for good (see [`CutFinder::known`]).
+    pub fn cuts(&self) -> &[usize] {
+        &self.cuts
+    }
+
+    pub fn len(&self) -> usize {
+        self.analyzer.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.analyzer.is_empty()
+    }
+}
+
+/// A grey `w` x `h` picture shrunk to `ow` x `oh`, each pixel the mean of the area it covers
+/// (exact: integer weights, rounded to nearest).
+pub fn shrink(px: &[u8], (w, h): (usize, usize), (ow, oh): (usize, usize)) -> Vec<u8> {
+    if w == 0 || h == 0 || ow == 0 || oh == 0 || px.len() < w * h {
+        return vec![0; ow * oh];
+    }
+    // In units where an input pixel is `o` long and an output pixel `n`: the input pixels each
+    // output pixel covers, and by how much.
+    let cover = |n: usize, o: usize| -> Vec<Vec<(usize, u64)>> {
+        (0..o)
+            .map(|k| {
+                let (a, b) = (k * n, (k + 1) * n);
+                (a / o..b.div_ceil(o).min(n))
+                    .filter_map(|i| {
+                        let len = (b.min((i + 1) * o)).saturating_sub(a.max(i * o));
+                        (len > 0).then_some((i, len as u64))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let (xs, ys) = (cover(w, ow), cover(h, oh));
+    let total = (w * h) as u64;
+    let mut out = Vec::with_capacity(ow * oh);
+    for row in &ys {
+        for col in &xs {
+            let mut sum = 0u64;
+            for &(y, wy) in row {
+                let line = &px[y * w..(y + 1) * w];
+                for &(x, wx) in col {
+                    sum += u64::from(line[x]) * wx * wy;
+                }
+            }
+            out.push(((sum + total / 2) / total) as u8);
+        }
+    }
+    out
 }
 
 /// Block means of a `w` x `h` frame on a 16x9 grid.
@@ -981,5 +1123,125 @@ mod tests {
             "a 2-frame flash must not create a 67 ms shot: {:?}",
             r.shots
         );
+    }
+
+    /// Footage of shots of every length around `min_shot`, flashes and noise, at 30 and 60 fps
+    /// and at a varying rate.
+    fn shots(fps: Rate, n: usize, seed: u32, varying: bool) -> Vec<(Time, Vec<u8>)> {
+        let mut s = seed.max(1);
+        let mut next = |m: u32| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s % m
+        };
+        let (mut shot, mut left, mut t) = (0u32, 0u32, Time::ZERO);
+        (0..n)
+            .map(|k| {
+                if left == 0 {
+                    shot += 1;
+                    left = 1 + next(40);
+                }
+                left -= 1;
+                let level = if next(50) == 0 { 250 } else { 40 };
+                let f = match next(3) {
+                    0 => frame(shot * 7 + k as u32, level, 30),
+                    _ => texture(shot, k % 5, 1.0 - (shot % 3) as f32 * 0.2),
+                };
+                let at = t;
+                let step = fps.frames_to_time(1).0;
+                t = Time(
+                    t.0 + if varying {
+                        step / 2 + i64::from(next(1000)) * step / 1000
+                    } else {
+                        step
+                    },
+                );
+                (at, f)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cuts_found_as_frames_come_are_those_of_the_whole() {
+        let p = VideoParams::default();
+        for (fps, seed, varying) in [
+            (Rate::fps(30), 1, false),
+            (Rate::fps(60), 2, false),
+            (Rate::fps(25), 3, true),
+            (Rate::fps(30), 4, true),
+        ] {
+            let frames = shots(fps, 600, seed, varying);
+            let mut a = VideoAnalyzer::new(W, H);
+            let mut f = CutFinder::new(W, H, &p);
+            // What was known for good at each frame, checked against the end.
+            let mut known: Vec<(usize, Vec<usize>)> = Vec::new();
+            for (t, px) in &frames {
+                a.push(*t, px);
+                f.push(*t, px);
+                let k = f.known();
+                assert!(known.last().is_none_or(|(j, _)| *j <= k));
+                known.push((k, f.cuts().iter().copied().filter(|&c| c < k).collect()));
+            }
+            f.finish();
+            assert_eq!(f.known(), frames.len());
+            let whole = detect_cuts(a.stats(), &p);
+            assert!(whole.len() > 10, "{fps:?}: {} cuts", whole.len());
+            assert_eq!(f.cuts(), whole, "{fps:?}");
+            for (k, cuts) in known {
+                let want: Vec<usize> = whole.iter().copied().filter(|&c| c < k).collect();
+                assert_eq!(cuts, want, "{fps:?}: known before {k}");
+            }
+            // Tested late: 15 frames after, and `min_shot` after a cut.
+            assert!(frames.len() - 15 - 30 <= known_at_end(&frames, &p));
+        }
+    }
+
+    fn known_at_end(frames: &[(Time, Vec<u8>)], p: &VideoParams) -> usize {
+        let mut f = CutFinder::new(W, H, p);
+        for (t, px) in frames {
+            f.push(*t, px);
+        }
+        f.known()
+    }
+
+    #[test]
+    fn shrinking_takes_the_mean_of_each_area() {
+        // Whole blocks: the plain mean.
+        let px: Vec<u8> = (0..20 * 10).map(|i| (i % 20 * 10 + i / 20) as u8).collect();
+        let small = shrink(&px, (20, 10), (4, 2));
+        let mean = |x0: usize, y0: usize| {
+            let mut s = 0u32;
+            for y in y0..y0 + 5 {
+                for x in x0..x0 + 5 {
+                    s += u32::from(px[y * 20 + x]);
+                }
+            }
+            ((s + 12) / 25) as u8
+        };
+        assert_eq!(
+            small,
+            [
+                mean(0, 0),
+                mean(5, 0),
+                mean(10, 0),
+                mean(15, 0),
+                mean(0, 5),
+                mean(5, 5),
+                mean(10, 5),
+                mean(15, 5)
+            ]
+        );
+        // Parts of pixels: a 3-pixel line to 2 is a third of the middle in each.
+        assert_eq!(shrink(&[0, 90, 180], (3, 1), (2, 1)), [30, 150]);
+        // Flat stays flat at any size; the same size is the same picture.
+        let flat = vec![77u8; 640 * 360];
+        assert!(shrink(&flat, (640, 360), (64, 36)).iter().all(|&v| v == 77));
+        assert!(
+            shrink(&flat[..360 * 640], (360, 640), (64, 36))
+                .iter()
+                .all(|&v| v == 77)
+        );
+        assert_eq!(shrink(&px, (20, 10), (20, 10)), px);
     }
 }

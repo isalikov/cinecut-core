@@ -625,6 +625,21 @@ impl Parser<'_> {
                     let args = self.args()?;
                     ExprKind::Call(Call { name, args, span })
                 }
+                _ if *self.peek() == Tok::Dot => {
+                    self.bump();
+                    match self.bump() {
+                        (Tok::Ident(field), _) => ExprKind::Member { name, field },
+                        (other, at) => {
+                            return Err(LangError::new(
+                                at,
+                                format!(
+                                    "expected a member after '{name}.', found {}",
+                                    other.describe()
+                                ),
+                            ));
+                        }
+                    }
+                }
                 _ => ExprKind::Ident(name),
             },
             Tok::LBracket => {

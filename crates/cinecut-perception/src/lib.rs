@@ -1,6 +1,7 @@
 //! cinecut-perception: pure-Rust perception building blocks.
 //!
-//! Frame and audio analysis algorithms (`video`, `audio`), labelled contact sheets and
+//! Frame and audio analysis algorithms (`video`, `audio`), following an object through frames
+//! (`track`), labelled contact sheets and
 //! waveforms (`sheet`, `audio::waveform`), a raster with a built-in font (`image`), and
 //! JPEG/PNG/base64 encoding (`encode`), colour grading and `.cube` LUTs (`look`), sound along
 //! a clip's time map with its pitch kept (`stretch`), and what pictures need to be shown upright in
@@ -21,6 +22,7 @@ pub mod photo;
 pub mod sheet;
 pub mod stretch;
 pub mod text;
+pub mod track;
 pub mod video;
 
 pub use audio::{AudioAnalysis, AudioAnalyzer, AudioParams};

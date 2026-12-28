@@ -16,7 +16,7 @@ const USAGE: &str = "cinecut-core — agent-native headless video editing engine
 USAGE:
   cinecut-core --version                           the version of this program
   cinecut-core doctor                              check FFmpeg version, encoders, filters, cache
-  cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
+  cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects, follow)
   cinecut-core init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut-core probe <media>...                    media inventory (footage, sound, pictures)
   cinecut-core scan <media|dir>...                 inventory + shot/black/freeze/audio analysis (cached)

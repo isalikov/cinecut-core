@@ -79,8 +79,18 @@ pub fn can_make(file: &str, opts: &[&str]) -> bool {
     }
 }
 
-fn run(args: &[&str]) {
+/// FFmpeg's arguments for one file of test footage, which they write by its name (the last
+/// argument) in the folder they run in.
+pub type Job = Vec<String>;
+
+/// A job of `args`.
+pub fn job(args: &[&str]) -> Job {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+fn run_in(dir: &Path, args: &[String]) {
     let out = Command::new("ffmpeg")
+        .current_dir(dir)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
         .args(args)
         .output()
@@ -91,6 +101,45 @@ fn run(args: &[&str]) {
         args,
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The folder of the footage that `jobs` make, made once and found again by later runs and by
+/// test programs running at once. Its name has a hash of the jobs and of the FFmpeg that runs
+/// them, so other footage or another FFmpeg makes another folder. It is made under a name of its
+/// own and renamed into place: a folder found by its name is whole. One that lost files (systems
+/// clean their temporary folders) is made again.
+pub fn kept(name: &str, jobs: &[Job]) -> PathBuf {
+    let ffmpeg = Command::new("ffmpeg").arg("-version").output();
+    let mut recipe = ffmpeg.expect("spawn ffmpeg").stdout;
+    for j in jobs {
+        recipe.extend(j.join("\u{1f}").bytes());
+        recipe.push(b'\n');
+    }
+    let key = cinecut_model::project::fnv1a64(&recipe);
+    let root = std::env::temp_dir();
+    let at = |what: &str| root.join(format!("cinecut-{name}-{key:016x}{what}"));
+    let dir = at("");
+    let whole = |d: &Path| (jobs.iter()).all(|j| j.last().is_some_and(|f| d.join(f).is_file()));
+    if !whole(&dir) {
+        let own = at(&format!(".{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&own);
+        std::fs::create_dir_all(&own).expect("a folder for footage");
+        for args in jobs {
+            run_in(&own, args);
+        }
+        // One that lost files makes way; one another test program made meanwhile stays.
+        let old = at(&format!(".old.{}", std::process::id()));
+        if !whole(&dir) && std::fs::rename(&dir, &old).is_ok() {
+            let _ = std::fs::remove_dir_all(&old);
+        }
+        if std::fs::rename(&own, &dir).is_err() {
+            if !whole(&dir) {
+                return own.canonicalize().expect("canonical footage folder");
+            }
+            let _ = std::fs::remove_dir_all(&own);
+        }
+    }
+    dir.canonicalize().expect("canonical footage folder")
 }
 
 fn framecode(color: &str) -> String {
@@ -106,19 +155,15 @@ fn framecode_at(color: &str, rate: u32) -> String {
 pub fn fixtures() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cinecut-fixtures-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("fixture dir");
         let enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"];
+        let mut jobs: Vec<Job> = Vec::new();
         for (name, color, freq) in [("red", "red", 440), ("blue", "blue", 880)] {
-            let out = dir.join(format!("{name}.mp4"));
             let mut args: Vec<String> = vec!["-f".into(), "lavfi".into(), "-i".into(), framecode(color), "-f".into(), "lavfi".into(), "-i".into()];
             args.push(format!("sine=f={freq}:sample_rate=48000:d=4"));
             args.extend(enc.iter().map(|s| s.to_string()));
-            args.extend(["-shortest".into(), out.to_string_lossy().into_owned()]);
-            run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+            args.extend(["-shortest".into(), format!("{name}.mp4")]);
+            jobs.push(args);
         }
-        let shots = dir.join("shots.mp4");
         let graph = "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[v];[4:a][5:a][6:a]concat=n=3:v=0:a=1[a]";
         let mut args: Vec<String> = Vec::new();
         for src in [
@@ -134,18 +179,15 @@ pub fn fixtures() -> &'static Path {
         }
         args.extend(["-filter_complex".into(), graph.into(), "-map".into(), "[v]".into(), "-map".into(), "[a]".into()]);
         args.extend(enc.iter().map(|s| s.to_string()));
-        args.push(shots.to_string_lossy().into_owned());
-        run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-        let red25 = dir.join("red25.mp4");
+        args.push("shots.mp4".into());
+        jobs.push(args);
         let mut args: Vec<String> = vec!["-f".into(), "lavfi".into(), "-i".into(), framecode_at("red", 25), "-f".into(), "lavfi".into(), "-i".into(), "sine=f=440:sample_rate=48000:d=4".into()];
         args.extend(enc.iter().map(|s| s.to_string()));
-        args.extend(["-shortest".into(), red25.to_string_lossy().into_owned()]);
-        run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-        let pal = dir.join("pal43.mp4");
-        run(&["-f", "lavfi", "-i", "testsrc=s=640x480:r=25:d=3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", &pal.to_string_lossy()]);
-        let tone = dir.join("tone660.m4a");
-        run(&["-f", "lavfi", "-i", "sine=f=660:sample_rate=48000:d=6", "-c:a", "aac", "-b:a", "128k", &tone.to_string_lossy()]);
-        dir
+        args.extend(["-shortest".into(), "red25.mp4".into()]);
+        jobs.push(args);
+        jobs.push(job(&["-f", "lavfi", "-i", "testsrc=s=640x480:r=25:d=3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "pal43.mp4"]));
+        jobs.push(job(&["-f", "lavfi", "-i", "sine=f=660:sample_rate=48000:d=6", "-c:a", "aac", "-b:a", "128k", "tone660.m4a"]));
+        kept("fixtures", &jobs)
     })
 }
 

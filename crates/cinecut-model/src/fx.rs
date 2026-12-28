@@ -20,6 +20,30 @@ pub enum FxValue {
     /// A clip of the project, by name: a picture an effect shows (a clip parameter). Kept by name,
     /// so an edit of that clip changes what the effect shows.
     Clip(String),
+    /// An object followed (`Project::follows`), by name: following it again changes what the
+    /// effect reads.
+    Follow(FollowArg),
+}
+
+/// A follow given to an effect: its name, the window it is smoothed over, and, in a render plan
+/// only, the places of the frames of the clip the effect is on (never in a project file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FollowArg {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<Time>,
+    #[serde(skip)]
+    pub places: Option<std::sync::Arc<crate::follow::FramePlaces>>,
+}
+
+impl FollowArg {
+    pub fn new(name: impl Into<String>, smooth: Option<Time>) -> FollowArg {
+        FollowArg {
+            name: name.into(),
+            smooth,
+            places: None,
+        }
+    }
 }
 
 impl FxValue {
@@ -27,6 +51,14 @@ impl FxValue {
     pub fn clip(&self) -> Option<&str> {
         match self {
             FxValue::Clip(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The follow it gives, when it is one.
+    pub fn follow(&self) -> Option<&FollowArg> {
+        match self {
+            FxValue::Follow(f) => Some(f),
             _ => None,
         }
     }

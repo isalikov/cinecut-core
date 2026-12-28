@@ -64,7 +64,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
 - ✅ Grades that change over time, in effects ([docs/EFFECTS.md](docs/EFFECTS.md#a-gradual-change-of-colour))
 - ⬜ Curves, colour wheels
-- ⬜ Following an object from a box the agent gives, for masks, blurs, labels and crops (planned, docs/PLAN.md P14.1b)
+- ✅ Following an object from a box the agent gives (`follow()`), for masks, blurs, labels and crops in effects: places kept in the project, lost frames told by lint and shown by `watch` (P14.1b, D67)
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
 - ✅ Linear keyframes for volume and overlay scale/position/opacity
 - ✅ Beat detection and `beat()` times for cutting to music

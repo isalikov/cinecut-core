@@ -275,6 +275,33 @@ impl Pace {
         k - off
     }
 
+    /// True when source time `s` lies before the middle of motion frame `m`, along the motion
+    /// from the in point: a frame at `s` is shown at motion frame `m` or before. The renderer's
+    /// `fps` rounds each frame's time to the nearest frame, the middle to the later one (D58).
+    pub fn before_middle(&self, s: Time, m: i64) -> bool {
+        let (num, den) = (self.fps.num as i128, self.fps.den as i128);
+        let odd = 2 * m as i128 + 1;
+        match &self.motion {
+            Motion::Speed(sp) => {
+                2 * (s.0 as i128 - self.src_in.0 as i128) * sp.den as i128 * num
+                    < odd * sp.num.max(1) as i128 * den * FLICKS as i128
+            }
+            Motion::Ramp { ramp, origin } => {
+                2 * (ramp.phi(s.0 as i128) - origin) * num < odd * FINE * FLICKS as i128 * den
+            }
+        }
+    }
+
+    /// The source frame clip frame `k` shows, of frames at the increasing source `times`: the
+    /// last that lies before the middle of `k`'s motion frame (D58's rule; a held frame through
+    /// its hold). `None` when none does: the renderer then shows the first frame it reads.
+    pub fn shown(&self, times: &[Time], k: i64) -> Option<usize> {
+        let m = self.motion_frame(k);
+        times
+            .partition_point(|&t| self.before_middle(t, m))
+            .checked_sub(1)
+    }
+
     /// The clip frames `[a, b)` that repeat a held frame: each hold's extra frames.
     pub fn held_frames(&self) -> Vec<(i64, i64)> {
         let mut off = 0i64;

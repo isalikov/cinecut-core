@@ -1029,7 +1029,7 @@ dropped (the owner, 2026-12-28: not needed).
     `render::cost`; MCP notifications in both eras, the CLI line; proxies, analysis, transcription.
     Within 0.04 to 0.08 of the time passed on three films; FFmpeg +0.4 % CPU. The contract part is
     still to do.
-- [ ] **P14.1b Following an object.** The first item after 0.8.0. Why: hiding a face or a number plate, a
+- [x] **P14.1b Following an object.** The first item after 0.8.0. Why: hiding a face or a number plate, a
   label that stays at a person, keeping a subject in the frame of a vertical film. Today the agent
   watches frames and writes keys by hand, which is slow and drifts between them.
   - The agent sees a frame and gives a box: where the object is and at what time. The engine follows it
@@ -1050,6 +1050,19 @@ dropped (the owner, 2026-12-28: not needed).
     (measured); a blurred face covered in every frame of the test film or reported as lost.
   - Left for a decision of its own: finding faces or people without a box, which needs a named, optional
     model, as speech has whisper.cpp.
+  - Done (D67): `face = follow(src, box=, at=, from=, to=)`, read in effects as `obj.x .y .w .h
+    .seen`, `smooth(d)`; correlation for the place and a flow of points for the size; the places
+    kept in the project (format 5); `FOLLOW_LOST`, `FOLLOW_CHECK`, `BAD_FOLLOW`; `watch
+    target=<follow>`; the ranges as data in eval and `inspect q=effects`. Different from the item:
+    how sure a place is is not given (it is no probability), the frames where it falls are named
+    to check instead; a lost object is taken back only where one place is clearly the best, never
+    waited for. Not in drawings, and the clip's own crop does not move (an effect with `transform`
+    makes the vertical film). Within 0.4 % of the object's size at p95 on 18 of 21 synthetic films
+    (3.5 % at most, a turn), 7 to 9 % on real footage; a minute of 4K at 60 fps 16 to 37 s on a
+    busy machine. A wrong place can pass as followed (one frame of a real clip): the documents say
+    to watch a hidden face through. Two boxes that lead to different places are named in the
+    reply, lint and `watch`; a project file is not trusted (places and follows out of range are
+    refused on open, `smooth` costs time in proportion to the frames).
 - [ ] **P14.2 Colour wheels and curves.**
   - `grade()` gains `lift`, `gamma`, `gain` (one number or `(r, g, b)`; ASC CDL is the alternative:
     choose one, say why) and `curve` (points `[(x, y), ...]` of the BT.709 values, monotone cubic so
@@ -1092,6 +1105,26 @@ dropped (the owner, 2026-12-28: not needed).
   - Frames read for `watch` are 1 to 3 levels of 255 too dark on every FFmpeg version: `decode.rs`
     converts YUV to `rgb24` without `accurate_rnd+full_chroma_int` (exact with them). Films are
     exact. Needs a new key of kept frames. After 0.8.0.
+- [ ] **P14.7 FFmpeg's threads and the turn of 4K footage.** Found while following objects (D67).
+  It concerns every decode of 4K footage (proxies, analysis, renders, follows), so it is an item of
+  its own.
+  - Memory. FFmpeg decoding a minute of 4K at 60 fps for a follow (read at 640 px) took about
+    880 MB at its automatic number of threads. With `-threads 4` it was as fast at about 495 MB;
+    with `-threads 1`, 360 MB but slower. Measure each kind of decode (proxy,
+    analysis, a part of a render, a follow) with automatic threads, 4 and the number of performance
+    cores, at the machine's usual load, and choose the fewest that keep the speed. The frames must
+    stay the same bytes: check it rather than assume it.
+  - CPU of the turn. Footage a phone holds upright is turned by FFmpeg's autorotate before anything
+    else, on the whole 4K frame. On 4K footage tagged as turned, read to 640 px, FFmpeg used 48 s of
+    CPU, against 25 s with `-noautorotate` and the turn after the scale, in the same real time. But
+    turning after the scale is not the same picture. On a clip tagged as turned, 25 % of the pixels of the grey frames
+    came out different, by up to 7 levels (mean 0.27): the scaler filters the rows and the columns
+    in separate passes, each with its own rounding, so they no longer meet the same pixels in the
+    same order. Frames turned after the scale would differ from those `watch`, proxies and renders
+    show. Decide with real footage: keep the turn first (as now), or turn after the scale everywhere
+    at once (a new key of kept frames, proxies made again, the goldens of renders checked).
+  - Accept: memory, CPU and time before and after on the same footage, at 640 px and at the
+    proxy's 720p; no frame changes where no change is intended.
 
 ---
 

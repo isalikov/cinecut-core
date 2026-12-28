@@ -38,7 +38,8 @@
 //! segments instead of their mix; the sound still crossfades as over a dissolve.
 
 use crate::effect::{self, Drawing, EffectDef, EffectUse};
-use crate::fx::{FxValue, ImageFile, LutFile};
+use crate::follow::{FramePlaces, Geometry};
+use crate::fx::{FollowArg, FxValue, ImageFile, LutFile};
 use crate::look::Look;
 use crate::pace::Pace;
 use crate::project::{
@@ -306,6 +307,21 @@ pub struct PaintInput {
     pub seek: Seek,
 }
 
+/// Where the V1 graph puts a source of display size `src` in a `frame` (x, y, w, h): fitted
+/// inside (`scale` with `force_original_aspect_ratio=decrease`, sizes rounded to nearest), centred
+/// by `pad`, which keeps position and size on the chroma grid of 4:2:0 footage.
+pub fn fitted((iw, ih): (u32, u32), (w, h): (u32, u32)) -> (u32, u32, u32, u32) {
+    if iw == 0 || ih == 0 {
+        return (0, 0, w, h);
+    }
+    let rescale = |a: u32, b: u32, c: u32| {
+        ((u64::from(a) * u64::from(b) + u64::from(c) / 2) / u64::from(c)) as u32
+    };
+    let sw = rescale(h, iw, ih).min(w);
+    let sh = rescale(w, ih, iw).min(h);
+    (((w - sw) / 2) & !1, ((h - sh) / 2) & !1, sw & !1, sh & !1)
+}
+
 impl Paint {
     /// Where the clip's own picture lands on a canvas of `canvas` pixels, before the effects:
     /// cropped (`crop`, in pixels of the source) and fitted, all even, exactly as an overlay
@@ -371,6 +387,18 @@ impl Paint {
         }
         if !self.fx.is_empty() {
             v["fx"] = json!(self.fx);
+            // What follows give is not in their JSON (a project never keeps it there).
+            let places: Vec<String> = (self.fx.iter())
+                .flat_map(|u| u.args.values())
+                .filter_map(FxValue::follow)
+                .map(|f| match &f.places {
+                    Some(p) => format!("{:016x}", p.key()),
+                    None => "none".to_string(),
+                })
+                .collect();
+            if !places.is_empty() {
+                v["places"] = json!(places);
+            }
             v["look"] = json!(self.look);
             v["crop"] = json!(self.crop);
             v["inputs"] = self
@@ -607,12 +635,15 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
     );
     let pace = paced(&c.pace(fps));
     let inputs = footage_of(project, a, c, &pace);
+    let crop = (c.transform.as_ref())
+        .filter(|_| !c.fx.is_empty())
+        .map_or([0.0; 4], |t| t.crop);
     Some(Box::new(Paint {
         clip: c.id.clone(),
         fps,
         frame: (project.settings.width, project.settings.height),
         drawing,
-        fx: c.fx.clone(),
+        fx: placed_fx(project, c, crop, on_overlay(project, &c.id)),
         effects,
         src_in: c.src_in,
         speed: c.speed,
@@ -623,12 +654,73 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
         look: (!c.fx.is_empty())
             .then(|| c.look.as_deref().cloned())
             .flatten(),
-        crop: (c.transform.as_ref())
-            .filter(|_| !c.fx.is_empty())
-            .map_or([0.0; 4], |t| t.crop),
+        crop,
         clips: shown_of(project, c, 0),
         placed: None,
     }))
+}
+
+/// Clip `c`'s effects as it is painted, each follow they are given with the places it gives the
+/// clip's frames: what eval binds to check them.
+pub fn effects_of(project: &Project, c: &Clip) -> Vec<EffectUse> {
+    let crop = (c.transform.as_ref())
+        .filter(|_| !c.fx.is_empty())
+        .map_or([0.0; 4], |t| t.crop);
+    placed_fx(project, c, crop, on_overlay(project, &c.id))
+}
+
+/// Whether clip `c` is placed on an overlay track: its picture is then placed as
+/// `Transform::rect` places it, also without a crop.
+fn on_overlay(project: &Project, id: &str) -> bool {
+    (project.timeline.tracks.iter().skip(1))
+        .flat_map(|t| &t.items)
+        .any(|it| matches!(it, Item::Placed { clip, .. } if clip == id))
+}
+
+/// Clip `c`'s effects, each follow they are given with the places it gives the clip's frames
+/// ([`follow_places`]); `crop` and `placed`: how the painter puts the clip's picture.
+fn placed_fx(project: &Project, c: &Clip, crop: [f64; 4], placed: bool) -> Vec<EffectUse> {
+    let mut fx = c.fx.clone();
+    if !(fx.iter()).any(|u| u.args.values().any(|v| v.follow().is_some())) {
+        return fx;
+    }
+    let fps = project.settings.fps;
+    let pace = c.pace(fps);
+    let frames = c.frames(fps).max(0);
+    for u in &mut fx {
+        // An effect's clock runs from the clip's first frame, or from where a split part lies on
+        // the whole clip.
+        let first = u.part.map_or(0, |p| fps.time_to_frames_round(p.offset));
+        for v in u.args.values_mut() {
+            if let FxValue::Follow(f) = v {
+                let places = follow_places(project, c, f, &pace, frames, (crop, placed));
+                f.places = places.map(|places| std::sync::Arc::new(FramePlaces { first, places }));
+            }
+        }
+    }
+    fx
+}
+
+/// What follow `f` gives the first `frames` frames of clip `c` (whose time map is `pace`): where
+/// the object is in the project's frame, the clip's picture put there as the painter puts it
+/// (`Geometry::new`). `None` when the follow is missing, follows another source, or was made from
+/// another file than the asset's now (validation says which): nothing is drawn with old places.
+pub fn follow_places(
+    project: &Project,
+    c: &Clip,
+    f: &crate::fx::FollowArg,
+    pace: &Pace,
+    frames: i64,
+    (crop, placed): ([f64; 4], bool),
+) -> Option<Vec<crate::follow::FramePlace>> {
+    let follow = project.follows.get(&f.name)?;
+    let a = project.assets.get(&c.asset)?;
+    if follow.asset != c.asset || follow.fingerprint != a.fingerprint {
+        return None;
+    }
+    let frame = (project.settings.width, project.settings.height);
+    let geometry = Geometry::new(frame, project.source_size(c)?, crop, placed);
+    Some(follow.on_clip(pace, frames, &geometry, f.smooth))
 }
 
 /// The clips that `c`'s effects (and the effect that draws its source) show, `depth` levels below
@@ -673,12 +765,16 @@ fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Bo
     );
     let pace = paced(&c.pace(fps));
     let inputs = footage_of(project, a, c, &pace);
+    let crop = match (v1, c.transform.as_ref()) {
+        (false, Some(t)) => t.crop,
+        _ => [0.0; 4],
+    };
     Some(Box::new(Paint {
         clip: c.id.clone(),
         fps,
         frame: (project.settings.width, project.settings.height),
         drawing,
-        fx: c.fx.clone(),
+        fx: placed_fx(project, c, crop, false),
         effects,
         src_in: c.src_in,
         speed: c.speed,
@@ -687,10 +783,7 @@ fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Bo
         clip_frames: c.frames(fps).max(0),
         inputs,
         look: c.look.as_deref().cloned(),
-        crop: match (v1, c.transform.as_ref()) {
-            (false, Some(t)) => t.crop,
-            _ => [0.0; 4],
-        },
+        crop,
         clips: shown_of(project, c, depth),
         placed: None,
     }))
@@ -772,7 +865,7 @@ pub fn effect_paint(
     frames: i64,
     picture: bool,
 ) -> Option<Box<Paint>> {
-    effect_paint_showing(project, name, frames, picture, &[])
+    effect_paint_showing(project, name, frames, picture, &[], &[])
 }
 
 /// [`effect_paint`] of a definition that shows clips (`shown`: the names it shows them by, in the
@@ -785,6 +878,7 @@ pub fn effect_paint_showing(
     frames: i64,
     picture: bool,
     shown: &[(String, bool)],
+    follows: &[String],
 ) -> Option<Box<Paint>> {
     if !project.effects.contains_key(name) {
         return None;
@@ -806,11 +900,18 @@ pub fn effect_paint_showing(
         picture: SourcePicture::default(),
         seek: Seek::Frame,
     };
-    // Clip parameters are given neutral clips; `from` and `to` are not parameters.
-    let args: BTreeMap<String, FxValue> = (shown.iter())
+    // Clip parameters are given neutral clips (`from` and `to` are not parameters), follow
+    // parameters the example.
+    let mut args: BTreeMap<String, FxValue> = (shown.iter())
         .filter(|(_, param)| *param)
         .map(|(n, _)| (n.clone(), FxValue::Clip(format!("neutral:{n}"))))
         .collect();
+    let example = std::sync::Arc::new(FramePlaces::example(fps, frames, frame));
+    for n in follows {
+        let mut f = FollowArg::new("example", None);
+        f.places = Some(std::sync::Arc::clone(&example));
+        args.insert(n.clone(), FxValue::Follow(f));
+    }
     let of = picture.then_some(0);
     let clips = (shown.iter().enumerate())
         .map(|(k, (n, _))| PaintClip {

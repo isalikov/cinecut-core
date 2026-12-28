@@ -48,6 +48,31 @@ pub(crate) enum K {
     Call(Func, Vec<Option<Node>>),
     /// Values by position.
     Many(Func, Vec<Node>),
+    /// A member of the follow in a slot, at the frame.
+    Member(u32, Member),
+}
+
+/// What a follow gives at a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Member {
+    X,
+    Y,
+    W,
+    H,
+    Seen,
+}
+
+impl Member {
+    pub(crate) fn of(field: &str) -> Option<Member> {
+        Some(match field {
+            "x" => Member::X,
+            "y" => Member::Y,
+            "w" => Member::W,
+            "h" => Member::H,
+            "seen" => Member::Seen,
+            _ => return None,
+        })
+    }
 }
 
 /// A line of the body, in order.

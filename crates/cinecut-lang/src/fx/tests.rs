@@ -50,6 +50,7 @@ fn show(v: &V) -> String {
         ),
         V::Image(f) => image_ref(f),
         V::Font(f) => font_ref(f),
+        V::Follow(p) => format!("follow of {} frames", p.places.len()),
     }
 }
 

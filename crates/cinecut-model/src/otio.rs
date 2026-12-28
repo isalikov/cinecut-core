@@ -111,6 +111,7 @@ fn plain(v: &FxValue) -> Value {
         FxValue::Image(f) => json!(f.path),
         FxValue::Font(f) => json!(f.path),
         FxValue::Clip(id) => json!(id),
+        FxValue::Follow(f) => json!(f.name),
     }
 }
 

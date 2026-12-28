@@ -27,6 +27,8 @@ pub enum Tok {
     RBrace,
     Comma,
     Colon,
+    /// `.` before a name: a member (`obj.x`, inside effects).
+    Dot,
     Eq,
     Pipe,
     Plus,
@@ -59,6 +61,7 @@ impl Tok {
             Tok::RBrace => "'}'".into(),
             Tok::Comma => "','".into(),
             Tok::Colon => "':'".into(),
+            Tok::Dot => "'.'".into(),
             Tok::Eq => "'='".into(),
             Tok::Pipe => "'|'".into(),
             Tok::Plus => "'+'".into(),
@@ -226,6 +229,12 @@ fn lex(src: &str, out: &mut Vec<Token>) -> Result<(), LangError> {
             '}' => single!(Tok::RBrace, 1),
             ',' => single!(Tok::Comma, 1),
             ':' => single!(Tok::Colon, 1),
+            '.' if chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_alphabetic() || *c == '_') =>
+            {
+                single!(Tok::Dot, 1)
+            }
             '=' if chars.get(i + 1) == Some(&'=') => single!(Tok::EqEq, 2),
             '=' => single!(Tok::Eq, 1),
             '<' if chars.get(i + 1) == Some(&'=') => single!(Tok::Le, 2),

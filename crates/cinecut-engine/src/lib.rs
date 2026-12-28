@@ -7,6 +7,7 @@
 
 pub mod cache;
 mod duck;
+pub mod follow;
 pub mod fs;
 pub mod fx;
 pub mod fx_lint;
@@ -361,6 +362,55 @@ pub(crate) fn sound_after(
 /// The key of a source's picture analysis besides its fingerprint. Analysis counted the times
 /// of a source whose container starts after 0, or whose start FFmpeg corrects, from the wrong
 /// point; those sources are analysed again (D57).
+/// Where to start reading footage `a` that FFmpeg does not seek exactly (D57): from the cache,
+/// or learnt from its packets and kept there.
+pub(crate) fn learn_entries(
+    backend: Option<&Backend>,
+    backend_err: &str,
+    cache: &Cache,
+    a: &Asset,
+    cancel: &CancelToken,
+) -> Result<Entries, String> {
+    if let Some(e) = cache.entries(&a.fingerprint) {
+        return Ok(e);
+    }
+    let backend = backend.ok_or_else(|| format!("media backend unavailable: {backend_err}"))?;
+    let e = cinecut_media::entry::scan(
+        backend,
+        Path::new(&a.path),
+        &a.media.container,
+        a.media.size_bytes,
+        cancel,
+    )
+    .map_err(|e| format!("cannot read the packets of '{}': {e}", a.id))?;
+    // Without the cache it is learnt again next time.
+    let _ = cache.put_entries(&a.fingerprint, &e);
+    Ok(e)
+}
+
+/// The clock of footage `a`'s video (D58): from its `entries` when it has them (they hold it),
+/// from the cache, or learnt from its first video stream and kept there.
+pub(crate) fn learn_clock(
+    backend: Option<&Backend>,
+    backend_err: &str,
+    cache: &Cache,
+    a: &Asset,
+    entries: Option<&Entries>,
+    cancel: &CancelToken,
+) -> Result<Clock, String> {
+    let held = entries.and_then(|e| e.tb.map(|tb| Clock { tb, start: e.start }));
+    if let Some(c) = held.or_else(|| cache.clock(&a.fingerprint, None)) {
+        return Ok(c);
+    }
+    let backend = backend.ok_or_else(|| format!("media backend unavailable: {backend_err}"))?;
+    let c = cinecut_media::entry::clock(backend, Path::new(&a.path), cancel)
+        .map_err(|e| format!("cannot read the time base of '{}': {e}", a.id))?
+        .ok_or_else(|| format!("cannot read the time base of '{}': it has no video", a.id))?;
+    // Without the cache it is learnt again next time.
+    let _ = cache.put_clock(&a.fingerprint, None, &c);
+    Ok(c)
+}
+
 pub(crate) fn analysis_key(a: &Asset) -> &'static str {
     if a.is_footage()
         && (a.media.start != Time::ZERO || cinecut_media::entry::needed(&a.media.container))
@@ -743,24 +793,13 @@ impl Engine {
         if let Some(e) = known {
             return Ok(Some(e));
         }
-        let e = match self.cache.entries(&a.fingerprint) {
-            Some(e) => e,
-            None => {
-                let backend = self.need_backend()?;
-                let e = cinecut_media::entry::scan(
-                    backend,
-                    Path::new(&a.path),
-                    &a.media.container,
-                    a.media.size_bytes,
-                    cancel,
-                )
-                .map_err(|e| format!("cannot read the packets of '{}': {e}", a.id))?;
-                // Without the cache it is learnt again next time.
-                let _ = self.cache.put_entries(&a.fingerprint, &e);
-                e
-            }
-        };
-        let e = Arc::new(e);
+        let e = Arc::new(learn_entries(
+            self.backend.as_ref(),
+            &self.backend_err,
+            &self.cache,
+            a,
+            cancel,
+        )?);
         (self.entries.lock().unwrap_or_else(|p| p.into_inner()))
             .insert(a.fingerprint.clone(), Arc::clone(&e));
         Ok(Some(e))
@@ -784,23 +823,15 @@ impl Engine {
         if let Some(c) = known {
             return Ok(Some(c));
         }
-        let held = self
-            .entries_of(a, cancel)?
-            .and_then(|e| e.tb.map(|tb| Clock { tb, start: e.start }));
-        let c = match held.or_else(|| self.cache.clock(&a.fingerprint, None)) {
-            Some(c) => c,
-            None => {
-                let backend = self.need_backend()?;
-                let c = cinecut_media::entry::clock(backend, Path::new(&a.path), cancel)
-                    .map_err(|e| format!("cannot read the time base of '{}': {e}", a.id))?
-                    .ok_or_else(|| {
-                        format!("cannot read the time base of '{}': it has no video", a.id)
-                    })?;
-                // Without the cache it is learnt again next time.
-                let _ = self.cache.put_clock(&a.fingerprint, None, &c);
-                c
-            }
-        };
+        let entries = self.entries_of(a, cancel)?;
+        let c = learn_clock(
+            self.backend.as_ref(),
+            &self.backend_err,
+            &self.cache,
+            a,
+            entries.as_deref(),
+            cancel,
+        )?;
         (self.clocks.lock().unwrap_or_else(|p| p.into_inner())).insert(a.fingerprint.clone(), c);
         Ok(Some(c))
     }
@@ -999,6 +1030,7 @@ impl Engine {
                 cancel,
                 transcript_key: self.transcriber.as_ref().map(|t| t.key()),
                 shelf: &mut self.shelf,
+                follows: &before.follows,
             };
             cinecut_lang::eval_source(&base, code, &mut host)
         };
@@ -1026,6 +1058,9 @@ impl Engine {
             }
             return Reply::err(t);
         }
+        let follows: Vec<Value> = (outcome.follows.iter())
+            .filter_map(|n| (outcome.project.follows.get(n)).map(|f| follow::data(n, f)))
+            .collect();
         let rev = self.rev();
         self.session.commit(outcome.project);
         self.sync_library(&before);
@@ -1059,6 +1094,9 @@ impl Engine {
             }
         }
         reply.data = json!({ "rev": self.rev(), "content_id": self.project().content_id() });
+        if !follows.is_empty() {
+            reply.data["follows"] = Value::Array(follows);
+        }
         reply
     }
 

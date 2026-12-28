@@ -4,7 +4,9 @@
 
 use super::compile::{Fail, R, fail};
 use super::funcs::{self, apply, frames_secs};
-use super::ir::{Inner, Item, K, LayerDef, MaskDef, Node, Op, Pos, Src, TNode, Template, Treat};
+use super::ir::{
+    Inner, Item, K, LayerDef, MaskDef, Member, Node, Op, Pos, Src, TNode, Template, Treat,
+};
 use super::value::{MAX_TEXT, V, a, num_text, push_escaped};
 use super::{
     Blend, Drawn, Layer, LayerKind, LayerOp, Mask, Move, Place, Seg, SourceMap, TextMeasure, limits,
@@ -73,6 +75,19 @@ impl Cx<'_> {
             K::Const(v) => Ok(v.clone()),
             K::Frames(f) => Ok(V::Num(frames_secs(*f, self))),
             K::Var(s) => Ok(self.slots[*s as usize].clone()),
+            K::Member(s, m) => {
+                let V::Follow(places) = &self.slots[*s as usize] else {
+                    return at(Err(super::value::FOLLOW_READ.into()));
+                };
+                let place = places.at(self.frame as i64);
+                Ok(match m {
+                    Member::X => V::Num(place.x),
+                    Member::Y => V::Num(place.y),
+                    Member::W => V::Num(place.w),
+                    Member::H => V::Num(place.h),
+                    Member::Seen => V::Bool(place.seen()),
+                })
+            }
             K::T => Ok(V::Num(self.t)),
             K::Dur => Ok(V::Num(self.dur)),
             K::P => Ok(V::Num(self.p)),

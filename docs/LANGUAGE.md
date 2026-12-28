@@ -34,7 +34,8 @@ Arithmetic: `+ -` on times; `*` `/` between a time and a number; `time / time` g
 `name = expr` binds a name in the project:
 - an `asset` (from `load`) — the asset id becomes the name;
 - a `clip` — stored as a clip with a **stable id** = the name; re-assigning the name updates the clip in place, and the timeline (which refers to ids) follows;
-- a time/number/string — a named value that persists in the project.
+- a time/number/string — a named value that persists in the project;
+- a follow (from `follow()`) — where a face or a thing is in each frame of footage, for effects; see [Following a face or a thing](#following-a-face-or-a-thing).
 
 Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; the error offers a free name (`use another, such as place_1`) and lists them all, as `spec topic=editing` does (one line generated from the functions and operations, so it cannot fall behind). Names that came later (`draw`, `image`, `font`, `import`, `min`, `max`, `remove_effects`, `freeze`) may still be assigned, so older scripts keep working. Assets, clips, annotations and values share one namespace; effects have names of their own.
 
@@ -62,7 +63,8 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
 | `subtitles("file.srt", offset=)` / `subtitles(from=asset \| "timeline")` | subtitle cues from a SubRip/WebVTT file or from transcripts; see [Subtitles](#subtitles) |
 | `remove_subtitles()` | drop the subtitles |
-| `del("name")` | delete a clip (and its uses on every track), title, value, annotation, or an unused asset |
+| `del("name")` | delete a clip (and its uses on every track), title, value, annotation, a follow no effect is given, or an unused asset |
+| `f = follow(src, box=(x, y, w, h), at=, from=, to=)` | where an object is in every frame of footage from a box given on one frame; see [Following a face or a thing](#following-a-face-or-a-thing) |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
 | `draw(svg, dur=, name=value...)` | a clip without sound over a drawing (inline SVG or an `.svg` file); see [Drawings and effects](#drawings-and-effects) |
@@ -94,6 +96,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
 | `NAME(args)` | clip/asset | put the effect `NAME` on the clip's picture (after its look and crop, in the order written); see [Drawings and effects](#drawings-and-effects) |
 | `remove_effects()` / `remove_effects("NAME")` | clip | take all effects off / one |
+| `smooth(d)` | follow | given to an effect: its places, each the mean of those within `d / 2` of source time; see [Following a face or a thing](#following-a-face-or-a-thing) |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
@@ -534,6 +537,27 @@ timeline(card, aside, both, reveal(dur=0.5s), cam | trim(0s, 2s))   # where diss
 - Limits: 4 clips per effect (`from` and `to` count), 8 per clip with those its clips show, 3 levels deep; clips cannot show each other (`BAD_EFFECT` with the path). Each clip shown is decoded while it is drawn.
 - `watch target="effect:NAME"` shows the clips as neutral pictures, each in a colour of its own (orange, blue, green, magenta); a transition from orange to blue while `p` goes from 0 to 1. `inspect q=effects` lists transitions with their uses.
 
+### Following a face or a thing
+
+```python
+effect ring(obj) {
+  picture
+  draw("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<ellipse cx="{w * obj.x}" cy="{h * obj.y}" rx="{w * obj.w * 0.6}" ry="{h * obj.h * 0.6}" fill="none" stroke="#f5c400" stroke-width="{h * 0.006}"/>{end}</svg>""")
+}
+clock = follow(talk, box=(0.16, 0.11, 0.31, 0.2), at=1s, from=0s, to=6s)
+clock = follow(clock, box=(0.16, 0.11, 0.31, 0.2), at=4s)   # a second box, where the place went wrong
+ringed = talk | trim(1s, 5s) | ring(obj=clock | smooth(0.2s))
+```
+
+- `follow(src, box=(x, y, w, h), at=, from=, to=)` finds where an object is in every frame of footage from `from` to `to`, starting from the box given on the frame shown at `at`. All three are source times, like `trim`'s. `src` is an asset (then `from=` and `to=` are required), a clip (they default to its source range) or a follow (the call adds a box, or replaces the one at the same `at`, and may change the range). The box is the object's centre and size as fractions of the picture as `watch target=<asset or clip>` shows the source: upright and whole, the convention of `transform(pos=)`. At most 10 minutes and 64 boxes; footage only. `watch target=<clip>` labels a clip's frames with the time into the clip first and the source time below it; an `at=` outside the range says which source time the clip time typed shows.
+- The places are kept in the project under the name, one per frame read (a few KB a minute), so the film renders the same later and elsewhere. A definition that does not change is not followed again: not by a script run whole (`replace=true`), nor with another version of the tracker or of FFmpeg. A new or changed one is followed when an effect is given it or the script ends, so boxes added in one script are followed once. `f = follow(f)` follows it again after its file changed (`BAD_FOLLOW` until then). `del("f")` is refused while an effect is given it.
+- The reply says, in source time, where it was followed, lost (covered, changed beyond recognition, past a cut) or outside the picture, then the frames where the place looks less like the boxes given ("check these frames"). Where two boxes lead to different places (following on from the one before and back from the one after find different things), the frames between them are lost and the reply says which boxes: `lost 0.533-1.5s (the boxes at 0.5s and 2.3s lead to different places: check both boxes)`; one of them is likely wrong. The reply of `eval` and `inspect q=effects` give the same as data (`follows`: `name`, `asset`, `from`, `to`, and `followed`, `lost`, `outside`, `check`, `disagree` as lists of `[from, to]` in seconds); `inspect q=effects id=f` lists the boxes. `watch target="f"` shows the source over the follow's range with the place drawn on each frame (green, orange on frames to check, the boxes given in blue) or LOST or OUTSIDE written, captioned with the source time; a sheet holds the frames the boxes were given on, as many as fit; `from=` and `to=` there are source times.
+- A wrong place can pass as followed. A hidden face has to be watched through before the film is given away; `watch target="face"` is the quick way.
+- A parameter that an effect reads with a member (`obj.x`) takes a follow, and only a follow: `c | ring(obj=clock)`. `obj.x` and `obj.y` are the centre, `obj.w` and `obj.h` the size, as fractions of the frame (`w`, `h`): where the object is in the clip's picture as the effect receives it (fitted into the frame, turned upright, non-square pixels stretched, an overlay's crop applied). `obj.seen` is `false` where it has no place (lost, outside, or beyond `from`..`to`); there the four hold the nearest place before (after, at the start), which is not a found one. Each frame of the clip reads the place of the source frame it shows: trims, speed and speed keys, freezes, splits, `slip` and sequences keep it on the object. A follow is given to an effect on a clip of its own source; not to drawings, effects drawn as clips or transitions.
+- `f | smooth(d)`: each place the mean of those within `d / 2` of source time on either side, nearer ones weighing more (up to 10 s). For a moving crop or a label; a mask would lag behind the object.
+- Lint: `FOLLOW_LOST` (warning) names the timeline ranges where a clip shows frames without a place, with the source time and why (and the two boxes, where they lead to different places); `FOLLOW_CHECK` (info) the frames to check, as timeline ranges; `BAD_FOLLOW` (error) an effect given a follow that does not exist, follows another source than the clip's or was made from another file than the asset's now (nothing is drawn with it), or a follow whose source is gone.
+- Cost: the range is read once at 640 px on its long side (1280 when the box's shorter side is under 16 px there; smaller footage at its own size), 10-bit HEVC decoded in hardware where FFmpeg can, and the part before the last box partly once more. A minute of 4K at 60 fps took 16 to 37 s on an Apple silicon Mac busy with other work (24 s with the box in the middle). How the places are found: [PERCEPTION.md](PERCEPTION.md#following-an-object).
+
 ### Packs and files
 
 ```python
@@ -641,11 +665,13 @@ effect soft() {
 }
 s = talk | trim(0s, 2s) | soft()
 ERR line 4:27: soft on clip 's', frame 0: line 2:18: blur: radius 1280 is outside 0..320 (0.25 of the frame's larger side)
+f = follow(talk | trim(4s, 7s), box=(0.5, 0.5, 0.1, 0.1), at=0.5s)
+ERR line 1:59: at=0.5s lies outside 4s-7s: at is source time, like trim; 0.5s into the clip shows source 4.5s (watch target=<clip> gives both: the time into the clip after +, the source time below it)
 x = talk | blur(5)
-ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects
+ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth
 ```
 
-Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)); texts of a clip an effect shows are judged where it shows them, a transition drawn by an effect as its V1 item (`EFFECT_EMPTY` when it never shows `to`), and a shown clip that ends first is the info `INPUT_HELD`.
+Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS`, `BAD_FOLLOW` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)); texts of a clip an effect shows are judged where it shows them, a transition drawn by an effect as its V1 item (`EFFECT_EMPTY` when it never shows `to`), and a shown clip that ends first is the info `INPUT_HELD`.
 
 ## Loudness target
 
@@ -663,7 +689,7 @@ project(loudness=-14)      # LUFS (YouTube and Spotify play at -14, EBU broadcas
 Errors name the line and column and show a caret:
 
 ```
-ERR line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects
+ERR line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth
   c = a | trimm(1s, 2s)
           ^
 rolled back: rev=0 unchanged

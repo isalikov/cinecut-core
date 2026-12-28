@@ -26,7 +26,7 @@ fn os(list: &[&str]) -> Vec<OsString> {
 /// Where to start reading a source for frames from `t` on: `render::SEEK_LEAD` earlier when it
 /// is sought, as renders read it (a fragmented MP4 sought to `t` itself lands on a key frame shown
 /// after a frame at `t` now and then, D57); where its entries say otherwise.
-fn lead(entries: Option<&Entries>, t: Time) -> Time {
+pub(crate) fn lead(entries: Option<&Entries>, t: Time) -> Time {
     match entries {
         None => t.saturating_sub(crate::render::SEEK_LEAD).max(Time::ZERO),
         Some(_) => t,

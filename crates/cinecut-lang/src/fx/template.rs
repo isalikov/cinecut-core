@@ -368,6 +368,7 @@ pub(crate) fn shift(e: &mut Expr, f: &dyn Fn(Span) -> Span) {
         | ExprKind::Clock(_)
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
-        | ExprKind::Ident(_) => {}
+        | ExprKind::Ident(_)
+        | ExprKind::Member { .. } => {}
     }
 }

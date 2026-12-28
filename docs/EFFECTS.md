@@ -8,7 +8,7 @@ A **drawing** is SVG made into a clip without sound: a title card, a lower third
 
 An effect can also show other clips beside the picture (a split screen), or stand between two clips as a transition of its own (both in the examples below). Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
 
-Not possible: keying (chroma key: green or blue screen), stabilizing, tracking motion or faces (Cinecut does not find a face: watch the frames, give the place, and let it follow time with `keys()` when it moves), playing backwards, curves and colour wheels (planned, [ROADMAP.md](../ROADMAP.md)).
+Not possible: keying (chroma key: green or blue screen), stabilizing, playing backwards, curves and colour wheels (planned, [ROADMAP.md](../ROADMAP.md)). Cinecut does not find a face by itself: given a box around one on a frame, `follow()` finds it in the frames around, for an effect that hides it, labels it or keeps it in the frame (examples below).
 
 ## The shortest drawing and effect
 
@@ -204,7 +204,41 @@ street = talk | trim(0s, 6s) | hide(x=0.4, y=0.35, t0=1s, t1=4s)
 timeline(street)
 ```
 
-The second layer is the picture blurred, kept only inside the circle and only from `t0` to `t1` (seconds of the clip); `pixelate(h * 0.04)` instead of `blur` gives squares. Cinecut does not find faces: watch the frames (`mode="frames"`) and give the place. For one that moves, let the circle follow time: `cx="{w * keys([(0s, 0.4), (3s, 0.55)], x=t)}"`, without the parameter `x`.
+The second layer is the picture blurred, kept only inside the circle and only from `t0` to `t1` (seconds of the clip); `pixelate(h * 0.04)` instead of `blur` gives squares. Cinecut does not find faces: watch the frames (`mode="frames"`) and give the place. For one that moves, let the circle follow time: `cx="{w * keys([(0s, 0.4), (3s, 0.55)], x=t)}"`, without the parameter `x`; or let `follow()` find it in every frame (next).
+
+### A face hidden wherever it goes
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+face = follow(talk, box=(0.16, 0.11, 0.31, 0.2), at=1s, from=0s, to=6s)
+effect hide(obj, grow=1.5) {
+  picture
+  picture | pixelate(h * 0.03) | mask("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<ellipse cx="{w * obj.x}" cy="{h * obj.y}" rx="{w * obj.w * grow / 2}" ry="{h * obj.h * grow / 2}" fill="white"/>{else}<rect width="{w}" height="{h}" fill="white"/>{end}</svg>""")
+}
+street = talk | trim(1s, 5s) | hide(obj=face)
+timeline(street)
+```
+
+`follow()` finds the face in every frame of `talk` from 0 to 6 s, starting from the box given on the frame at 1 s: its centre and size as fractions of the picture, read off `watch target="talk"`. Its times are source times, like `trim`'s. The reply says where it was followed, lost or outside the picture, and which frames to check; `watch target="face"` shows each frame with the place drawn. Where the place goes wrong, a box on that frame corrects it: `face = follow(face, box=(…), at=4.2s)`.
+
+In the effect, `obj.x` and `obj.y` are the face's centre and `obj.w` and `obj.h` its size, as fractions of the frame (the clip's picture where it lies in the frame). `obj.seen` is false where the face has no place; there the four hold the nearest place, which is not a found one, and this effect hides the whole picture. `FOLLOW_LOST` names those stretches on the timeline. A wrong place can still pass as followed, so a hidden face has to be watched through before the film is given away; `watch target="face"` is the quick way. More: [LANGUAGE.md: Following a face or a thing](LANGUAGE.md#following-a-face-or-a-thing).
+
+### A label beside someone who moves
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+runner = follow(talk, box=(0.16, 0.11, 0.31, 0.2), at=1s, from=0s, to=6s)
+effect name_tag(obj, name="") {
+  picture
+  draw("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<text x="{w * (obj.x + obj.w * 0.7)}" y="{h * obj.y}" font-size="{h * 0.045}" font-weight="700" fill="white">{name}</text>{end}</svg>""")
+}
+ann = talk | trim(1s, 5s) | name_tag(obj=runner | smooth(0.3s), name="Ann")
+timeline(ann)
+```
+
+`smooth(0.3s)` averages each place with those within 0.15 s of it, so the label does not shake with every small error of the places; where the runner has no place, the label is not drawn. A mask is better not smoothed: it would lag behind what it hides.
 
 ### A progress bar over the whole film
 
@@ -269,6 +303,22 @@ timeline(upright)
 ```
 
 In a 9:16 frame, 16:9 footage is fitted with black bars above and below (the info `LETTERBOX`, which stays). Scaled by (16/9)², the picture fills the frame's height and the frame shows its middle; `x` moves it sideways (above 0.5 the frame shows more of its left part). Titles in an upright frame: [LANGUAGE.md: Titles](LANGUAGE.md#titles).
+
+To keep someone in the middle as they move, a follow gives the position:
+
+```python
+project(fps=25, size=(720,1280))
+talk = load("talk.mp4")
+speaker = follow(talk, box=(0.16, 0.11, 0.31, 0.2), at=1s, from=0s, to=6s)
+effect reframe(obj) {
+  s = 16 / 9 * 16 / 9
+  picture | transform(scale=s, pos=(clamp(0.5 + (0.5 - obj.x) * s, lo=1 - s / 2, hi=s / 2), 0.5))
+}
+upright = talk | trim(1s, 5s) | reframe(obj=speaker | smooth(1s))
+timeline(upright)
+```
+
+`clamp` stops the picture before its edge would show; `smooth(1s)` makes the frame move like a camera, not with every step.
 
 ### A transition of your own
 

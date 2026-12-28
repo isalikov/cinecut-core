@@ -346,6 +346,9 @@ impl Ev<'_> {
             ),
             Val::Image(f) => FxValue::Image((**f).clone()),
             Val::Font(f) => FxValue::Font((**f).clone()),
+            Val::Follow(name, smooth) => {
+                FxValue::Follow(cinecut_model::fx::FollowArg::new(name.clone(), *smooth))
+            }
             other => {
                 return Err(LangError::new(
                     sp,
@@ -649,6 +652,7 @@ impl Ev<'_> {
             args.insert(k.clone(), self.fx_value(v, *ksp, k)?);
             spans.insert(k.clone(), *ksp);
         }
+        self.no_follows(&args, &spans, call.span, "a drawing")?;
         let names: Vec<&str> = args.keys().map(String::as_str).collect();
         let none = BTreeMap::new();
         let luts = BTreeMap::new();
@@ -700,6 +704,12 @@ impl Ev<'_> {
             ));
         }
         let (args, spans) = self.effect_args(&e, &a, &["dur"])?;
+        self.no_follows(
+            &args,
+            &spans,
+            call.span,
+            &format!("{name}() as a clip of its own"),
+        )?;
         let fps = self.fps();
         let shortest = (args.values())
             .filter_map(|v| self.p.clips.get(v.clip()?))
@@ -738,6 +748,12 @@ impl Ev<'_> {
             return Err(LangError::new(sp, "dur= must be at least one frame"));
         }
         let (args, spans) = self.effect_args(e, &a, &["dur"])?;
+        self.no_follows(
+            &args,
+            &spans,
+            call.span,
+            &format!("the transition {name}()"),
+        )?;
         let frames = self.fps().time_to_frames_round(dur);
         e.bind(&args, self.stage(frames)).map_err(|err| {
             self.bind_error(&format!("{name}()"), Some(name), &err, &spans, call.span)
@@ -798,7 +814,8 @@ impl Ev<'_> {
         }
         let (args, spans) = self.effect_args(&e, rest, &[])?;
         let frames = c.clip.frames(self.fps()).max(1);
-        e.bind(&args, self.stage(frames)).map_err(|err| {
+        let placed = self.follows_on(&c.clip, name, &args, &spans, op.span)?;
+        e.bind(&placed, self.stage(frames)).map_err(|err| {
             self.bind_error(&format!("{name}()"), Some(name), &err, &spans, op.span)
         })?;
         let u = EffectUse::new(name.clone(), args);
@@ -948,7 +965,10 @@ impl Ev<'_> {
                 None => (Time::ZERO, frames),
             };
             let e = self.effect(&u.effect, span)?;
-            let bound = e.bind(&u.args, self.stage(total)).map_err(|e| {
+            // Follows with their places for the clip, as it is painted.
+            let placed = cinecut_model::plan::effects_of(&self.p, &c);
+            let args = placed.get(i).map_or(&u.args, |p| &p.args);
+            let bound = e.bind(args, self.stage(total)).map_err(|e| {
                 LangError::new(span, format!("{who}: {}", self.inner(Some(&u.effect), &e)))
             })?;
             self.check_frames(&bound, offset, frames, span, &who, Some(&u.effect))?;

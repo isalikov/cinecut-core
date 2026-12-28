@@ -14,6 +14,7 @@ use cinecut_media::decode::{self, fit_size};
 use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
 use cinecut_model::entry::Clock;
+use cinecut_model::follow::span_text as follow_span;
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     Paint, Seek, SourcePicture, clip_alone, effect_paint_showing, paint_of, source_picture,
@@ -110,6 +111,8 @@ enum Subject {
         picture: SourcePicture,
         origin: Time,
         len: Time,
+        /// A follow watched over its range (`label`): its places are drawn on the frames.
+        follow: bool,
     },
     /// A picture (an asset or a clip of it without effects): one frame, the same at every time.
     Still {
@@ -189,6 +192,132 @@ fn source_frames(k: u64, reading: u32, on_clock: bool) -> u64 {
     }
 }
 
+impl Subject {
+    /// Where a watched follow's range starts in its source: times given for it are source
+    /// times. Zero for anything else.
+    fn follow_from(&self) -> Time {
+        match self {
+            Subject::Source {
+                follow: true,
+                origin,
+                ..
+            } => *origin,
+            _ => Time::ZERO,
+        }
+    }
+}
+
+/// A box drawn on a frame of a watched follow: a rect in fractions of the picture (centre and
+/// size) and its colour.
+type Drawn = ([f64; 4], [u8; 3]);
+
+/// Places followed, where they look less like the boxes given, and the boxes given.
+const FOLLOWED: [u8; 3] = [64, 220, 96];
+const CHECK: [u8; 3] = [255, 150, 40];
+const GIVEN: [u8; 3] = [80, 200, 255];
+const NOT_SEEN: [u8; 3] = [255, 80, 80];
+
+/// What frame `src` of follow `name` shows: its caption, data, the boxes to draw and the word
+/// burnt in where it has no place.
+fn follow_pick(
+    name: &str,
+    f: &cinecut_model::follow::Follow,
+    src: Time,
+) -> (String, Value, Vec<Drawn>, Option<&'static str>) {
+    use cinecut_model::follow::{Seen, named};
+    let times = f.places.times();
+    let Some(j) = named(times, src) else {
+        return (
+            "before its first frame".into(),
+            json!({ "state": "beyond" }),
+            Vec::new(),
+            None,
+        );
+    };
+    let check = f.check.iter().any(|(a, b)| *a <= times[j] && times[j] < *b);
+    let disagree = (f.disagree.iter()).find(|(a, b)| *a <= times[j] && times[j] < *b);
+    let given: Vec<[f64; 4]> = (f.boxes.iter())
+        .filter(|b| named(times, b.at) == Some(j))
+        .map(|b| b.rect)
+        .collect();
+    let (state, word) = match f.places.seen()[j] {
+        Seen::Place(_) => ("followed", None),
+        Seen::Lost => ("lost", Some("LOST")),
+        Seen::Outside => ("outside", Some("OUTSIDE")),
+    };
+    let place = f.places.seen()[j].rect();
+    let mut draw: Vec<Drawn> = place
+        .map(|r| (r, if check { CHECK } else { FOLLOWED }))
+        .into_iter()
+        .collect();
+    draw.extend(given.iter().map(|r| (*r, GIVEN)));
+    let mut sub = word.unwrap_or(state).to_string();
+    if disagree.is_some() {
+        sub.push_str(", boxes disagree");
+    }
+    if check {
+        sub.push_str(", check");
+    }
+    if !given.is_empty() {
+        sub.push_str(", box given");
+    }
+    let meta = json!({
+        "follow": name,
+        "state": state,
+        "place": place,
+        "check": check,
+        "disagree": disagree.map(|d| f.disagree_text(*d)),
+        "given": given.first(),
+    });
+    (sub, meta, draw, word)
+}
+
+/// The times, from `origin`, at which the frames the boxes of `f` were given on are shown in
+/// `[from, to)` (from `origin` too): each frame's own time, or `from` for one that began before
+/// it, so that each is read; at most `n`, spread over them when there are more.
+fn box_frames(
+    f: &cinecut_model::follow::Follow,
+    origin: Time,
+    (from, to): (Time, Time),
+    n: usize,
+) -> Vec<Time> {
+    let times = f.places.times();
+    let mut all: Vec<Time> = (f.boxes.iter())
+        .filter_map(|b| cinecut_model::follow::named(times, b.at))
+        .filter_map(|j| {
+            // A frame lasts until the next one; the last, until the range ends.
+            let start = times[j].saturating_sub(origin);
+            let end = times.get(j + 1).map_or(to, |t| t.saturating_sub(origin));
+            (start < to && end > from).then_some(start.max(from))
+        })
+        .collect();
+    // Two boxes on one frame show it once.
+    all.dedup();
+    let step = all.len().div_ceil(n.max(1)).max(1);
+    all.into_iter().step_by(step).collect()
+}
+
+/// `draw` on `img`, a frame of the whole picture: each box outlined two pixels wide, and `word`
+/// in the lower left.
+fn draw_follow(img: &mut Image, draw: &[Drawn], word: Option<&str>) {
+    let (w, h) = (f64::from(img.w), f64::from(img.h));
+    for ([x, y, bw, bh], c) in draw {
+        let (x0, y0) = (((x - bw / 2.0) * w).round(), ((y - bh / 2.0) * h).round());
+        let (pw, ph) = ((bw * w).round().max(2.0), (bh * h).round().max(2.0));
+        img.rect_outline(x0 as i64, y0 as i64, pw as i64, ph as i64, *c);
+        img.rect_outline(
+            x0 as i64 + 1,
+            y0 as i64 + 1,
+            pw as i64 - 2,
+            ph as i64 - 2,
+            *c,
+        );
+    }
+    if let Some(word) = word {
+        img.label(4, i64::from(img.h) - 20, word, 2, NOT_SEEN, [0, 0, 0]);
+    }
+}
+
 impl WatchReq {
     /// The rendered timeline is watched: needs a preview render (otherwise only sources are
     /// read, see `Engine::snapshot`).
@@ -218,24 +347,45 @@ impl Engine {
         if target == "timeline" {
             return Ok(Subject::Timeline);
         }
-        let source =
-            |asset_id: &str, label: &str, from: Time, to: Time| -> Result<Subject, String> {
-                let a = &p.assets[asset_id];
-                let v = a.media.video.as_ref();
-                Ok(Subject::Source {
-                    id: asset_id.to_string(),
-                    label: label.to_string(),
-                    path: PathBuf::from(&a.path),
-                    fingerprint: a.fingerprint.clone(),
-                    analysis: crate::analysis_key(a),
-                    rate: v.map(|v| v.rate).unwrap_or(Rate::fps(30)),
-                    dw: v.map(|v| v.display_width).unwrap_or(0),
-                    dh: v.map(|v| v.display_height).unwrap_or(0),
-                    picture: source_picture(a),
-                    origin: from,
-                    len: to.saturating_sub(from),
-                })
-            };
+        let source = |asset_id: &str,
+                      label: &str,
+                      from: Time,
+                      to: Time,
+                      follow: bool|
+         -> Result<Subject, String> {
+            let a = &p.assets[asset_id];
+            let v = a.media.video.as_ref();
+            Ok(Subject::Source {
+                id: asset_id.to_string(),
+                label: label.to_string(),
+                path: PathBuf::from(&a.path),
+                fingerprint: a.fingerprint.clone(),
+                analysis: crate::analysis_key(a),
+                rate: v.map(|v| v.rate).unwrap_or(Rate::fps(30)),
+                dw: v.map(|v| v.display_width).unwrap_or(0),
+                dh: v.map(|v| v.display_height).unwrap_or(0),
+                picture: source_picture(a),
+                origin: from,
+                len: to.saturating_sub(from),
+                follow,
+            })
+        };
+        // A follow: its source over its range, its places drawn.
+        if let Some(f) = p.follows.get(target) {
+            if sound {
+                return Err(format!(
+                    "'{target}' is a follow and has no sound: mode=\"audio\" goes with target=\"{}\"",
+                    f.asset
+                ));
+            }
+            if !p.assets.contains_key(&f.asset) {
+                return Err(format!(
+                    "follow '{target}' follows '{}', which is gone",
+                    f.asset
+                ));
+            }
+            return source(&f.asset, target, f.from, f.to, true);
+        }
         // A drawing: a clip of it, or a clip over the whole drawn asset.
         let drawn = match (p.assets.get(target), p.clips.get(target)) {
             (Some(a), _) if a.is_drawn() => {
@@ -282,7 +432,7 @@ impl Engine {
         }
         if p.assets.contains_key(target) {
             let len = p.assets[target].media.duration;
-            return source(target, target, Time::ZERO, len);
+            return source(target, target, Time::ZERO, len, false);
         }
         if !sound
             && let Some(c) = p.clips.get(target)
@@ -311,11 +461,12 @@ impl Engine {
             });
         }
         if let Some(c) = p.clips.get(target) {
-            return source(&c.asset, &c.id, c.src_in, c.src_out);
+            return source(&c.asset, &c.id, c.src_in, c.src_out, false);
         }
         let mut known: Vec<&str> = vec!["timeline"];
         known.extend(p.assets.keys().map(|s| s.as_str()));
         known.extend(p.clips.keys().map(|s| s.as_str()));
+        known.extend(p.follows.keys().map(|s| s.as_str()));
         Err(format!(
             "unknown target '{target}' (targets: {})",
             known.join(", ")
@@ -337,10 +488,13 @@ impl Engine {
         };
         let fx = (self.compiled.effect(&def))
             .map_err(|e| format!("effect {name} does not compile: {e}"))?;
-        // Clip parameters are shown neutral pictures; other values need their defaults.
+        // Clip parameters are shown neutral pictures, follow parameters the example; other
+        // values need their defaults.
         let is_clip = |p: &cinecut_lang::fx::Param| p.kind == Some(cinecut_lang::fx::Kind::Clip);
+        let is_follow =
+            |p: &cinecut_lang::fx::Param| p.kind == Some(cinecut_lang::fx::Kind::Follow);
         let missing: Vec<String> = (fx.params().iter())
-            .filter(|p| p.default.is_none() && !is_clip(p))
+            .filter(|p| p.default.is_none() && !is_clip(p) && !is_follow(p))
             .map(|p| format!("'{}'", p.name))
             .collect();
         if !missing.is_empty() {
@@ -357,17 +511,32 @@ impl Engine {
         let shown: Vec<(String, bool)> = (fx.inputs().iter())
             .map(|n| (n.clone(), fx.params().iter().any(|p| &p.name == n)))
             .collect();
-        let paint = effect_paint_showing(self.project(), name, frames, picture, &shown)
+        let follows: Vec<String> = (fx.params().iter())
+            .filter(|p| is_follow(p))
+            .map(|p| p.name.clone())
+            .collect();
+        let paint = effect_paint_showing(self.project(), name, frames, picture, &shown, &follows)
             .ok_or_else(|| format!("no effect '{name}'"))?;
         // Each clip it shows is a neutral picture of its own colour.
         let colour = |n: &str| {
             let k = fx.inputs().iter().position(|i| i == n).unwrap_or(0);
             NEUTRAL_TINTS[k % NEUTRAL_TINTS.len()].0
         };
+        let lost = {
+            let len = fps.frames_to_time(frames);
+            let half = Time(cinecut_model::follow::EXAMPLE_LOST.0 / 2);
+            let mid = Time(len.0 / 2);
+            follow_span((mid.saturating_sub(half), mid.saturating_add(half)))
+        };
         let defaults: Vec<String> = (fx.params().iter())
-            .map(|p| match is_clip(p) {
-                true => format!("{}={}", p.name, colour(&p.name)),
-                false => format!("{}={}", p.name, p.default.as_deref().unwrap_or_default()),
+            .map(|p| {
+                if is_clip(p) {
+                    format!("{}={}", p.name, colour(&p.name))
+                } else if is_follow(p) {
+                    format!("{}=a square crossing the middle, lost at {lost}", p.name)
+                } else {
+                    format!("{}={}", p.name, p.default.as_deref().unwrap_or_default())
+                }
             })
             .collect();
         let over = if fx.is_transition() {
@@ -418,11 +587,14 @@ impl Engine {
         if len.0 <= 0 {
             return Err("nothing to watch: the range is empty (is the timeline empty?)".into());
         }
+        // A follow is watched on its source's clock, which its notes give times in.
+        let shift = subject.follow_from();
         let from = req
             .from
             .as_ref()
             .map(|v| time_arg(v, fps))
             .transpose()?
+            .map(|t| t.saturating_sub(shift))
             .unwrap_or(Time::ZERO)
             .max(Time::ZERO);
         let to = req
@@ -430,15 +602,28 @@ impl Engine {
             .as_ref()
             .map(|v| time_arg(v, fps))
             .transpose()?
+            .map(|t| t.saturating_sub(shift))
             .unwrap_or(len)
             .min(len);
         if to <= from {
-            return Err(format!(
-                "empty range {}..{} (length is {})",
-                from.clock_short(),
-                to.clock_short(),
-                len.clock_short()
-            ));
+            return Err(match &subject {
+                Subject::Source {
+                    follow: true,
+                    label,
+                    ..
+                } => format!(
+                    "empty range {}..{}: follow '{label}' runs {}",
+                    from.saturating_add(shift).clock_short(),
+                    to.saturating_add(shift).clock_short(),
+                    follow_span((shift, shift.saturating_add(len)))
+                ),
+                _ => format!(
+                    "empty range {}..{} (length is {})",
+                    from.clock_short(),
+                    to.clock_short(),
+                    len.clock_short()
+                ),
+            });
         }
         match mode {
             "sheet" | "shots" | "frames" => {
@@ -492,8 +677,9 @@ impl Engine {
                         times.len()
                     ));
                 }
+                let shift = subject.follow_from();
                 for v in times {
-                    let t = time_arg(v, fps)?;
+                    let t = time_arg(v, fps)?.saturating_sub(shift);
                     picks.push(Shot {
                         t: snap_named(t),
                         label: String::new(),
@@ -610,18 +796,45 @@ impl Engine {
             _ => {
                 let n = req.n.unwrap_or(12).clamp(1, MAX_SHEET_FRAMES) as i64;
                 let span = to.saturating_sub(from);
-                for i in 0..n {
-                    let t = Time(
-                        from.0 + ((span.0 as i128 * (2 * i as i128 + 1)) / (2 * n as i128)) as i64,
-                    );
-                    picks.push(Shot {
-                        t: snap_floor(t),
-                        label: String::new(),
-                        sub: None,
-                        meta: Value::Null,
-                    });
+                let mut times: Vec<Time> = (0..n)
+                    .map(|i| {
+                        let t = Time(
+                            from.0
+                                + ((span.0 as i128 * (2 * i as i128 + 1)) / (2 * n as i128)) as i64,
+                        );
+                        snap_floor(t)
+                    })
+                    .collect();
+                // A follow's sheet holds the frames its boxes were given on, as many as fit:
+                // each in place of the nearest frame of the spread.
+                let given = match subject {
+                    Subject::Source {
+                        follow: true,
+                        label,
+                        origin,
+                        ..
+                    } if mode == "sheet" => (self.project().follows.get(label))
+                        .map(|f| box_frames(f, *origin, (from, to), n as usize))
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let mut kept = vec![false; times.len()];
+                for g in given {
+                    let near = (0..times.len())
+                        .filter(|&k| !kept[k])
+                        .min_by_key(|&k| times[k].saturating_sub(g).0.unsigned_abs());
+                    if let Some(k) = near {
+                        (times[k], kept[k]) = (g, true);
+                    }
                 }
-                picks.dedup_by(|a, b| a.t == b.t);
+                times.sort();
+                times.dedup();
+                picks.extend(times.into_iter().map(|t| Shot {
+                    t,
+                    label: String::new(),
+                    sub: None,
+                    meta: Value::Null,
+                }));
             }
         }
         if picks.is_empty() {
@@ -638,6 +851,9 @@ impl Engine {
         };
         // 2. Resolve the file to decode and the label of every pick.
         let mut notes: Vec<String> = Vec::new();
+        // A watched follow: what to draw on each pick, and what it is.
+        let mut follow_draw: Vec<(Vec<Drawn>, Option<&'static str>)> = Vec::new();
+        let mut follow_data = Value::Null;
         let (file, dw, dh, origin, source, title) = match subject {
             Subject::Source {
                 id,
@@ -649,9 +865,23 @@ impl Engine {
                 picture,
                 origin,
                 analysis,
+                follow,
                 ..
             } => {
                 let shots = self.cache().video(fingerprint, analysis);
+                let followed = (*follow)
+                    .then(|| self.project().follows.get(label).cloned())
+                    .flatten();
+                if let Some(f) = &followed {
+                    notes.extend(f.notes(label));
+                    if f.fingerprint != *fingerprint {
+                        notes.push(format!(
+                            "the file of '{id}' changed since it was followed: the boxes are where the object was in the file followed (BAD_FOLLOW)"
+                        ));
+                    }
+                    follow_data = crate::follow::data(label, f);
+                }
+                let as_clip = label != id && followed.is_none();
                 for p in picks.iter_mut() {
                     let src = origin.saturating_add(p.t);
                     let shot_n = shots.as_ref().and_then(|v| {
@@ -660,13 +890,23 @@ impl Engine {
                             .find(|s| src >= s.start && src < s.end)
                             .map(|s| s.n)
                     });
-                    p.label = if label == id {
-                        format!("{id} {}", src.clock_short())
-                    } else {
+                    // A follow's name is in the header: its labels give the time alone, which
+                    // then shows whole under portrait frames.
+                    p.label = if followed.is_some() {
+                        src.clock_short()
+                    } else if as_clip {
                         format!("{label} +{}", p.t.clock_short())
+                    } else {
+                        format!("{label} {}", src.clock_short())
                     };
+                    if let Some(f) = &followed {
+                        let (sub, m, draw, word) = follow_pick(label, f, src);
+                        p.sub = Some(sub);
+                        merge(&mut p.meta, m);
+                        follow_draw.push((draw, word));
+                    }
                     if p.sub.is_none() {
-                        p.sub = if label == id {
+                        p.sub = if !as_clip {
                             shot_n.map(|n| format!("shot {n}"))
                         } else {
                             Some(format!(
@@ -677,7 +917,7 @@ impl Engine {
                         };
                     }
                     let mut m = json!({ "source": id, "src": src.clock_short(), "src_s": src.as_secs_f64() });
-                    if label != id {
+                    if as_clip {
                         m["clip"] = json!(label);
                         m["clip_offset"] = json!(p.t.clock_short());
                     }
@@ -694,7 +934,13 @@ impl Engine {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let title = format!(
-                    "{label} ({name}) {}-{} {mode}{header_extra}",
+                    "{}{label}{} ({name}) {}-{} {mode}{header_extra}",
+                    if followed.is_some() { "follow " } else { "" },
+                    if followed.is_some() {
+                        format!(" of {id}")
+                    } else {
+                        String::new()
+                    },
                     origin.saturating_add(from).clock_short(),
                     origin.saturating_add(to).clock_short()
                 );
@@ -1157,6 +1403,11 @@ impl Engine {
                 }
             }
         }
+        for (img, (draw, word)) in frames.iter_mut().zip(&follow_draw) {
+            if let Some(img) = img {
+                draw_follow(img, draw, *word);
+            }
+        }
         let mut lines = vec![title.clone()];
         lines.extend(notes);
         let mut meta = Vec::new();
@@ -1201,7 +1452,10 @@ impl Engine {
             lines.push(note);
         }
         lines.extend(heavy_hint);
-        let data = json!({ "target": req.target, "mode": mode, "frames": meta });
+        let mut data = json!({ "target": req.target, "mode": mode, "frames": meta });
+        if !follow_data.is_null() {
+            data["follow"] = follow_data;
+        }
         Ok(Reply {
             ok: true,
             text: lines.join("\n"),

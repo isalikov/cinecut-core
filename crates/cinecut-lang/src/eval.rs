@@ -8,6 +8,7 @@ use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::fx::{Bound, FxError, Place};
 use cinecut_model::duck::{DUCK_FADE, Duck};
+use cinecut_model::follow::{Follow, FollowBox};
 use cinecut_model::fx::ImageFile;
 use cinecut_model::look::{Grade, Look, Lut};
 use cinecut_model::project::{
@@ -19,8 +20,10 @@ use cinecut_model::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_model::text::{FaceChoice, FontFile, Preset, Shadow, TextLook, TextStyle, Weight};
 use cinecut_model::time::{Rate, Speed, Time, div_round};
 use cinecut_model::transcript::{Transcript, find_phrase};
+use std::collections::BTreeMap;
 
 mod effects;
+mod follow;
 
 #[cfg(test)]
 pub(crate) use effects::taken_names;
@@ -72,6 +75,19 @@ pub trait Host {
             "cannot read the image '{path}': images are not available here"
         ))
     }
+    /// Follows an object through footage `asset` over `[from, to)` of its source time from
+    /// `boxes` (D67): kept from before or run now; `name` names it in progress.
+    fn follow(
+        &mut self,
+        name: &str,
+        asset: &Asset,
+        from: Time,
+        to: Time,
+        boxes: &[FollowBox],
+    ) -> Result<Follow, String> {
+        let _ = (name, asset, from, to, boxes);
+        Err("following is not available here".into())
+    }
     /// Everything that would fail when drawing frame `at` of `fx`, without drawing it.
     fn check_frame(&mut self, fx: &Bound, at: Time) -> Result<(), FxError> {
         let _ = (fx, at);
@@ -111,6 +127,8 @@ pub struct Outcome {
     pub project: Project,
     /// Query results and informational messages produced by the script.
     pub notes: Vec<String>,
+    /// The follows the script made or named with `follow()`, in order, each once.
+    pub follows: Vec<String>,
 }
 
 /// Parameters of `title()` and `subtitles()` that set how the text looks.
@@ -173,9 +191,11 @@ pub const FUNCTIONS: &[&str] = &[
     "import",
     "min",
     "max",
+    "follow",
 ];
-/// Functions and operations added with drawings and effects (and `min`, `max`): old scripts may
-/// use these words as names of their own values, so they stay allowed as names.
+/// Functions and operations added with drawings and effects (and `min`, `max`, `follow`,
+/// `smooth`): old scripts may use these words as names of their own values, so they stay allowed
+/// as names.
 const NEW_NAMES: &[&str] = &[
     "draw",
     "image",
@@ -185,6 +205,8 @@ const NEW_NAMES: &[&str] = &[
     "max",
     "remove_effects",
     "freeze",
+    "follow",
+    "smooth",
 ];
 
 /// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
@@ -235,6 +257,7 @@ pub const PIPE_OPS: &[&str] = &[
     "grade",
     "lut",
     "remove_effects",
+    "smooth",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -281,6 +304,8 @@ enum Val {
     Image(Box<ImageFile>),
     /// A face of a font file for a drawing or an effect (`font("My.ttf")`).
     Font(Box<FontFile>),
+    /// An object followed through a source (by name), smoothed over a time when given.
+    Follow(String, Option<Time>),
     Unit,
 }
 
@@ -302,6 +327,7 @@ impl Val {
             Val::At(_) => "anchor",
             Val::Image(_) => "image",
             Val::Font(_) => "font",
+            Val::Follow(..) => "follow",
             Val::Unit => "nothing",
         }
     }
@@ -327,6 +353,8 @@ pub(crate) fn eval_program_in(
         p: base.clone(),
         host,
         notes: Vec::new(),
+        follows: Vec::new(),
+        waiting: BTreeMap::new(),
         steps: 0,
         src,
         fx: effects::State::default(),
@@ -347,6 +375,7 @@ pub(crate) fn eval_program_in(
             StmtKind::Effect(decl) => ev.define(decl, stmt.span)?,
         }
     }
+    ev.run_follows(None)?;
     // Items anchored to V1 clips follow them; drawings no clip uses go, the others follow the
     // settings.
     ev.p.follow_anchors();
@@ -361,9 +390,16 @@ pub(crate) fn eval_program_in(
             st.cues = cues;
         }
     }
+    // What each follow named came to, once, after the script's last word on it.
+    for name in &ev.follows {
+        if let Some(f) = ev.p.follows.get(name) {
+            ev.notes.extend(f.notes(name));
+        }
+    }
     Ok(Outcome {
         project: ev.p,
         notes: ev.notes,
+        follows: ev.follows,
     })
 }
 
@@ -371,6 +407,10 @@ struct Ev<'h> {
     p: Project,
     host: &'h mut dyn Host,
     notes: Vec<String>,
+    /// The follows named with `follow()`.
+    follows: Vec<String>,
+    /// Follows defined but not run yet (`Follow::waiting`), with their asset and the call.
+    waiting: BTreeMap<String, (Asset, Span)>,
     steps: usize,
     /// The text of the script, when known.
     src: &'h str,
@@ -481,6 +521,7 @@ impl Ev<'_> {
             || self.p.titles.contains_key(name)
             || self.p.sequences.contains_key(name)
             || self.p.values.contains_key(name)
+            || self.p.follows.contains_key(name)
     }
 
     fn fresh(&mut self, kind: &str) -> String {
@@ -538,6 +579,9 @@ impl Ev<'_> {
                 if self.p.annotations.contains_key(name) {
                     return Err(conflict("an annotation"));
                 }
+                if self.p.follows.contains_key(name) {
+                    return Err(conflict("a follow"));
+                }
                 self.p.values.remove(name);
                 let mut clip = cv.clip;
                 clip.id = name.to_string();
@@ -564,6 +608,16 @@ impl Ev<'_> {
                     return Err(LangError::new(
                         span,
                         format!("'{id}' already has a name; refer to it as '{id}'"),
+                    ));
+                }
+            }
+            Val::Follow(id, smooth) => {
+                if id != name || smooth.is_some() {
+                    return Err(LangError::new(
+                        span,
+                        format!(
+                            "follow '{id}' already has a name; refer to it as '{id}', and smooth it where an effect is given it: c | f(obj={id} | smooth(1s))"
+                        ),
                     ));
                 }
             }
@@ -611,10 +665,11 @@ impl Ev<'_> {
         if self.p.clips.contains_key(name)
             || self.p.assets.contains_key(name)
             || self.p.annotations.contains_key(name)
+            || self.p.follows.contains_key(name)
         {
             return Err(LangError::new(
                 span,
-                format!("'{name}' already names a clip, asset or annotation"),
+                format!("'{name}' already names a clip, asset, annotation or follow"),
             ));
         }
         self.p.values.insert(name.to_string(), s);
@@ -640,7 +695,8 @@ impl Ev<'_> {
             | Val::Title(_)
             | Val::Seq(_)
             | Val::Image(_)
-            | Val::Font(_) => None,
+            | Val::Font(_)
+            | Val::Follow(..) => None,
             Val::Time(t) => Some(format!("{label} = {t}")),
             Val::Num(n, _) => Some(format!("{label} = {n}")),
             Val::Str(s) => Some(format!("{label} = \"{s}\"")),
@@ -693,6 +749,12 @@ impl Ev<'_> {
             ExprKind::Str(s) => Ok(Val::Str(s.clone())),
             ExprKind::Bool(b) => Ok(Val::Bool(*b)),
             ExprKind::Ident(name) => self.resolve(name, e.span),
+            ExprKind::Member { name, field } => Err(LangError::new(
+                e.span,
+                format!(
+                    "{name}.{field}: members of a follow are read inside effects, by a parameter given it: effect f(obj) {{ … obj.x … }} and c | f(obj={name})"
+                ),
+            )),
             ExprKind::List(items) => {
                 if items.len() > MAX_LIST {
                     return Err(LangError::new(
@@ -857,6 +919,9 @@ impl Ev<'_> {
         if self.p.sequences.contains_key(name) {
             return Ok(Val::Seq(name.to_string()));
         }
+        if self.p.follows.contains_key(name) {
+            return Ok(Val::Follow(name.to_string(), None));
+        }
         if let Some(v) = self.p.values.get(name) {
             return Ok(match v {
                 Scalar::Time(t) => Val::Time(*t),
@@ -872,6 +937,7 @@ impl Ev<'_> {
             .chain(self.p.annotations.keys())
             .chain(self.p.titles.keys())
             .chain(self.p.values.keys())
+            .chain(self.p.follows.keys())
             .map(|s| s.as_str());
         let hint = suggest(name, names.chain(FUNCTIONS.iter().copied()));
         let call_hint = if FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name) {
@@ -1386,7 +1452,8 @@ impl Ev<'_> {
                     Val::Clip(ClipVal { id: Some(id), .. })
                     | Val::Asset(id)
                     | Val::Ann(id)
-                    | Val::Seq(id) => id.clone(),
+                    | Val::Seq(id)
+                    | Val::Follow(id, None) => id.clone(),
                     other => {
                         return Err(LangError::new(
                             sp,
@@ -1398,6 +1465,7 @@ impl Ev<'_> {
                 Ok(Val::Unit)
             }
             "annotate" => self.annotate(a, bind),
+            "follow" => self.follow(a, bind),
             "draw" => self.draw(call, a),
             "image" => self.image(a),
             "font" => self.font(a),
@@ -1705,6 +1773,23 @@ impl Ev<'_> {
     fn pipe_op(&mut self, op: &Call, a: Args) -> Result<Val, LangError> {
         let span = op.span;
         let (base, bsp) = a.pos[0].clone();
+        if let Val::Follow(name, _) = &base {
+            let rest = Args {
+                fname: a.fname.clone(),
+                span: a.span,
+                pos: a.pos[1..].to_vec(),
+                kw: a.kw.clone(),
+            };
+            return match op.name.as_str() {
+                "smooth" => self.smooth(name, &rest),
+                other => Err(LangError::new(
+                    span,
+                    format!(
+                        "'| {other}' needs an asset or clip on the left, got the follow '{name}', which takes | smooth(d)"
+                    ),
+                )),
+            };
+        }
         // Operations on assets other than trim/shot first take the whole asset as a clip.
         let mut cv = match (&base, op.name.as_str()) {
             (Val::Asset(_), "trim" | "shot" | "phrase") => None,
@@ -2062,6 +2147,10 @@ impl Ev<'_> {
             }
             "remove_effects" => self.remove_effects(op, cv, &rest),
             other if self.is_effect(other) => self.use_effect(op, cv, &rest),
+            "smooth" => Err(LangError::new(
+                span,
+                "smooth() smooths a follow where an effect is given it: c | hide(obj=face | smooth(1s))",
+            )),
             other => {
                 let hint = if FUNCTIONS.contains(&other) {
                     format!(" ('{other}' is a function: call it as {other}(...))")
@@ -2361,6 +2450,24 @@ impl Ev<'_> {
         if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
             return Ok(());
         }
+        if self.p.follows.contains_key(name) {
+            // Taking it off quietly would show what it hides.
+            let users: Vec<String> = (self.p.follow_users(name).iter())
+                .map(|(clip, effect)| format!("{clip} ({effect})"))
+                .collect();
+            if !users.is_empty() {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "follow '{name}' is given to effects on clips {}: take those effects off first (c | remove_effects(\"name\")) or delete the clips",
+                        users.join(", ")
+                    ),
+                ));
+            }
+            self.p.follows.remove(name);
+            self.waiting.remove(name);
+            return Ok(());
+        }
         if self.p.assets.contains_key(name) {
             let users: Vec<&str> = self
                 .p
@@ -2375,6 +2482,19 @@ impl Ev<'_> {
                     format!(
                         "asset '{name}' is used by clips {}; delete them first",
                         users.join(", ")
+                    ),
+                ));
+            }
+            let follows: Vec<&str> = (self.p.follows.iter())
+                .filter(|(_, f)| f.asset == name)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if !follows.is_empty() {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "asset '{name}' is followed by {}; delete those first",
+                        follows.join(", ")
                     ),
                 ));
             }

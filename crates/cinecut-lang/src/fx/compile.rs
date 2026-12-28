@@ -3,11 +3,11 @@
 
 use super::funcs::{self, Func, SPECIAL, Sig};
 use super::ir::{
-    Inner, Item, K, LayerDef, MaskDef, Node, Op, Pos, Source, Src, TNode, Template, Treat,
+    Inner, Item, K, LayerDef, MaskDef, Member, Node, Op, Pos, Source, Src, TNode, Template, Treat,
 };
 use super::template::{self, Piece};
 use super::text::{TextMap, literal_map};
-use super::value::{MAX_LIST, V};
+use super::value::{self, MAX_LIST, V};
 use super::{Files, FontRef, Kind, Param, limits};
 use crate::ast::{Arg, BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::error::{LangError, suggest};
@@ -183,6 +183,8 @@ struct Slot {
     what: What,
     used: bool,
     kind: Option<Kind>,
+    /// Where it is first read as a plain value (a follow is read only by members).
+    plain: Option<Pos>,
 }
 
 pub(crate) struct Compiler<'a> {
@@ -372,6 +374,13 @@ impl<'a> Compiler<'a> {
         }
         work(&items)?;
         self.unused()?;
+        // A parameter read with members takes a follow.
+        for (i, p) in params.iter_mut().enumerate() {
+            if self.slots[i].kind == Some(Kind::Follow) {
+                p.kind = Some(Kind::Follow);
+                kinds[i] = Some(Kind::Follow);
+            }
+        }
         Ok(Inner {
             name: def.name.clone(),
             params,
@@ -495,6 +504,7 @@ impl<'a> Compiler<'a> {
             what,
             used: false,
             kind,
+            plain: None,
         });
         self.scope.insert(name.to_string(), slot);
         slot
@@ -980,6 +990,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Str(s) => K::Const(V::Text(s.as_str().into())),
             ExprKind::Bool(b) => K::Const(V::Bool(*b)),
             ExprKind::Ident(name) => self.name(name, pos)?,
+            ExprKind::Member { name, field } => self.member(name, field, pos)?,
             ExprKind::List(items) => {
                 if items.len() > MAX_LIST {
                     return fail(pos, format!("list longer than {MAX_LIST} items"));
@@ -1048,7 +1059,12 @@ impl<'a> Compiler<'a> {
             _ => {}
         }
         if let Some(&slot) = self.scope.get(name) {
-            self.slots[slot as usize].used = true;
+            let s = &mut self.slots[slot as usize];
+            if s.kind == Some(Kind::Follow) {
+                return fail(pos, format!("'{name}' is a follow: {}", value::FOLLOW_READ));
+            }
+            s.used = true;
+            s.plain.get_or_insert(pos);
             return Ok(K::Var(slot));
         }
         if let Some(at) = self.later.get(name) {
@@ -1073,6 +1089,70 @@ impl<'a> Compiler<'a> {
             pos,
             format!("unknown name '{name}'{}", hint(name, candidates)),
         )
+    }
+
+    /// `name.field`: a member of a parameter given a follow, which this makes its kind.
+    fn member(&mut self, name: &str, field: &str, pos: Pos) -> R<K> {
+        let what = format!("{name}.{field}");
+        if let Some(param) = &self.default_of {
+            return fail(
+                pos,
+                format!(
+                    "the default of '{param}' cannot read {what}: defaults are computed once, before the first frame"
+                ),
+            );
+        }
+        let Some(&slot) = self.scope.get(name) else {
+            let which = if BUILTIN.contains(&name) || self.later.contains_key(name) {
+                format!("'{name}' is not a parameter")
+            } else {
+                format!("unknown name '{name}' in {what}")
+            };
+            return fail(
+                pos,
+                format!("{which}: members are read of a parameter given a follow"),
+            );
+        };
+        let Some(m) = Member::of(field) else {
+            return fail(
+                pos,
+                format!("a follow has no member '{field}': {}", value::FOLLOW_READ),
+            );
+        };
+        let s = &mut self.slots[slot as usize];
+        if s.what != What::Param {
+            return fail(
+                pos,
+                format!(
+                    "'{name}' is not a parameter: members are read of a parameter given a follow"
+                ),
+            );
+        }
+        match s.kind {
+            None | Some(Kind::Follow) => {}
+            Some(k) => {
+                return fail(
+                    pos,
+                    format!(
+                        "'{name}' has a default ({}), so it is not a follow: a parameter read as {what} has no default",
+                        value::a(k)
+                    ),
+                );
+            }
+        }
+        if let Some(at) = s.plain {
+            return fail(
+                at,
+                format!(
+                    "'{name}' is read as {what} (line {}), so it is a follow: {}",
+                    pos.span.line,
+                    value::FOLLOW_READ
+                ),
+            );
+        }
+        s.kind = Some(Kind::Follow);
+        s.used = true;
+        Ok(K::Member(slot, m))
     }
 
     fn call(&mut self, c: &Call) -> R<K> {
@@ -1256,6 +1336,8 @@ impl<'a> Compiler<'a> {
                 Some(Kind::Number)
             }
             K::Var(s) => self.slots[*s as usize].kind,
+            K::Member(_, Member::Seen) => Some(Kind::Bool),
+            K::Member(..) => Some(Kind::Number),
             K::List(_) => Some(Kind::List),
             K::Not(_) => Some(Kind::Bool),
             K::Bin(op, a, b) => match op {

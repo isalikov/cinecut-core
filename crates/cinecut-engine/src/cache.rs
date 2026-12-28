@@ -26,12 +26,14 @@
 
 use crate::fs::write_atomic;
 use cinecut_model::entry::{Clock, Entries};
+use cinecut_model::follow::Follow;
 use cinecut_model::hearing::{HEARING_VERSION, Hearing};
 use cinecut_model::project::{MediaInfo, fnv1a64};
 use cinecut_model::time::Time;
 use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript};
 use cinecut_perception::audio::{AUDIO_ANALYSIS_VERSION, AudioAnalysis};
 use cinecut_perception::image::Image;
+use cinecut_perception::track::TRACK_VERSION;
 use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -289,6 +291,24 @@ impl Cache {
 
     pub fn put_clock(&self, fp: &str, proxy: Option<u32>, c: &Clock) -> Result<(), String> {
         Self::write_json(&self.clock_path(fp, proxy), c)
+    }
+
+    fn follow_path(&self, fp: &str, key: &str) -> PathBuf {
+        // k2: with the stretches where the boxes disagree.
+        self.media_dir(fp).join(format!(
+            "follow-k2-t{TRACK_VERSION}-{key}-{}.json",
+            self.backend_tag
+        ))
+    }
+
+    /// An object followed through a source, as found before; `key` names its definition
+    /// (`follow::find`).
+    pub fn follow(&self, fp: &str, key: &str) -> Option<Follow> {
+        Self::read_json(&self.follow_path(fp, key))
+    }
+
+    pub fn put_follow(&self, fp: &str, key: &str, f: &Follow) -> Result<(), String> {
+        Self::write_json(&self.follow_path(fp, key), f)
     }
 
     /// The picture analysis of a source; `key` is `crate::analysis_key` of its asset.

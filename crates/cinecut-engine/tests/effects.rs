@@ -371,6 +371,7 @@ fn the_host_reads_texts_and_pictures_and_checks_frames() {
     let cache = Cache::new(dir.join(".cache"), "test");
     let cancel = CancelToken::new();
     let mut shelf = Shelf::new();
+    let follows = std::collections::BTreeMap::new();
     let mut host = EngineHost {
         backend: None,
         backend_err: "no backend in this test",
@@ -380,6 +381,7 @@ fn the_host_reads_texts_and_pictures_and_checks_frames() {
         cancel: &cancel,
         transcript_key: None,
         shelf: &mut shelf,
+        follows: &follows,
     };
     std::fs::write(dir.join("cards/c.svg"), "<svg/>").expect("svg");
     std::fs::write(dir.join("news.cine"), "effect e() { picture }").expect("pack");

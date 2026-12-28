@@ -94,7 +94,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "watch",
-            "description": "See footage: returns labelled images. target: asset id, clip id, \"effect:NAME\" (a definition alone) or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (one per detected shot / per timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
+            "description": "See footage: returns labelled images. target: asset id, clip id, follow name, \"effect:NAME\" (a definition alone) or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (one per detected shot / per timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
             "inputSchema": { "type": "object", "properties": {
                 "target": { "type": "string" },
                 "mode": { "type": "string", "enum": ["sheet", "shots", "frames", "audio"] },
