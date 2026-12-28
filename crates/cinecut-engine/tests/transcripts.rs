@@ -115,6 +115,7 @@ JSON
     );
     std::fs::write(&stub, script).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::first_run(&stub, "--version");
     let model = dir.join("ggml-stub.bin");
     std::fs::write(&model, b"not a real model").unwrap();
 

@@ -258,6 +258,7 @@ fn doctor_warns_below_minimum_ffmpeg() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::first_run(&fake, "-version");
     let old = run(Some(&fake), false);
     let text = String::from_utf8_lossy(&old.stdout);
     assert_eq!(old.status.code(), Some(0), "{text}");

@@ -1369,10 +1369,17 @@ fn logging(b: &Backend, dir: &Path) -> (Backend, PathBuf) {
         std::fs::set_permissions(&script, mode).expect("mode");
     }
     // The system checks a new program once: before anything that has a deadline runs it.
-    let out = Command::new(&script)
-        .arg("-version")
-        .output()
-        .expect("it runs");
+    // Linux refuses to run a file that is open for writing, and another test that starts a process
+    // in this moment holds it open until that process runs its own program: ask again.
+    let out = (0..200)
+        .find_map(|_| match Command::new(&script).arg("-version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                None
+            }
+            r => Some(r.expect("it runs")),
+        })
+        .expect("not busy for 2 s");
     assert!(out.status.success());
     let _ = std::fs::remove_file(&log);
     let logged = Backend {

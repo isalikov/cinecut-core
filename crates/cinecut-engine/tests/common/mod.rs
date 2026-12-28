@@ -236,9 +236,28 @@ done
     let bin = dir.join("whisper-cli");
     std::fs::write(&bin, script).expect("stub");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("stub mode");
+    first_run(&bin, "--version");
     let model = dir.join("ggml-stub.bin");
     std::fs::write(&model, b"not a real model").expect("stub model");
     (bin, model)
+}
+
+/// Runs a program a test has just written once, before the test itself does. Linux refuses to run a
+/// file that is open for writing, and another test that starts a process in that moment holds it
+/// open until that process runs its own program; after one run nothing does.
+pub fn first_run(program: &Path, arg: &str) {
+    for _ in 0..200 {
+        match Command::new(program).arg(arg).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => {
+                assert!(r.expect("it runs").status.success());
+                return;
+            }
+        }
+    }
+    panic!("{} is busy for 2 s", program.display());
 }
 
 /// Decode the frame code (top-half bit blocks) from an RGB frame.

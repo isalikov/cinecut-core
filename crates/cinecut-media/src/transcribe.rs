@@ -1123,6 +1123,13 @@ done
         let bin = dir.join("whisper-cli");
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux refuses to run a file that is open for writing, and another test that starts a
+        // process in this moment holds it open until that process runs its own program.
+        while (std::process::Command::new(&bin).arg("--version").output())
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let model = dir.join("ggml-stub.bin");
         std::fs::write(&model, b"stub").unwrap();
         std::fs::write(dir.join("ggml-silero-stub.bin"), b"stub").unwrap();
