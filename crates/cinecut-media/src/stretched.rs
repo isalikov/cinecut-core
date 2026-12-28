@@ -7,7 +7,7 @@ use crate::backend::Backend;
 use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
-use crate::render::{PartCache, lead_trim, seek_point};
+use crate::render::{PartCache, lead_trim, placed, seek_point};
 use cinecut_model::entry::Entries;
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{RenderPlan, SegmentSource};
@@ -115,8 +115,9 @@ fn decode_args(job: &Job, sr: u32) -> Vec<OsString> {
     args.extend(["-map", "0:a:0", "-af"].iter().map(OsString::from));
     args.push(
         format!(
-            "{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=flt:channel_layouts=stereo{}",
+            "{}{},aformat=sample_fmts=flt:channel_layouts=stereo{}",
             read.audio.filters(),
+            placed(sr),
             lead_trim(off, sr)
         )
         .into(),

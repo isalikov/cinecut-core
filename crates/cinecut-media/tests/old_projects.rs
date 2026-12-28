@@ -3,15 +3,18 @@
 //! any FFmpeg version, and a difference shows which filter changed. Nothing here runs FFmpeg or
 //! opens a file, and every path is made up, so the text is the same on every machine.
 //!
-//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced four times after
+//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced five times after
 //! 0.6.0: when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps),
 //! when the growing logo ("mark", with scale keys) was blended in 4:2:0, `format=yuv420` in its
 //! six `overlay` lines (with the transitions on V1, FFmpeg 9 blended it in 4:4:4 and held it at
 //! its first size), when footage at another constant rate (the 30 fps logo in the 29.97 fps
 //! film) started decoding near a range instead of from the item's start (P13.1, D56): the same
-//! frames, other arguments in the ranges' picture runs only, and when the sound of a V1 clip was
+//! frames, other arguments in the ranges' picture runs only, when the sound of a V1 clip was
 //! timed by counting its samples (`asetpts=round(N/SR/TB)`): the same samples, and FFmpeg before 9 no
-//! longer refuses a film with a clip from after the end of its source's sound. A change that is meant to alter how
+//! longer refuses a film with a clip from after the end of its source's sound, and when every read
+//! of a source's sound was placed by its timestamps (`aresample=48000:first_pts=0`), A2..A9 were
+//! read from half a second before their in points as V1 is, and sound read from its source's start
+//! was no longer sought (D61): the sound runs only. A change that is meant to alter how
 //! existing films look replaces it with the file named in the failure; nothing else does.
 
 use cinecut_media::Profile;

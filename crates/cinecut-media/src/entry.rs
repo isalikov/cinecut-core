@@ -213,7 +213,10 @@ fn shifts(e: &Entries, streams: &[Stream], base: i64, zero: i64) -> (Shift, Shif
 
 /// How to read `streams` of a source from source time `from` on, with timestamps counted from
 /// source time `zero` and the frames from `zero` on kept: `-ss from -itsoffset (from - zero)`
-/// for a source without `Entries`, whose demuxer lands at or before `from`.
+/// for a source without `Entries`, whose demuxer lands at or before `from`. Its sound alone read
+/// from the start is not sought at all: FFmpeg's seek in MP4, MOV and Matroska puts every stream
+/// where the picture's first key frame is, and the sound before a picture that starts later was
+/// lost (D61).
 ///
 /// One with `Entries` is read from a row or from its start, where FFmpeg makes no seek that lands
 /// anywhere (`-ss 0` keeps the trim at 0 that a seek brings), or from a seek it does not move
@@ -222,6 +225,14 @@ fn shifts(e: &Entries, streams: &[Stream], base: i64, zero: i64) -> (Shift, Shif
 /// give it.
 pub fn seek(e: Option<&Entries>, streams: &[Stream], zero: Time, from: Time) -> Read {
     let Some(e) = e else {
+        if from == Time::ZERO && streams == [Stream::Audio] {
+            return Read {
+                args: Vec::new(),
+                video: Shift::None,
+                audio: Shift::None,
+                head: Time::ZERO,
+            };
+        }
         let mut args: Vec<OsString> = vec!["-ss".into(), from.decimal_secs().into()];
         if from != zero {
             args.push("-itsoffset".into());

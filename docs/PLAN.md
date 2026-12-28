@@ -906,9 +906,15 @@ transparency from any tool still goes in through `place()`.
     renders keep their arguments at every rate, and films at 23.976, 24, 25, 30, 50 and 60 fps at
     48 kHz those of their ranges and parts too; `RENDER_VERSION` 6 (ranges at the other rates
     change). Tests: `cinecut-model/tests/samples.rs`, `cinecut-media/tests/samples.rs`.
-  - [ ] Step 2, sound sought in its container: sound on A2..A9 read without a lead (AAC and MP3
-    unsettled for 20 to 60 ms?), Matroska and WebM 0.1 to 1.0 ms late, Opus 16 samples late and
-    AC-3 different in ranges and parts sought to a frame. Measure, then one rule.
+  - [x] Step 2, sound sought in its container: done, decision D61. Every read of a source's sound
+    starts half a second before it is needed (A2..A9 and overlays too), is placed by its own
+    timestamps (`aresample=<rate>:first_pts=0`) and drops the half second by samples; sound read
+    from a source's start is not sought. That fixes footage whose sound starts after its picture
+    (heard early by that much since 0.1.0) and the reverse, Matroska sought between a key frame
+    and the next block of sound, holes in sound, and the first 20 to 40 ms of AAC and MP3 beds.
+    `RENDER_VERSION` 7. Test: `cinecut-engine/tests/late_sound.rs`. Left as they are, in D61:
+    Matroska's milliseconds, decoder state after a seek, AVI with MP3, ASF with WMA, the first
+    page of Vorbis and FLAC in Ogg that starts late, MPEG-TS whose picture starts late.
   - [ ] Step 3, the analysis of sound counted from the container's start (as D57 did for shots),
     keeping the cached analyses of sources whose sound starts with the container.
 

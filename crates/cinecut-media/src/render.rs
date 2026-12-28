@@ -181,13 +181,26 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// 6: the samples of ranges and parts counted from the start of the whole, so that ranges and
 /// renders in parts hold the whole's samples where a frame is no whole number of samples (29.97
 /// and 59.94 fps; at 44.1 kHz also 23.976 and 24 fps) (D60).
-pub const RENDER_VERSION: u32 = 6;
+/// 7: sound placed by its timestamps from where its read starts, not from its first sample:
+/// sound that starts after the picture, and Matroska and WebM sought between a key frame and the
+/// next block of sound; A2..A9 decoded from half a second before their in point (D61).
+pub const RENDER_VERSION: u32 = 7;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
 pub(crate) fn seek_point(at: Time) -> (Time, Time) {
     let e = at.saturating_sub(SEEK_LEAD).max(Time::ZERO);
     (e, at.saturating_sub(e))
+}
+
+/// The first stage of the chain of a source's sound: resampled to `sr` and placed by its own
+/// timestamps, which count from where the read starts (D61). Where the sound begins later than
+/// that (it starts after the picture, or a seek in Matroska landed on a cluster whose first block
+/// of sound comes after the time asked for), FFmpeg puts silence before it instead of moving it
+/// forward; samples before 0 are dropped. It corrects a difference at the start of a millisecond
+/// or more, and later ones of 0.1 s or more (a hole in the sound is filled with silence).
+pub(crate) fn placed(sr: u32) -> String {
+    format!("aresample={sr}:first_pts=0")
 }
 
 /// How a graph reads its source: `off`, how far before the in point its input is sought (`setpts`
@@ -1040,8 +1053,9 @@ fn build(
                     };
                     let end = ss + s;
                     format!(
-                        "[{k}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=round(N/SR/TB)",
+                        "[{k}:a:0]{}{},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=round(N/SR/TB)",
                         lead.audio.filters(),
+                        placed(sr),
                         lead_trim(off, sr),
                         atempo(seg.speed),
                         if ss > 0 {
@@ -1233,12 +1247,15 @@ fn build(
                     input - 1
                 )
             } else {
+                // Sought half a second before the in point, as V1 is: decoders of AAC and MP3
+                // gave other samples for their first 20 to 40 ms when they began at it (D61).
+                let (seek, off) = seek_point(layer.src_in);
                 args.extend(["-protocol_whitelist", "file"].iter().map(OsString::from));
                 let read = entry::seek(
                     plan.entries.get(&layer.path).map(|e| e.as_ref()),
                     &[Stream::Audio],
-                    layer.src_in,
-                    layer.src_in,
+                    seek,
+                    seek,
                 );
                 args.extend(read.args);
                 args.push("-t".into());
@@ -1246,6 +1263,7 @@ fn build(
                     layer
                         .speed
                         .src(Time::from_samples(needed, sr))
+                        .saturating_add(off)
                         .saturating_add(Time::from_millis(500))
                         .saturating_add(read.head)
                         .decimal_secs()
@@ -1255,9 +1273,11 @@ fn build(
                 args.push(Backend::input(Path::new(&layer.path)));
                 input += 1;
                 format!(
-                    "[{}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
+                    "[{}:a:0]{}{},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={needed},atrim=end_sample={needed}",
                     input - 1,
                     read.audio.filters(),
+                    placed(sr),
+                    lead_trim(off, sr),
                     atempo(layer.speed)
                 )
             };
@@ -2927,15 +2947,23 @@ mod tests {
             .collect();
         assert_eq!(joined.iter().filter(|a| *a == "-i").count(), 3);
         assert!(joined.contains(&"file:/m/song.m4a".to_string()));
-        assert!(
-            joined.contains(&"10.000000000".to_string()),
-            "bed seeks to its item start"
-        );
+        // V1 and the bed are sought half a second before their in points; the sting, from the
+        // source's start, is not sought (D61).
+        let seeks: Vec<&str> = (joined.windows(2))
+            .filter(|w| w[0] == "-ss")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(seeks, ["1.000000000", "9.500000000"], "{joined:?}");
         let g = &untag(&joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1]);
         assert!(g.contains("concat=n=2:v=1:a=1[vout][abed]"), "{g}");
-        // bed: fade-out lies beyond the rendered part, so only the fade-in is applied.
+        // bed: placed by its timestamps, the half second dropped by samples; the fade-out lies
+        // beyond the rendered part, so only the fade-in is applied.
         assert!(
-            g.contains("[1:a:0]asetpts=PTS-STARTPTS,aresample=48000"),
+            g.contains("[1:a:0]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=72000"),
+            "{g}"
+        );
+        assert!(
+            g.contains("[2:a:0]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=72000"),
             "{g}"
         );
         assert!(g.contains("apad=whole_len=72000,atrim=end_sample=72000,afade=t=in:start_sample=0:nb_samples=48000,volume=-18.000dB,adelay=delays=72000S:all=1,apad=whole_len=144000[m0]"), "{g}");
