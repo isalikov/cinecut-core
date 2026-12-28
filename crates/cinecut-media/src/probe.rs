@@ -164,12 +164,16 @@ pub fn parse_probe(json: &str) -> Result<MediaInfo, MediaError> {
             Some("audio") => {
                 audio_streams += 1;
                 if audio.is_none() {
+                    // Up to where the sound ends from source time 0, as for the picture: renders
+                    // place sound that starts after its container by its timestamps (D61).
+                    let stream_start = time_field(st, "start_time").unwrap_or(start);
                     audio = Some(AudioInfo {
                         codec: s(st, "codec_name").unwrap_or("unknown").to_string(),
                         sample_rate: u64_field(st, "sample_rate").unwrap_or(0) as u32,
                         channels: u64_field(st, "channels").unwrap_or(0) as u32,
                         layout: s(st, "channel_layout").map(String::from),
-                        duration: time_field(st, "duration"),
+                        duration: time_field(st, "duration")
+                            .map(|d| d.saturating_add(stream_start.saturating_sub(start))),
                     });
                 }
             }
@@ -441,6 +445,24 @@ mod tests {
         assert_eq!((a.sample_rate, a.channels), (48000, 2));
         assert_eq!(m.duration, Time::parse_secs("10.01").unwrap());
         assert_eq!(m.size_bytes, 1234567);
+    }
+
+    #[test]
+    fn sound_that_starts_later_ends_later() {
+        // An MPEG-TS whose sound starts 0.578667 s after its container (ffprobe 9.1).
+        let m = parse_probe(
+            r#"{
+          "streams": [
+            {"codec_name":"h264","codec_type":"video","width":128,"height":72,"r_frame_rate":"30/1",
+             "avg_frame_rate":"30/1","start_time":"1.400000","duration":"6.000000"},
+            {"codec_name":"aac","codec_type":"audio","sample_rate":"48000","channels":1,
+             "start_time":"1.978667","duration":"5.421333"}
+          ],
+          "format": {"format_name":"mpegts","duration":"6.000000","start_time":"1.400000"}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(m.audio.unwrap().duration, Some(Time::from_secs(6)));
     }
 
     #[test]

@@ -20,14 +20,18 @@
 mod common;
 
 use cinecut_engine::fs::FsPolicy;
-use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
-use cinecut_media::CancelToken;
+use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
+use cinecut_media::{CancelToken, MediaError, Transcriber};
 use cinecut_model::PlacedKind;
+use cinecut_model::entry::Entries;
 use cinecut_model::pace::Pace;
 use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
+use cinecut_perception::audio::{AudioAnalyzer, AudioParams};
 use serde_json::json;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 /// Which stream of the footage starts 0.6 s after the other.
 #[derive(Clone, Copy, PartialEq)]
@@ -410,6 +414,252 @@ fn footage_whose_picture_starts_late_keeps_its_sound_in_place() {
         let tone = ext != "ts";
         check(&dir, &file, clock, &V1_FILM, (true, tone), &mut bad);
         check(&dir, &file, clock, &LAYERS_FILM, (false, tone), &mut bad);
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `file`: footage whose sound starts 0.6 s after its picture: clicks every half second from 1 s
+/// over a quiet tone, and nothing at all over [5, 7) s. False when this FFmpeg cannot write it.
+fn music(dir: &Path, file: &str, opts: &[&str]) -> bool {
+    if !common::can_make(file, opts) {
+        return false;
+    }
+    let t = "(t+0.6)";
+    let sound = format!(
+        "aevalsrc='(0.5*sin(2*PI*1000*t)*lt(mod({t},0.5),0.03)*gte({t},1)+0.05*sin(2*PI*220*t))*not(between({t},5,7))':s=48000:d={}",
+        LENGTH - 0.6
+    );
+    let o = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+        ])
+        .args(["-i", &format!("color=c=black:s=128x72:r=30:d={LENGTH}")])
+        .args(["-itsoffset", "0.6", "-f", "lavfi", "-i", &sound])
+        .args(["-map", "0:v", "-map", "1:a"])
+        .args(opts)
+        .arg(dir.join(file))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    true
+}
+
+/// A transcriber that keeps the regions it is asked to transcribe and hears no words.
+struct Regions(Arc<Mutex<Vec<(Time, Time)>>>);
+
+impl Transcriber for Regions {
+    fn model(&self) -> &str {
+        "regions 1.0"
+    }
+    fn key(&self) -> &str {
+        "regions1"
+    }
+    fn describe(&self) -> String {
+        "regions 1.0".into()
+    }
+    fn transcribe(
+        &self,
+        _: &Path,
+        _: Option<&Entries>,
+        regions: &[(Time, Time)],
+        _: &CancelToken,
+    ) -> Result<Transcript, MediaError> {
+        *self.0.lock().unwrap() = regions.to_vec();
+        Ok(Transcript {
+            dropped: 0,
+            version: TRANSCRIPT_VERSION,
+            model: "regions 1.0".into(),
+            language: None,
+            regions: regions.to_vec(),
+            words: Vec::new(),
+        })
+    }
+}
+
+/// Seconds of the clock times (`00:05.000`) in a line of `inspect q=asset` that begins with
+/// `label`.
+fn times(text: &str, label: &str) -> Vec<f64> {
+    let line = text.lines().find(|l| l.contains(label)).unwrap_or("");
+    let rest = &line[line.find(label).map_or(line.len(), |i| i + label.len())..];
+    rest.split([' ', '-'])
+        .filter_map(|w| {
+            let (m, s) = w.split_once(':')?;
+            Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?)
+        })
+        .collect()
+}
+
+/// The analysis of sound counts from the container's start, as renders place the sound (D61):
+/// the beats and silences of footage whose sound starts 0.6 s after its picture lie where they
+/// are heard, and transcription hears all of its sound, up to the silence and from its end (before,
+/// they lay 0.6 s early, and the 0.4 s of clicks before the silence were not transcribed). An
+/// analysis or transcript kept from before is used where the sound starts with its container, and
+/// made again where it starts later.
+#[test]
+fn late_sound_is_analysed_where_it_is_heard() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("late-sound-analysis");
+    let c = CancelToken::new();
+    let mut bad = Vec::new();
+    for (file, opts) in [
+        ("music.ts", vec!["-c:v", "libx264", "-c:a", "aac"]),
+        ("music.mp4", vec!["-c:v", "libx264", "-c:a", "aac"]),
+    ] {
+        if !music(&dir, file, &opts) {
+            continue;
+        }
+        let clock = clock(&dir.join(file), Late::Sound);
+        let mut e = engine(&dir);
+        let regions = Arc::new(Mutex::new(Vec::new()));
+        e.set_transcriber(Some(Box::new(Regions(Arc::clone(&regions)))));
+        eval(
+            &mut e,
+            &format!("project(fps=30, size=(128,72))\na = load(\"{file}\")"),
+        );
+        let r = e.analyze("a", &c).unwrap();
+        assert!(r.contains("audio:"), "{r}");
+        let r = e.inspect(
+            &InspectReq {
+                q: Some("asset".into()),
+                id: Some("a".into()),
+                ..Default::default()
+            },
+            &c,
+        );
+        assert!(r.ok, "{}", r.text);
+        // The silence over [5, 7) s, after the silence before the sound.
+        let silence = times(&r.text, "silence: ");
+        let want = [5.0 + clock, 7.0 + clock];
+        if silence.len() != 4
+            || (silence[2] - want[0]).abs() > 0.06
+            || (silence[3] - want[1]).abs() > 0.06
+        {
+            bad.push(format!(
+                "{file}: silences {silence:?}, not [0, 0.6) and {want:?}"
+            ));
+        }
+        // Beats every half second from the first, on the clicks.
+        let beats = times(&r.text, " beats: ");
+        let off = |b: &f64| ((b - clock) * 2.0 - ((b - clock) * 2.0).round()).abs() / 2.0;
+        if beats.len() < 8 || beats.iter().any(|b| off(b) > 0.02) {
+            bad.push(format!(
+                "{file}: beats {beats:?}, not on the clicks every 0.5 s from {clock}"
+            ));
+        }
+        // Transcription is asked for the sound up to the silence and from its end, and skips
+        // the silence but for 0.2 s on each side.
+        let r = e.inspect(
+            &InspectReq {
+                q: Some("transcript".into()),
+                id: Some("a".into()),
+                ..Default::default()
+            },
+            &c,
+        );
+        assert!(r.ok, "{}", r.text);
+        let got: Vec<(f64, f64)> = (regions.lock().unwrap().iter())
+            .map(|(a, b)| (a.as_secs_f64(), b.as_secs_f64()))
+            .collect();
+        let covers = |a: f64, b: f64| got.iter().any(|r| r.0 <= a + 1e-6 && r.1 >= b - 1e-6);
+        if !covers(0.6 + clock, 5.0 + clock)
+            || !covers(7.0 + clock, LENGTH + clock - 0.05)
+            || got.iter().any(|r| r.0 < 6.0 + clock && r.1 > 6.0 + clock)
+        {
+            bad.push(format!("{file}: transcribed {got:?}"));
+        }
+    }
+    // Analyses kept from before: one of footage whose sound starts with its picture is used, one
+    // of footage whose sound starts later is made again.
+    if music(&dir, "late.mp4", &["-c:v", "libx264", "-c:a", "aac"])
+        && footage(
+            &dir,
+            "with.mp4",
+            &["-c:v", "libx264", "-c:a", "aac"],
+            Late::Picture,
+        )
+    {
+        let mut e = Engine::new(Config {
+            fs: FsPolicy::new(std::slice::from_ref(&dir)).unwrap(),
+            cache_dir: dir.join(".kept"),
+            project: None,
+            base_dir: dir.clone(),
+        })
+        .unwrap();
+        eval(
+            &mut e,
+            "project(fps=30, size=(128,72))\nlate = load(\"late.mp4\")\nwith = load(\"with.mp4\")",
+        );
+        let mut kept = AudioAnalyzer::new(48000, 1, AudioParams::default()).finish();
+        kept.peak_db = 42.0;
+        for id in ["late", "with"] {
+            let fp = e.project().assets[id].fingerprint.clone();
+            e.cache().put_audio(&fp, "", &kept).unwrap();
+        }
+        // Transcripts too. A search learns where the sound starts only for a transcript kept.
+        e.set_transcriber(Some(Box::new(Regions(Arc::default()))));
+        let search = |e: &mut Engine| {
+            let req = InspectReq {
+                q: Some("search".into()),
+                text: Some("kept".into()),
+                ..Default::default()
+            };
+            e.inspect(&req, &c).text
+        };
+        let learnt = |e: &Engine| {
+            ["late", "with"].map(|id| {
+                let dir = e.cache().media_path(&e.project().assets[id].fingerprint);
+                (std::fs::read_dir(dir).unwrap().flatten())
+                    .any(|f| f.file_name().to_string_lossy().starts_with("sound-"))
+            })
+        };
+        let r = search(&mut e);
+        if learnt(&e) != [false, false] {
+            bad.push(format!(
+                "a search with no transcript learnt where sound starts: {r}"
+            ));
+        }
+        let word = Word {
+            start: Time::from_secs(1),
+            end: Time::from_millis(1200),
+            text: "kept".into(),
+            conf: None,
+        };
+        let t = Transcript {
+            dropped: 0,
+            version: TRANSCRIPT_VERSION,
+            model: "regions 1.0".into(),
+            language: None,
+            regions: vec![(Time::ZERO, Time::from_secs(2))],
+            words: vec![word],
+        };
+        for id in ["late", "with"] {
+            let fp = e.project().assets[id].fingerprint.clone();
+            e.cache().put_transcript(&fp, "regions1", &t).unwrap();
+        }
+        let r = search(&mut e);
+        if learnt(&e) != [true, true]
+            || !r.contains("speech with 00:01.000")
+            || r.contains("speech late")
+            || !r
+                .lines()
+                .any(|l| l.starts_with("not searched") && l.ends_with(": late"))
+        {
+            bad.push(format!("kept transcripts: {r}"));
+        }
+        // The picture of with.mp4 starts 0.6 s after its sound: the sound starts with the container.
+        let with = e.analyze("with", &c).unwrap();
+        let late = e.analyze("late", &c).unwrap();
+        if with.contains("audio:") || !late.contains("audio:") {
+            bad.push(format!("kept: with.mp4 {with}; late.mp4 {late}"));
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

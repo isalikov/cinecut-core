@@ -564,10 +564,14 @@ fn analyze_video_once(
     Ok(an.finish(duration, &VideoParams::default()))
 }
 
-/// Decode the first audio stream as interleaved f32 at its native rate and channel count.
+/// Decode the first audio stream as interleaved f32 at its native rate and channel count, from
+/// the container's start, Cinecut's source time 0: placed by its timestamps as renders place it
+/// (`render::placed`), with silence before sound that starts later than its container and in a
+/// hole of 0.1 s or more (`entries` as `entry::whole` reads them).
 pub fn analyze_audio(
     backend: &Backend,
     path: &Path,
+    entries: Option<&Entries>,
     sample_rate: u32,
     channels: u32,
     duration: Time,
@@ -575,28 +579,14 @@ pub fn analyze_audio(
 ) -> Result<AudioAnalysis, MediaError> {
     let sr = sample_rate.clamp(8_000, 384_000);
     let ch = channels.clamp(1, 32);
-    let mut args = os(&[
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-i",
-    ]);
+    let read = entry::whole(entries, &[Stream::Audio]);
+    let mut args = os(&["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    args.extend(read.args);
+    args.extend(os(&["-protocol_whitelist", "file", "-i"]));
     args.push(Backend::input(path));
-    args.extend(os(&[
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-sn",
-        "-dn",
-        "-acodec",
-        "pcm_f32le",
-        "-f",
-        "f32le",
-        "-ar",
-    ]));
+    args.extend(os(&["-map", "0:a:0", "-vn", "-sn", "-dn", "-af"]));
+    args.push(format!("{}{}", read.audio.filters(), crate::render::placed(sr)).into());
+    args.extend(os(&["-acodec", "pcm_f32le", "-f", "f32le", "-ar"]));
     args.push(sr.to_string().into());
     args.push("-ac".into());
     args.push(ch.to_string().into());

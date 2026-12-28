@@ -103,8 +103,19 @@ impl Engine {
     /// Cached transcript of an asset by the configured backend (never transcribes).
     pub(crate) fn cached_transcript(&self, asset: &str) -> Option<Transcript> {
         let a = self.project().assets.get(asset)?;
-        let key = crate::speech_key(self.transcriber.as_ref()?.key(), a);
-        self.cache.transcript(&a.fingerprint, &key)
+        let model = self.transcriber.as_ref()?.key();
+        let kept = |sound: &str| {
+            (self.cache).transcript(&a.fingerprint, &crate::transcript_key(model, a, sound))
+        };
+        // Where its sound starts is learnt only for a transcript kept: learning it can read all
+        // of an MPEG-TS, and a search asks for every asset.
+        if self.cache.sound(&a.fingerprint).is_none()
+            && kept("").is_none()
+            && kept(crate::LATE_SOUND).is_none()
+        {
+            return None;
+        }
+        kept(self.sound_key_of(a, &CancelToken::new()))
     }
 
     /// Words heard on V1 in `[from, to)` of the timeline: each unmuted clip's transcribed
@@ -375,15 +386,17 @@ impl Engine {
                 ));
             }
         };
-        let key = crate::speech_key(&key, &a);
+        let key = crate::transcript_key(&key, &a, self.sound_key_of(&a, cancel));
         if let Some(t) = self.cache.transcript(&a.fingerprint, &key) {
             return Ok((t, None));
         }
         let entries = self.entries_of(&a, cancel)?;
         let t0 = std::time::Instant::now();
         let (audio, _) = self.audio_analysis(&a, cancel)?;
+        // The analysis ends where the sound does, also where the asset was probed before its
+        // length counted from source time 0.
         let regions = speech_regions(
-            a.audio_duration(),
+            audio.duration.max(a.audio_duration()),
             &audio.silence,
             MIN_SKIPPED_SILENCE,
             SPEECH_PAD,
@@ -414,11 +427,10 @@ impl Engine {
             Err(e) => return Reply::err(format!("ERR {e}")),
         };
         let words: Vec<&Word> = t.words_in(from, to).collect();
-        let audio = self
-            .project()
-            .assets
-            .get(&id)
-            .and_then(|a| self.cache.audio(&a.fingerprint));
+        let audio = self.project().assets.get(&id).and_then(|a| {
+            self.cache
+                .audio(&a.fingerprint, self.sound_key_of(a, cancel))
+        });
         let lines = transcript_lines_with(&words, audio.as_ref());
         let marked = lines
             .iter()

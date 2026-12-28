@@ -1311,16 +1311,17 @@ impl Engine {
                 ..
             } => {
                 let mut note = None;
-                if self.cache().audio(fingerprint).is_none() {
-                    let has_audio = self.project().assets[id].media.audio.is_some();
-                    if !has_audio {
+                let asset = self.project().assets[id].clone();
+                let sound = self.sound_key_of(&asset, cancel);
+                if self.cache().audio(fingerprint, sound).is_none() {
+                    if asset.media.audio.is_none() {
                         return Err(format!("'{id}' has no audio stream"));
                     }
                     note = Some(self.analyze(id, cancel)?);
                 }
                 let a = self
                     .cache()
-                    .audio(fingerprint)
+                    .audio(fingerprint, sound)
                     .ok_or("audio analysis unavailable")?;
                 (a, *origin, format!("{label} audio"), note)
             }
@@ -1335,7 +1336,8 @@ impl Engine {
                 let len = fps.frames_to_time(range.map_or(total, |r| r.1 - r.0));
                 let (path, rendered) = self.ensure_preview(range, cancel)?;
                 let fp = cinecut_media::probe::fingerprint(&path).map_err(|e| e.to_string())?;
-                let a = match self.cache().audio(&fp) {
+                // A render of the engine's own: its sound starts with its container.
+                let a = match self.cache().audio(&fp, "") {
                     Some(a) => a,
                     None => {
                         let backend = self.backend().ok_or("media backend unavailable")?.clone();
@@ -1343,13 +1345,14 @@ impl Engine {
                         let a = decode::analyze_audio(
                             &backend,
                             &path,
+                            None,
                             p.settings.sample_rate,
                             2,
                             len,
                             cancel,
                         )
                         .map_err(|e| e.to_string())?;
-                        self.cache().put_audio(&fp, &a)?;
+                        self.cache().put_audio(&fp, "", &a)?;
                         a
                     }
                 };

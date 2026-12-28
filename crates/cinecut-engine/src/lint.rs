@@ -273,10 +273,14 @@ pub fn checks(
         let tl0 = fps.frames_to_time(placed.start);
         let to_tl = |t: Time| tl0.saturating_add(pace.timeline(t));
         let src = (*src_in, *src_out);
+        // Where its sound starts, as learnt (lint learns nothing).
+        let sound = crate::sound_key(cache.sound(&a.fingerprint));
         if let (false, Some(_), Some(t)) = (
             c.mute,
             a.media.audio.as_ref(),
-            transcript_key.and_then(|k| cache.transcript(&a.fingerprint, &crate::speech_key(k, a))),
+            transcript_key.and_then(|k| {
+                cache.transcript(&a.fingerprint, &crate::transcript_key(k, a, sound))
+            }),
         ) {
             for (edge, at) in [("starts", *src_in), ("ends", *src_out)] {
                 if let Some(w) = transcript::word_cut_at(&t.words, at, WORD_CUT_MARGIN) {
@@ -362,7 +366,7 @@ pub fn checks(
         if c.mute || a.media.audio.is_none() {
             continue;
         }
-        if let Some(au) = cache.audio(&a.fingerprint) {
+        if let Some(au) = cache.audio(&a.fingerprint, sound) {
             let (peak, rms, clipped) = au.range_levels(src.0, src.1);
             let gained_peak = peak + c.gain_db as f32;
             if clipped > 0 || gained_peak > 0.0 {

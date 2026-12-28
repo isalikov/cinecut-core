@@ -420,6 +420,53 @@ pub(crate) fn parse_clock(text: &str) -> Result<Option<Clock>, MediaError> {
     }))
 }
 
+/// Learn how many microseconds after its container's start the first audio stream of a source
+/// starts, with one ffprobe call; `None` when it has no sound.
+pub fn sound_start(
+    backend: &Backend,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<Option<i64>, MediaError> {
+    let mut args: Vec<OsString> = [
+        "-v",
+        "error",
+        "-hide_banner",
+        "-protocol_whitelist",
+        "file",
+        "-of",
+        "compact",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=start_time:format=start_time",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    args.push(Backend::input(path));
+    let limits = Limits {
+        timeout: Duration::from_secs(60),
+        max_stdout: 1 << 20,
+    };
+    let (out, fin) = process::run(&backend.ffprobe, &args, limits, cancel)?;
+    process::check(&fin, "reading where the sound of a source starts")?;
+    Ok(parse_sound_start(&String::from_utf8_lossy(&out)))
+}
+
+/// The start of the first audio stream after the container's start in ffprobe's compact listing
+/// of both. A start FFmpeg does not know is the container's (WAV has neither).
+pub(crate) fn parse_sound_start(text: &str) -> Option<i64> {
+    let start = |section: &str| {
+        text.lines()
+            .filter(|l| l.split('|').next() == Some(section))
+            .find_map(|l| l.split('|').find_map(|f| f.strip_prefix("start_time=")))
+            .and_then(parse_micros)
+    };
+    let stream = text.lines().any(|l| l.starts_with("stream|"));
+    let container = start("format").unwrap_or(0);
+    stream.then(|| start("stream").unwrap_or(container) - container)
+}
+
 /// The last row from which `streams` are read from `f` (microseconds of source time) on: where
 /// each starts at or before `f`, video at a key frame; sound a little earlier, so that the
 /// decoder has settled.
@@ -1193,6 +1240,26 @@ format|start_time=1.000000
         ] {
             assert!(parse_clock(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sound_start_counts_from_the_container() {
+        // An MPEG-TS whose sound starts 0.578667 s after its picture.
+        assert_eq!(
+            parse_sound_start("stream|start_time=1.978667\nformat|start_time=1.400000\n"),
+            Some(578_667)
+        );
+        assert_eq!(
+            parse_sound_start("stream|start_time=0.000000\nformat|start_time=0.000000\n"),
+            Some(0)
+        );
+        // WAV: no starts at all.
+        assert_eq!(
+            parse_sound_start("stream|start_time=N/A\nformat|start_time=N/A\n"),
+            Some(0)
+        );
+        // No sound.
+        assert_eq!(parse_sound_start("format|start_time=0.000000\n"), None);
     }
 
     #[test]

@@ -67,8 +67,9 @@ pub struct Cache {
 }
 
 /// Version of the cached probe results; entries of another version are probed again
-/// (2: the display size accounts for the sample aspect ratio).
-const PROBE_VERSION: u32 = 2;
+/// (2: the display size accounts for the sample aspect ratio; 3: the sound's length counts from
+/// source time 0, as the picture's does, D61).
+const PROBE_VERSION: u32 = 3;
 
 /// Version of the cached `Entries` of sources FFmpeg does not seek exactly (learnt from their
 /// packets, per FFmpeg major version, whose demuxers they describe). 2: with the video stream's
@@ -80,6 +81,16 @@ const ENTRIES_VERSION: u32 = 3;
 /// Version of the cached `Clock`s of sources and their proxies (the time base of their video and
 /// their start, per FFmpeg major version, whose demuxers report them).
 const CLOCK_VERSION: u32 = 1;
+
+/// Version of the cached starts of sources' sound (how far after its container's start the
+/// first audio stream starts, per FFmpeg major version, whose demuxers report it).
+const SOUND_VERSION: u32 = 1;
+
+/// Where a source's sound starts, as kept.
+#[derive(Serialize, Deserialize)]
+struct SoundStart {
+    after: Time,
+}
 
 /// A preview used within this time is never removed to make room.
 const PREVIEW_IN_USE: Duration = Duration::from_secs(3600);
@@ -227,11 +238,16 @@ impl Cache {
         ))
     }
 
-    fn audio_path(&self, fp: &str) -> PathBuf {
+    fn audio_path(&self, fp: &str, key: &str) -> PathBuf {
         self.media_dir(fp).join(format!(
-            "audio-a{AUDIO_ANALYSIS_VERSION}-{}.json",
+            "audio-a{AUDIO_ANALYSIS_VERSION}{key}-{}.json",
             self.backend_tag
         ))
+    }
+
+    fn sound_path(&self, fp: &str) -> PathBuf {
+        self.media_dir(fp)
+            .join(format!("sound-s{SOUND_VERSION}-{}.json", self.backend_tag))
     }
 
     fn entries_path(&self, fp: &str) -> PathBuf {
@@ -277,12 +293,23 @@ impl Cache {
         Self::write_json(&self.video_path(fp, key), a)
     }
 
-    pub fn audio(&self, fp: &str) -> Option<AudioAnalysis> {
-        Self::read_json(&self.audio_path(fp))
+    /// The sound analysis of a source; `key` is `crate::sound_key` of its asset ("" for a render
+    /// of the engine's own).
+    pub fn audio(&self, fp: &str, key: &str) -> Option<AudioAnalysis> {
+        Self::read_json(&self.audio_path(fp, key))
     }
 
-    pub fn put_audio(&self, fp: &str, a: &AudioAnalysis) -> Result<(), String> {
-        Self::write_json(&self.audio_path(fp), a)
+    pub fn put_audio(&self, fp: &str, key: &str, a: &AudioAnalysis) -> Result<(), String> {
+        Self::write_json(&self.audio_path(fp, key), a)
+    }
+
+    /// How far after its container's start a source's sound starts, as learnt before.
+    pub fn sound(&self, fp: &str) -> Option<Time> {
+        Self::read_json::<SoundStart>(&self.sound_path(fp)).map(|s| s.after)
+    }
+
+    pub fn put_sound(&self, fp: &str, after: Time) -> Result<(), String> {
+        Self::write_json(&self.sound_path(fp), &SoundStart { after })
     }
 
     /// Annotations of a source from every project that annotated it (the cross-project

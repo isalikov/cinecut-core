@@ -31,6 +31,18 @@ pub struct EngineHost<'a> {
     pub shelf: &'a mut Shelf,
 }
 
+impl EngineHost<'_> {
+    /// `crate::sound_key` of `asset`, learning where its sound starts the first time.
+    fn sound_key(&self, asset: &Asset) -> &'static str {
+        crate::sound_key(crate::sound_after(
+            self.backend,
+            self.cache,
+            asset,
+            self.cancel,
+        ))
+    }
+}
+
 /// Probe (or fetch from cache) an input path that already passed the filesystem policy.
 pub fn import_path(
     backend: Option<&Backend>,
@@ -90,13 +102,15 @@ impl cinecut_lang::Host for EngineHost<'_> {
     }
 
     fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
-        self.cache.audio(&asset.fingerprint).map(|a| a.beats)
+        let sound = self.sound_key(asset);
+        self.cache.audio(&asset.fingerprint, sound).map(|a| a.beats)
     }
 
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
+        let sound = self.sound_key(asset);
         self.cache.transcript(
             &asset.fingerprint,
-            &crate::speech_key(self.transcript_key?, asset),
+            &crate::transcript_key(self.transcript_key?, asset, sound),
         )
     }
 

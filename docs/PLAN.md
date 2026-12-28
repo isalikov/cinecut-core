@@ -888,7 +888,7 @@ transparency from any tool still goes in through `place()`.
   milliseconds (P13.2).
   Then, decision D59: the note of an export names the renderer, so one made before a fix is
   told as stale; previews in the cache are kept under 2 GiB.
-- [ ] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
+- [x] **P13.2 Samples of parts from the whole's start.** Found in P12.5c: the sound of a render in
   parts can have a sample more or less than planned per seam, because each part plan rounds its own
   sample count (`frames_to_samples(to - from)`), and the roundings add up. Measured: parts (0,1),
   (1,2), (2,60) at 29.97 fps give 96097 samples for a planned 96096; (0,18), (18,36), (36,120) at
@@ -915,8 +915,15 @@ transparency from any tool still goes in through `place()`.
     `RENDER_VERSION` 7. Test: `cinecut-engine/tests/late_sound.rs`. Left as they are, in D61:
     Matroska's milliseconds, decoder state after a seek, AVI with MP3, ASF with WMA, the first
     page of Vorbis and FLAC in Ogg that starts late, MPEG-TS whose picture starts late.
-  - [ ] Step 3, the analysis of sound counted from the container's start (as D57 did for shots),
-    keeping the cached analyses of sources whose sound starts with the container.
+  - [x] Step 3, the analysis of sound counted from the container's start (as D57 did for shots),
+    keeping the cached analyses of sources whose sound starts with the container: done, in D61.
+    Analysis and transcription read the sound as renders do, from the container's start and
+    placed by its timestamps; where a source's sound starts more than a millisecond after its
+    container (learnt once from its entries or with one ffprobe call, kept in the cache), its
+    analyses and transcripts have new keys (`-s1`), the others are kept (the same samples bit for
+    bit, 17 kinds measured). The probe counts the sound's length from source time 0
+    (`PROBE_VERSION` 3). Tests: `cinecut-engine/tests/late_sound.rs` (the third test),
+    `cinecut-media` `transcribe.rs` (a region of sound that starts late).
 
 ---
 

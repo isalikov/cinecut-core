@@ -42,14 +42,16 @@ impl Engine {
             if p.clips.get(clip).is_none_or(|c| c.mute) || a.media.audio.is_none() {
                 continue;
             }
+            let sound = self.sound_key_of(a, cancel);
             let words = self.transcriber.as_ref().and_then(|t| {
-                (self.cache).transcript(&a.fingerprint, &crate::speech_key(t.key(), a))
+                (self.cache).transcript(&a.fingerprint, &crate::transcript_key(t.key(), a, sound))
             });
             let source: Vec<(Time, Time)> = match words {
                 Some(t) => merge(t.words.iter().map(|w| (w.start, w.end)).collect(), WORD_GAP),
                 None => {
                     let (an, _) = self.audio_analysis(a, cancel)?;
-                    speech_regions(a.audio_duration(), &an.silence, Time::ZERO, Time::ZERO)
+                    let end = an.duration.max(a.audio_duration());
+                    speech_regions(end, &an.silence, Time::ZERO, Time::ZERO)
                 }
             };
             let start = fps.frames_to_time(x.start);

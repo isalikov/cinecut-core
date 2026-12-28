@@ -248,13 +248,15 @@ pub fn extract_args(
     regions: &[(Time, Time)],
     wav: &Path,
 ) -> Vec<OsString> {
-    // Decoded whole: timestamps counted from the container's start.
+    // Decoded whole: timestamps counted from the container's start. Placed by them, so that
+    // every region is as long as it says where the sound starts later or has a hole (silence
+    // fills them), and the words map back to where they are heard (D61).
     let read = entry::whole(entries, &[Stream::Audio]);
     let mut graph: Vec<String> = Vec::new();
     let mut ins = String::new();
     for (i, (a, b)) in regions.iter().enumerate() {
         graph.push(format!(
-            "[0:a:0]{}atrim=start={}:end={},asetpts=PTS-STARTPTS[s{i}]",
+            "[0:a:0]{}aresample=async=1:first_pts=0,atrim=start={}:end={},asetpts=PTS-STARTPTS[s{i}]",
             read.audio.filters(),
             a.decimal_secs(),
             b.decimal_secs()
@@ -865,7 +867,8 @@ mod tests {
             .collect();
         assert!(joined.contains(&"file:/m/a.mp4".to_string()));
         let g = &joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1];
-        assert!(g.starts_with("[0:a:0]atrim=start=1.800000000:end=9.200000000,asetpts=PTS-STARTPTS[s0];[0:a:0]atrim=start=11.800000000:end=18.700000000"), "{g}");
+        // Placed by its timestamps, so that each region is as long as it says (D61).
+        assert!(g.starts_with("[0:a:0]aresample=async=1:first_pts=0,atrim=start=1.800000000:end=9.200000000,asetpts=PTS-STARTPTS[s0];[0:a:0]aresample=async=1:first_pts=0,atrim=start=11.800000000:end=18.700000000"), "{g}");
         assert!(g.ends_with("[s0][s1]concat=n=2:v=0:a=1,aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono[speech]"), "{g}");
         assert_eq!(joined.last().unwrap(), "/tmp/x/speech.wav");
     }
@@ -1350,6 +1353,69 @@ done
             check("region at 36 s", &joined, 16_000, 36_000_000);
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Footage whose sound starts 0.6 s after its picture: a region that begins before the sound
+    /// is as long as it says, so the words of every region map back to where they are heard
+    /// (D61). Read from its first sample, the regions were 0.6 s short and what followed early.
+    #[test]
+    fn regions_of_sound_that_starts_late_keep_their_length() {
+        let Some(b) = crate::backend::Backend::detect().ok() else {
+            assert!(std::env::var_os("CINECUT_REQUIRE_FFMPEG").is_none());
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("cinecut-late-regions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("late.mp4");
+        // Beeps of 0.1 s at 1, 2, 3 and 4 s of the footage.
+        let beeps =
+            "aevalsrc='0.5*sin(2*PI*1000*t)*lt(mod(t+0.6,1),0.1)*gte(t+0.6,1)':s=48000:d=5.4";
+        let st = std::process::Command::new(&b.ffmpeg)
+            .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args([
+                "-i",
+                "color=s=64x36:r=25:d=6",
+                "-itsoffset",
+                "0.6",
+                "-f",
+                "lavfi",
+            ])
+            .args([
+                "-i", beeps, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "aac",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let wav = dir.join("speech.wav");
+        let regions = [(s("0"), s("2.5")), (s("3.5"), s("4.5"))];
+        let st = std::process::Command::new(&b.ffmpeg)
+            .args(extract_args(&path, None, &regions, &wav))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let joined = wav16(&wav);
+        let mut onsets = Vec::new();
+        let mut last = -16_000i64;
+        for (i, v) in joined.iter().enumerate() {
+            if v.abs() > 0.2 {
+                if i as i64 - last > 8000 {
+                    onsets.push(i as i64);
+                }
+                last = i as i64;
+            }
+        }
+        // 1 and 2 s in the first region; 4 s, half a second into the second, which begins at 2.5 s.
+        let want = [16_000i64, 32_000, 48_000];
+        assert_eq!(onsets.len(), want.len(), "{onsets:?}");
+        for (got, want) in onsets.iter().zip(want) {
+            assert!(
+                (got - want).abs() <= 80,
+                "beep at sample {got}, not {want}: {onsets:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

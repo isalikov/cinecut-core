@@ -291,6 +291,67 @@ pub(crate) fn speech_key(key: &str, a: &Asset) -> String {
     }
 }
 
+/// `sound_key` of sound that starts more than a millisecond after its container.
+pub(crate) const LATE_SOUND: &str = "-s1";
+
+/// The cache key of transcripts of `a` made with model key `key`; `sound` is its `sound_key`.
+/// Hearings keep `speech_key`: what they hear was always placed by its timestamps.
+pub(crate) fn transcript_key(key: &str, a: &Asset, sound: &str) -> String {
+    format!("{}{sound}", speech_key(key, a))
+}
+
+/// The key of a source's sound analysis and transcript besides its fingerprint, from how far
+/// after its container's start its sound starts (`sound_after`). Both count from the container's
+/// start; those made before counted from the sound's first sample, which is the same where it
+/// starts with its container (FFmpeg places it so within a millisecond), so they are kept there
+/// and made again elsewhere (D61). Not known: what is kept is used, as before.
+pub(crate) fn sound_key(after: Option<Time>) -> &'static str {
+    match after {
+        Some(t) if t.0.abs() > Time::from_millis(1).0 => LATE_SOUND,
+        _ => "",
+    }
+}
+
+/// How far after its container's start `a`'s sound starts: kept in the cache under the
+/// fingerprint, learnt the first time it is needed, from its entries where it is read through
+/// them (D57), otherwise with one ffprobe call. `None` for a drawing, a source without sound and
+/// one whose start cannot be learnt now (no backend, the file is gone).
+pub(crate) fn sound_after(
+    backend: Option<&Backend>,
+    cache: &Cache,
+    a: &Asset,
+    cancel: &CancelToken,
+) -> Option<Time> {
+    if a.drawing.is_some() || a.media.audio.is_none() {
+        return None;
+    }
+    if let Some(t) = cache.sound(&a.fingerprint) {
+        return Some(t);
+    }
+    let path = Path::new(&a.path);
+    let us = if cinecut_media::entry::needed(&a.media.container) {
+        let e = match cache.entries(&a.fingerprint) {
+            Some(e) => e,
+            None => {
+                let (c, size) = (&a.media.container, a.media.size_bytes);
+                let e = cinecut_media::entry::scan(backend?, path, c, size, cancel).ok()?;
+                let _ = cache.put_entries(&a.fingerprint, &e);
+                e
+            }
+        };
+        // FFmpeg counts from the container's start a stream whose start it does not know.
+        e.audio.map_or(0, |s| s - e.start)
+    } else {
+        cinecut_media::entry::sound_start(backend?, path, cancel)
+            .ok()?
+            .unwrap_or(0)
+    };
+    let after = Time((us as i128 * cinecut_model::time::FLICKS as i128 / 1_000_000) as i64);
+    // Without the cache it is learnt again next time.
+    let _ = cache.put_sound(&a.fingerprint, after);
+    Some(after)
+}
+
 /// The key of a source's picture analysis besides its fingerprint. Analysis counted the times
 /// of a source whose container starts after 0, or whose start FFmpeg corrects, from the wrong
 /// point; those sources are analysed again (D57).
@@ -1547,6 +1608,7 @@ impl Engine {
                 cinecut_media::decode::analyze_audio(
                     backend,
                     out,
+                    None,
                     plan.sample_rate,
                     2,
                     plan.duration(),
@@ -1658,8 +1720,9 @@ impl Engine {
             if c.mute || a.media.audio.is_none() || out.contains(asset) {
                 continue;
             }
+            let sound = sound_key(self.cache.sound(&a.fingerprint));
             if key
-                .and_then(|k| (self.cache).transcript(&a.fingerprint, &speech_key(k, a)))
+                .and_then(|k| (self.cache).transcript(&a.fingerprint, &transcript_key(k, a, sound)))
                 .is_none()
             {
                 out.push(asset.clone());
@@ -1739,9 +1802,10 @@ impl Engine {
                         lines.push(asset_line(a));
                         continue;
                     }
+                    let sound = sound_key(self.cache.sound(&a.fingerprint));
                     let analyzed = match (
                         self.cache.video(&a.fingerprint, analysis_key(a)),
-                        self.cache.audio(&a.fingerprint),
+                        self.cache.audio(&a.fingerprint, sound),
                     ) {
                         (Some(v), _) => format!(" shots={}", v.shots.len()),
                         (None, Some(_)) => " audio-analyzed".into(),
@@ -2222,7 +2286,8 @@ impl Engine {
                 t.push_str("\nshots: not analyzed (inspect with analyze=true, or watch mode=shots)")
             }
         }
-        match self.cache.audio(&a.fingerprint) {
+        let sound = self.sound_key_of(&a, cancel);
+        match self.cache.audio(&a.fingerprint, sound) {
             Some(au) => {
                 t.push_str(&format!(
                     "\naudio levels: peak {:.1} dBFS, {} | silence: {}",
@@ -2254,7 +2319,7 @@ impl Engine {
             None => {}
         }
         if let (Some(tr), true) = (&self.transcriber, a.media.audio.is_some()) {
-            match (self.cache).transcript(&a.fingerprint, &speech_key(tr.key(), &a)) {
+            match (self.cache).transcript(&a.fingerprint, &transcript_key(tr.key(), &a, sound)) {
                 Some(tx) => t.push_str(&format!(
                     "\ntranscript: {} words{} by {} (inspect q=transcript)",
                     tx.words.len(),
@@ -2357,26 +2422,34 @@ impl Engine {
         Reply::ok(t).with_data(data)
     }
 
+    /// `sound_key` of `a`, learning where its sound starts the first time.
+    pub(crate) fn sound_key_of(&self, a: &Asset, cancel: &CancelToken) -> &'static str {
+        sound_key(sound_after(self.backend.as_ref(), &self.cache, a, cancel))
+    }
+
     /// Cached audio analysis of an asset, computed on first use. `true` when computed now.
     pub(crate) fn audio_analysis(
         &self,
         a: &cinecut_model::Asset,
         cancel: &CancelToken,
     ) -> Result<(cinecut_perception::audio::AudioAnalysis, bool), String> {
-        if let Some(r) = self.cache.audio(&a.fingerprint) {
+        let key = self.sound_key_of(a, cancel);
+        if let Some(r) = self.cache.audio(&a.fingerprint, key) {
             return Ok((r, false));
         }
         let au = a.media.audio.as_ref().ok_or_else(|| no_audio(a))?;
+        let entries = self.entries_of(a, cancel)?;
         let r = cinecut_media::decode::analyze_audio(
             self.need_backend()?,
             Path::new(&a.path),
+            entries.as_deref(),
             au.sample_rate,
             au.channels,
             a.media.duration,
             cancel,
         )
         .map_err(|e| e.to_string())?;
-        self.cache.put_audio(&a.fingerprint, &r)?;
+        self.cache.put_audio(&a.fingerprint, key, &r)?;
         Ok((r, true))
     }
 
