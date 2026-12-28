@@ -74,10 +74,11 @@ jobs:
     # Homebrew has no FFmpeg for Intel Macs: the tests that need none, and the program itself.
     name: test and build (macOS, Intel, no FFmpeg)
     runs-on: macos-26-intel
+    timeout-minutes: 40
+    # No build cache: saving it never ended on these machines, with every check already passed.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --no-fail-fast
       - run: cargo build --release --locked
       - run: ./target/release/cinecut-core spec | head -3
