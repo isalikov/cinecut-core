@@ -5,7 +5,7 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 ## Done
 - All seven crates implemented and tested (unit, parser, timeline invariants, rounding, transactions, serialization, FFmpeg integration with golden frames and audio, MCP protocol over stdio including cancellation, CLI exit codes and paths).
-- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release` pass on macOS (FFmpeg 9.1) and, in CI, on Ubuntu 24.04 (FFmpeg 6.1), GitHub's newest Ubuntu (FFmpeg 8.0 now) and macOS with Homebrew's FFmpeg (9.1 now). `scripts/ci_linux.sh` runs the same in Ubuntu 24.04 in Docker.
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release` pass on macOS (FFmpeg 9.1) and, in CI, on Ubuntu 24.04 (FFmpeg 6.1), GitHub's newest Ubuntu (FFmpeg 8.0 now, and Homebrew's, 9.1 now) and, when GitHub has a machine, macOS on Apple silicon (Homebrew's FFmpeg); an Intel Mac there builds it and runs the tests that need no FFmpeg. `scripts/ci_linux.sh` runs the same in Ubuntu 24.04 in Docker.
 - Milestone 1 complete; most of Milestone 2 (see ROADMAP.md).
 - Agent session over MCP recorded in docs/DEMO.md; measured benchmarks in docs/VERIFICATION.md and benchmarks/README.md.
 - Repository: branch `master`, MIT license.

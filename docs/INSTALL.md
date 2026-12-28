@@ -24,7 +24,7 @@ The MCP server writes only inside the folder the agent runs in (its working dire
 
 ## Requirements
 
-- **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut runs FFmpeg as a separate program; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04), the one of GitHub's newest Ubuntu (8.0 now) and the current Homebrew release (macOS); older versions are not tested, and `cinecut-core doctor` warns when it finds one (a development build whose version is not a release number cannot be checked and gets a note instead).
+- **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut runs FFmpeg as a separate program; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04), the one of GitHub's newest Ubuntu (8.0 now) and the current Homebrew release (on Linux, and on macOS when GitHub has a machine); older versions are not tested, and `cinecut-core doctor` warns when it finds one (a development build whose version is not a release number cannot be checked and gets a note instead).
 - **HDR sources** (PQ/HLG, such as iPhone HDR video) need an FFmpeg with `zscale` (libzimg) to be tone-mapped: Ubuntu's package has it, Homebrew's default formula does not (renders of HDR sources then fail with `HDR_UNSUPPORTED`; `cinecut-core doctor` says which you have).
 - **Building**: Rust 1.89 or newer.
 

@@ -17,6 +17,9 @@ jobs:
         # Each has another FFmpeg: 6.1 on Ubuntu 24.04 (named, because `ubuntu-latest` moves on),
         # the newest Ubuntu's, and Homebrew's current one.
         os: [ubuntu-24.04, ubuntu-latest, macos-26]
+    # GitHub often has no Apple-silicon machine and cancels the job after 15 minutes: that alone
+    # must not fail a commit. `homebrew-ffmpeg` and `macos-intel` cover the rest of what it checks.
+    continue-on-error: ${{ matrix.os == 'macos-26' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,6 +51,36 @@ jobs:
         run: |
           ./target/release/cinecut-core doctor
           ./target/release/cinecut-core spec | head -3
+
+  homebrew-ffmpeg:
+    # Homebrew's current FFmpeg, the newest one, on a machine that is always there.
+    name: test with Homebrew's FFmpeg (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install FFmpeg
+        run: |
+          /home/linuxbrew/.linuxbrew/bin/brew install ffmpeg
+          echo /home/linuxbrew/.linuxbrew/opt/ffmpeg/bin >> "$GITHUB_PATH"
+      - run: ffmpeg -version | head -1
+      - name: Tests (FFmpeg required)
+        run: cargo test --workspace --locked --no-fail-fast
+        env:
+          CINECUT_REQUIRE_FFMPEG: "1"
+
+  macos-intel:
+    # Homebrew has no FFmpeg for Intel Macs: the tests that need none, and the program itself.
+    name: test and build (macOS, Intel, no FFmpeg)
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked --no-fail-fast
+      - run: cargo build --release --locked
+      - run: ./target/release/cinecut-core spec | head -3
 
   minimum-rust:
     # The version that Cargo.toml, README and install.sh promise is enough to build from source.
