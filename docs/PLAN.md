@@ -899,6 +899,18 @@ transparency from any tool still goes in through `place()`.
   59.94 fps at 48 kHz; also 24 fps at 44.1 kHz, 1837.5 samples), and not for a part from frame 0.
   Accept: the joined sound has exactly the planned samples at 23.976, 29.97 and 59.94 fps for any
   cuts, and films at integer rates keep their bytes (at 48 kHz).
+  - [x] Step 1, samples of parts: done, decision D60. Ranges and parts count from the whole's
+    start (a range of `[a, b)` has F(b) - F(a) samples); a part sought to a frame reads its sound
+    from the whole's sample there (`render::heard`); fades a part cuts into are padded in samples.
+    At 48 kHz 23.976 fps is 2,002 samples a frame and was right; at 44.1 kHz it was not. Whole
+    renders keep their arguments at every rate, and films at 23.976, 24, 25, 30, 50 and 60 fps at
+    48 kHz those of their ranges and parts too; `RENDER_VERSION` 6 (ranges at the other rates
+    change). Tests: `cinecut-model/tests/samples.rs`, `cinecut-media/tests/samples.rs`.
+  - [ ] Step 2, sound sought in its container: sound on A2..A9 read without a lead (AAC and MP3
+    unsettled for 20 to 60 ms?), Matroska and WebM 0.1 to 1.0 ms late, Opus 16 samples late and
+    AC-3 different in ranges and parts sought to a frame. Measure, then one rule.
+  - [ ] Step 3, the analysis of sound counted from the container's start (as D57 did for shots),
+    keeping the cached analyses of sources whose sound starts with the container.
 
 ---
 

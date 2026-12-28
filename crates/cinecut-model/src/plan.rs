@@ -2,8 +2,11 @@
 //!
 //! A `RenderPlan` is a validated, fully resolved description of what to render: an ordered
 //! list of segments with exact frame and sample counts. Sample counts are derived from
-//! cumulative frame positions so audio and video stay in sync to within one sample. Backends
-//! (FFmpeg today) compile a plan; they never interpret the project directly.
+//! cumulative frame positions so audio and video stay in sync to within one sample. Those
+//! positions count from the start of the whole timeline (F(k), the samples of its first k
+//! frames), in a range or part too: a part of frames `[a, b)` has F(b) - F(a) samples, so parts
+//! add up to the whole and hold its samples, also where a frame is no whole number of samples.
+//! Backends (FFmpeg today) compile a plan; they never interpret the project directly.
 //!
 //! Positioned audio items (the `A2` music track) become `AudioLayer`s mixed over the V1
 //! audio. Their offsets and lengths are exact sample counts relative to the plan start.
@@ -57,7 +60,8 @@ pub struct RenderPlan {
     pub sample_rate: u32,
     /// Timeline frame where this plan starts (non-zero for range renders).
     pub start_frame: i64,
-    /// Output frames and samples.
+    /// Output frames and samples: a range of frames `[a, b)` has the whole's samples
+    /// `F(b) - F(a)`.
     pub total_frames: i64,
     pub total_samples: i64,
     /// Frames rendered before `start_frame` / after the output end and trimmed away (a range
@@ -65,7 +69,7 @@ pub struct RenderPlan {
     /// `[start_frame - pre_roll, start_frame + total_frames + post_roll)`.
     pub pre_roll: i64,
     pub post_roll: i64,
-    /// Samples of the pre-roll (relative to the first segment).
+    /// Samples of the pre-roll (from the first segment's start, counted as the whole counts).
     pub pre_roll_samples: i64,
     pub segments: Vec<Segment>,
     /// Audio mixed over the segments' audio: A2 items, then the sound of overlay items.
@@ -118,15 +122,20 @@ pub struct Segment {
     /// The clip's time map when it has speed keys or freezes that act (`None` otherwise): its
     /// source is then decoded from its start and mapped by it, picture and sound.
     pub pace: Option<Box<Pace>>,
-    /// Frames and samples decoded from `src_in` and dropped before the segment starts (a
-    /// range starting inside a sped or rate-converted clip).
+    /// Frames decoded from `src_in` and dropped before the segment starts (a range starting
+    /// inside a sped or rate-converted clip).
     pub skip: i64,
+    /// The clip's samples before the segment, counted from the start of the whole
+    /// (`F(timeline_start) - F(clip's first frame)`): its sound is the clip's from its in point
+    /// with these dropped, the samples the whole render has there.
     pub skip_samples: i64,
-    /// How its picture reaches its first frame: `Frame` has moved `src_in` there (`skip` is 0),
-    /// `Kept` may start decoding near frame `skip` (the sound is still decoded from `src_in`).
+    /// How its picture reaches its first frame: `Frame` has moved `src_in` there, by
+    /// `frames_to_time(clip_frame)` (`skip` is 0; a run of sound reads from the whole's sample
+    /// at the segment's start, `render::heard`), `Kept` may start decoding near frame `skip`
+    /// (the sound is still decoded from `src_in`).
     pub seek: Seek,
     /// Volume keyframes (clip-local times; they replace `gain_db`) and the clip-local time of
-    /// the segment's first frame.
+    /// the segment's first sample.
     pub volume_keys: Vec<Key>,
     pub key_offset: Time,
     /// The clip's grade and LUT (`None` when it has effects: then it comes before them, see
@@ -1278,8 +1287,9 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         }
     }
     let sr = s.sample_rate;
-    // Sample position of a timeline frame, relative to the first rendered frame.
-    let pos = |k: i64| fps.frames_to_samples(k - rf, sr);
+    // Sample position of a timeline frame, counted from the start of the whole (only differences
+    // are used): a range or part has the whole's samples, and its roundings do not add up.
+    let pos = |k: i64| fps.frames_to_samples(k, sr);
     let mut segments: Vec<Segment> = Vec::new();
     type Dissolve = (i64, i64, TransitionKind, Option<Box<Paint>>);
     let mut dissolve: Option<Dissolve> = None;
@@ -1317,8 +1327,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         }
         let head = a - placed.start; // frames trimmed from the segment start
         let frames = b - a;
-        // Sample counts from cumulative positions relative to the render start.
+        // Sample counts from cumulative positions from the whole's start, and the item's samples
+        // before the segment counted the same way.
         let samples = pos(b) - pos(a);
+        let head_samples = pos(a) - pos(placed.start);
         let mut skip = 0;
         let mut seek = Seek::Start;
         let mut seg_pace = None;
@@ -1375,6 +1387,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 (SegmentSource::Gap, None, 0, 0, 0.0, false, Speed::ONE)
             }
         };
+        let skip_samples = if clip.is_some() { head_samples } else { 0 };
         let volume_keys = clip
             .as_ref()
             .map(|id| project.clips[id].keys.volume.clone())
@@ -1403,11 +1416,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             speed,
             pace: seg_pace,
             skip,
-            skip_samples: fps.frames_to_samples(placed.start + skip, sr)
-                - fps.frames_to_samples(placed.start, sr),
+            skip_samples,
             seek,
             volume_keys,
-            key_offset: fps.frames_to_time(head),
+            key_offset: Time::from_samples(head_samples, sr),
             look,
             clip_frame: head,
             paint,
@@ -1576,10 +1588,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         sample_rate: s.sample_rate,
         start_frame: from,
         total_frames: to - from,
-        total_samples: fps.frames_to_samples(to - from, s.sample_rate),
+        total_samples: pos(to) - pos(from),
         pre_roll: from - rf,
         post_roll: rt - to,
-        pre_roll_samples: pos(from),
+        pre_roll_samples: pos(from) - pos(rf),
         segments,
         audio_layers,
         overlays,
@@ -2019,10 +2031,14 @@ mod tests {
     fn ranges_inside_sped_or_resampled_clips_decode_from_the_clip_start() {
         use crate::time::Speed;
         let mut p = project();
-        // The asset runs at 29.97 like the timeline: seeking into c1 is exact.
+        // The asset runs at 29.97 like the timeline: seeking into c1 is exact. Its sound is
+        // counted from the clip's in point, 10 frames of the whole earlier.
         let r = plan(&p, Some((10, 100))).unwrap();
         let s0 = &r.segments[0];
-        assert_eq!((s0.skip, s0.skip_samples, s0.speed), (0, 0, Speed::ONE));
+        assert_eq!(
+            (s0.skip, s0.skip_samples, s0.speed),
+            (0, 16_016, Speed::ONE)
+        );
         // At 2x the range decodes c1 from its start and drops 10 frames after resampling.
         p.clips.get_mut("c1").unwrap().speed = Speed::new(2, 1).unwrap();
         p.clips.get_mut("c1").unwrap().fade_in = Time::ZERO;

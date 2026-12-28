@@ -178,7 +178,10 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// written with the frame rate as its time scale) timed exactly (D58).
 /// 5: Ogg sources read from their start unless their only stream is Opus; MPEG-TS read from a
 /// row only where each stream read begins there with a time of its own (D57, amended).
-pub const RENDER_VERSION: u32 = 5;
+/// 6: the samples of ranges and parts counted from the start of the whole, so that ranges and
+/// renders in parts hold the whole's samples where a frame is no whole number of samples (29.97
+/// and 59.94 fps; at 44.1 kHz also 23.976 and 24 fps) (D60).
+pub const RENDER_VERSION: u32 = 6;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -220,21 +223,21 @@ fn later(at: Time, first: Time) -> Time {
 }
 
 /// An input of `streams` of `path` for a graph whose frame 0 shows source time `at` and which
-/// plays `len` of source from there: sought `SEEK_LEAD` before `at` (`seek_point`), `later` than
-/// that with the timestamps put back by as much (a source FFmpeg does not seek exactly is read as
-/// its `entries` say, and its chains put them back), and cut half a second after its end; with
-/// how the graph reads it (no frames cut; the frames of a source with a `clock` timed exactly).
-/// With `-t`, FFmpeg keeps the frames that start within that long of the first frame it keeps:
-/// from later on, never fewer.
+/// plays `len` of source from there: sought at `seek`, `off` before `at` (`seek_point(at)`, or
+/// `heard`), `later` than that with the timestamps put back by as much (a source FFmpeg does not
+/// seek exactly is read as its `entries` say, and its chains put them back), and cut half a
+/// second after its end; with how the graph reads it (no frames cut; the frames of a source with
+/// a `clock` timed exactly). With `-t`, FFmpeg keeps the frames that start within that long of
+/// the first frame it keeps: from later on, never fewer.
 fn input(
     path: &str,
     (entries, clock): (Option<&Entries>, Option<&Clock>),
     streams: &[Stream],
-    at: Time,
+    (seek, off): (Time, Time),
     len: Time,
     later: Time,
 ) -> (Vec<OsString>, Lead) {
-    let (seek, off) = seek_point(at);
+    let at = seek.saturating_add(off);
     let from = seek.saturating_add(later);
     let exact = clock
         .filter(|_| streams.contains(&Stream::Video))
@@ -690,7 +693,7 @@ pub(crate) fn segment_input(
             plan.clocks.get(path),
         ),
         streams,
-        src_in,
+        seek_point(src_in),
         cut.src_len(plan.fps),
         later,
     );
@@ -700,6 +703,73 @@ pub(crate) fn segment_input(
             cut: cut_early,
             ..lead
         },
+    )
+}
+
+/// The first sample FFmpeg gives of sound at `sr` sought to `t`: `-ss` read to the microsecond,
+/// truncated, then rounded to a sample, halves up (measured with WAV and FLAC at 44.1 and
+/// 48 kHz, D60).
+fn landed(t: Time, sr: u32) -> i64 {
+    let us = i128::from(entry::micros(t));
+    ((2 * us * i128::from(sr) + 1_000_000) / 2_000_000) as i64
+}
+
+/// Where a run of sound only reads the sound of a segment sought to its first frame
+/// (`Seek::Frame`): the seek point and how far after it the segment's first sample lies. The
+/// whole render reads the clip from `seek_point(clip_in)`, and the segment starts `skip`
+/// samples (`Segment::skip_samples`) after the clip's first. A range or part reads it from
+/// `skip` samples after the in point, sought half a second before as usual, when FFmpeg's
+/// rounding of the two seeks to a sample (`landed`) puts that on the same sample of the
+/// source, and otherwise from that sample's own time; both read the whole's samples where the
+/// source has the film's sample rate (D60). Where a frame is a whole number of samples (23.976,
+/// 24, 25, 30, 50 and 60 fps at 48 kHz) the first is the seek to the frame, `seek_point(src_in)`,
+/// as before wherever that read the whole's sample (always where the in point lies on a sample).
+fn heard(clip_in: Time, skip: i64, sr: u32) -> (Time, Time) {
+    let (seek, off) = seek_point(clip_in);
+    if skip == 0 {
+        return (seek, off);
+    }
+    let first = |(seek, off): (Time, Time)| landed(seek, sr) + off.to_samples(sr);
+    let target = first((seek, off)) + skip;
+    let near = seek_point(clip_in.saturating_add(Time::from_samples(skip, sr)));
+    if first(near) == target {
+        return near;
+    }
+    let from = (target - SEEK_LEAD.to_samples(sr)).max(0);
+    (
+        Time::from_samples(from, sr),
+        Time::from_samples(target - from, sr),
+    )
+}
+
+/// The input of a segment's sound for a run of sound only (`streams` holds the sound alone):
+/// from its clip's in point `src_in`, sought before it, or from the whole's sample at its start
+/// (`heard`) when it is sought to its first frame (`src_in` is then that frame's).
+fn sound_input(
+    plan: &RenderPlan,
+    seg: &Segment,
+    src_in: Time,
+    path: &str,
+    streams: &[Stream],
+) -> (Vec<OsString>, Lead) {
+    let cut = Cut {
+        kept: false,
+        ..Cut::of(seg)
+    };
+    if seg.seek != Seek::Frame {
+        return segment_input(plan, cut, src_in, path, streams);
+    }
+    let clip_in = src_in.saturating_sub(plan.fps.frames_to_time(seg.clip_frame));
+    input(
+        path,
+        (
+            plan.entries.get(path).map(|e| e.as_ref()),
+            plan.clocks.get(path),
+        ),
+        streams,
+        heard(clip_in, seg.skip_samples, plan.sample_rate),
+        cut.src_len(plan.fps),
+        Time::ZERO,
     )
 }
 
@@ -794,7 +864,14 @@ pub(crate) fn overlay_input(
         plan.entries.get(&o.path).map(|e| e.as_ref()),
         plan.clocks.get(&o.path),
     );
-    let (args, lead) = input(&o.path, read, &[Stream::Video], from, len, later);
+    let (args, lead) = input(
+        &o.path,
+        read,
+        &[Stream::Video],
+        seek_point(from),
+        len,
+        later,
+    );
     (args, Lead { cut, ..lead })
 }
 
@@ -911,7 +988,10 @@ fn build(
                     .into_iter()
                     .flatten()
                     .collect();
-                    let (a, lead) = segment_input(plan, cut, *src_in, path, &streams);
+                    let (a, lead) = match video {
+                        true => segment_input(plan, cut, *src_in, path, &streams),
+                        false => sound_input(plan, seg, *src_in, path, &streams),
+                    };
                     args.extend(a);
                     input += 1;
                     (input - 1, lead)
@@ -952,8 +1032,13 @@ fn build(
                     // is all padding, which has no first timestamp to count from, and `concat`
                     // of FFmpeg before 9 refuses sound without timestamps. Rounded, as FFmpeg
                     // works N/SR/TB out in doubles and truncates it, at 44.1 kHz often to the
-                    // sample before.
-                    let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
+                    // sample before. Sought to its first frame, it has dropped the samples before
+                    // it with the lead (`heard`; with the picture, from the frame).
+                    let ss = match seg.seek {
+                        Seek::Frame => 0,
+                        _ => seg.skip_samples,
+                    };
+                    let end = ss + s;
                     format!(
                         "[{k}:a:0]{}asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=round(N/SR/TB)",
                         lead.audio.filters(),
@@ -985,12 +1070,30 @@ fn build(
         let (fi, fo) = (seg.fade_in_frames, seg.fade_out_frames);
         let out_at = n + seg.fade_out_after - fo;
         let lead = if fi > 0 { seg.clip_frame } else { 0 }.max(if fo > 0 { -out_at } else { 0 });
-        let first = plan.start_frame - plan.pre_roll;
-        let pos = |k: i64| plan.fps.frames_to_samples(k - first, sr);
+        // The sound's fades lie on the clip's samples as the whole render has them, counted from
+        // the start of the whole like the plan's (`skip_samples`): a fade-in over its first
+        // F(fi), a fade-out over its last F(fo) (from its first sample when the clip has fewer).
+        // The padding reaches back to the first fade that began before the segment, in samples:
+        // where a frame is no whole number of samples, a fade-out can begin a sample before the
+        // frame it begins in.
+        let f = |k: i64| plan.fps.frames_to_samples(k, sr);
         let at = seg.timeline_start;
-        let lead_samples = pos(at) - pos(at - lead);
+        let (ni, no) = (f(fi).max(1), f(fo).max(1));
+        let skip = seg.skip_samples;
+        let clip_samples = skip + s + f(at + n + seg.fade_out_after) - f(at + n);
+        let out_from = (clip_samples - no).max(0);
+        let mut padded_from = skip;
+        if fi > 0 {
+            padded_from = 0;
+        }
+        if fo > 0 {
+            padded_from = padded_from.min(out_from);
+        }
+        let lead_samples = skip - padded_from;
         if lead > 0 {
             v.push_str(&format!(",tpad=start={lead}:start_mode=add:color=black"));
+        }
+        if lead_samples > 0 {
             a.push_str(&format!(",adelay=delays={lead_samples}S:all=1"));
         }
         if fi > 0 {
@@ -998,10 +1101,9 @@ fn build(
                 ",fade=t=in:start_frame={}:nb_frames={fi}",
                 lead - seg.clip_frame
             ));
-            let ns = plan.fps.frames_to_samples(fi, sr).max(1);
             a.push_str(&format!(
-                ",afade=t=in:start_sample={}:nb_samples={ns}",
-                lead_samples - (pos(at) - pos(at - seg.clip_frame))
+                ",afade=t=in:start_sample={}:nb_samples={ni}",
+                -padded_from
             ));
         }
         if fo > 0 {
@@ -1009,15 +1111,15 @@ fn build(
                 ",fade=t=out:start_frame={}:nb_frames={fo}",
                 lead + out_at
             ));
-            let ns = plan.fps.frames_to_samples(fo, sr).max(1);
-            let after = pos(at + n + seg.fade_out_after) - pos(at + n);
             a.push_str(&format!(
-                ",afade=t=out:start_sample={}:nb_samples={ns}",
-                (lead_samples + s + after - ns).max(0)
+                ",afade=t=out:start_sample={}:nb_samples={no}",
+                out_from - padded_from
             ));
         }
         if lead > 0 {
             v.push_str(&format!(",trim=start_frame={lead},setpts=PTS-STARTPTS"));
+        }
+        if lead_samples > 0 {
             a.push_str(&format!(
                 ",atrim=start_sample={lead_samples},asetpts=PTS-STARTPTS"
             ));
@@ -3467,5 +3569,66 @@ mod tests {
         // Quotes in a path stay inside the file name.
         let list = concat_list(&[(PathBuf::from("/p/it's.mp4"), 1)], (25, 1));
         assert_eq!(list, "file '/p/it'\\''s.mp4'\nduration 0.040000\n");
+    }
+
+    /// A part that starts inside a clip sought to its first frame reads its sound from the sample
+    /// the whole render has there, as FFmpeg rounds the seeks (`landed`, measured in
+    /// `tests/samples.rs`): also where a frame is no whole number of samples and a seek lies half
+    /// a sample from one. Where a frame is a whole number of samples, it reads as before (the
+    /// seek to the frame) wherever that read the right sample.
+    #[test]
+    fn sound_sought_into_a_clip_starts_on_the_wholes_sample() {
+        let mut x: u64 = 0x5EED_0013_0002;
+        let mut next = |n: i64| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 33) % n as u64) as i64
+        };
+        let (mut near, mut grid, mut kept) = (0, 0, 0);
+        for (num, den, sr) in [
+            (30000, 1001, 48_000),
+            (60000, 1001, 48_000),
+            (24, 1, 44_100),
+            (24000, 1001, 44_100),
+            (30000, 1001, 44_100),
+            (24000, 1001, 48_000),
+            (24, 1, 48_000),
+            (25, 1, 48_000),
+            (30, 1, 48_000),
+            (60, 1, 48_000),
+        ] {
+            let fps = Rate::new(num, den).unwrap();
+            let f = |k: i64| fps.frames_to_samples(k, sr);
+            let exact = (i64::from(sr) * i64::from(den)) % i64::from(num) == 0;
+            let first = |(seek, off): (Time, Time)| landed(seek, sr) + off.to_samples(sr);
+            for _ in 0..3000 {
+                let clip_in = match next(3) {
+                    0 => fps.frames_to_time(next(400)),
+                    1 => Time::from_millis(next(12_000)),
+                    _ => Time(next(12 * 705_600_000)),
+                };
+                let (start, head) = (next(5000), 1 + next(300));
+                let skip = f(start + head) - f(start);
+                let target = first(seek_point(clip_in)) + skip;
+                let read = heard(clip_in, skip, sr);
+                let at = format!("{fps} fps, {sr} Hz, in {clip_in:?}, frame {head} from {start}");
+                assert_eq!(first(read), target, "{at}");
+                assert!(read.1 >= Time::ZERO && read.1 <= SEEK_LEAD, "{at}");
+                let before = seek_point(clip_in.saturating_add(fps.frames_to_time(head)));
+                if exact && first(before) == target {
+                    assert_eq!(read, before, "{at}");
+                    kept += 1;
+                }
+                match read == seek_point(clip_in.saturating_add(Time::from_samples(skip, sr))) {
+                    true => near += 1,
+                    false => grid += 1,
+                }
+            }
+        }
+        assert!(
+            grid > 100 && near > 10 * grid && kept > 10_000,
+            "{near} {grid} {kept}"
+        );
     }
 }
