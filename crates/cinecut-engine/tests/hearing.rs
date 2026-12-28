@@ -17,7 +17,7 @@ use cinecut_model::hearing::Pass;
 use cinecut_model::time::Time;
 use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -148,7 +148,7 @@ impl Transcriber for Mock {
 
 struct Lab {
     e: Engine,
-    dir: PathBuf,
+    dir: common::TestDir,
     checks: Arc<AtomicUsize>,
     transcripts: Arc<AtomicUsize>,
 }

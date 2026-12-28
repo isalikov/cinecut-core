@@ -27,9 +27,8 @@ use cinecut_model::pace::Pace;
 use cinecut_model::time::{FLICKS, Time};
 use cinecut_perception::Image;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 
 /// The footage's size, and the films'.
 const W: usize = 320;
@@ -141,15 +140,12 @@ fn recipes() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     ]
 }
 
-/// The folder of the footage (pink noise for its sound), made once, three files at a time; what
-/// this FFmpeg has no encoder for is left out (`common::can_make`).
-fn footage() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cinecut-tb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+/// The folder of the footage (pink noise for its sound), shared by the tests that hold it and
+/// made by the first, three files at a time (`common::Slot`); what this FFmpeg has no encoder
+/// for is left out (`common::can_make`).
+fn footage() -> common::SharedDir {
+    static FOOTAGE: common::Slot = common::Slot::new();
+    FOOTAGE.get("tb", |dir| {
         let noise = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7";
         let recipes: Vec<_> = (recipes().into_iter())
             .filter(|(file, _, opts)| common::can_make(file, opts))
@@ -177,7 +173,6 @@ fn footage() -> &'static Path {
                 }
             });
         }
-        dir
     })
 }
 
@@ -456,7 +451,8 @@ fn clips_of_coarse_time_bases_show_the_frames_of_the_rule_whole_in_ranges_and_in
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     // Each footage in a film at its rate and at two others, among them rates where source
     // frames fall exactly halfway between film frames (24 fps in 30 and 25, 50 in 25).
     let films: [(&str, [&str; 3]); 8] = [
@@ -611,7 +607,8 @@ fn speeds_speed_keys_and_freezes_of_coarse_time_bases_show_the_frames_of_the_rul
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let films = [
         ("t25.avi", "30"),
         ("t25.ogg", "30"),
@@ -721,7 +718,8 @@ fn coarse_time_bases_under_an_overlay_in_effects_ranges_parts_and_previews() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let a = Decoded::of(&dir.join("t25.avi"));
     let b = Decoded::of(&dir.join("t24.mov"));
     let d = Decoded::of(&dir.join("t2997.mxf"));
@@ -879,7 +877,8 @@ fn watched_frames_of_coarse_time_bases_and_of_their_proxies_are_those_renders_sh
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let files = [
         ("a", "t25.avi"),
         ("d", "t2997.mxf"),

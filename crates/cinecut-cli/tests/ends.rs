@@ -57,14 +57,7 @@ fn call(id: i64, tool: &str, args: Value) -> Value {
 
 /// A server that has an edit and is rendering a long export of it to `big.mp4`, with its FFmpeg
 /// running.
-fn rendering(
-    tag: &str,
-) -> Option<(
-    std::path::PathBuf,
-    Child,
-    ChildStdin,
-    BufReader<ChildStdout>,
-)> {
+fn rendering(tag: &str) -> Option<(common::TestDir, Child, ChildStdin, BufReader<ChildStdout>)> {
     if !common::ffmpeg_available() {
         return None;
     }

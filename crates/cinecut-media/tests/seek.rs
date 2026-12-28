@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The footage's size.
 const W: u32 = 160;
@@ -119,33 +120,85 @@ const FOOTAGE: &[(&str, &str, &str, &[&str])] = &[
     ("gap.mp4", "25", GAP, &["-fps_mode", "passthrough"]),
 ];
 
-/// The folder of the footage, made once for all tests.
-fn footage_dir() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cinecut-seek-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
-        let dir = dir.canonicalize().expect("canonical");
-        for (file, rate, filters, extra) in FOOTAGE {
-            let source = format!("{}{filters}", coded(rate));
-            let out = dir.join(file);
-            let mut args = vec!["-f", "lavfi", "-i", source.as_str()];
-            args.extend([
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                "-g", "48", "-threads", "2",
-            ]);
-            args.extend(extra.iter().copied());
-            let out = out.to_string_lossy();
-            args.push(&out);
-            ffmpeg(&args);
+/// The footage's folder, shared by the tests that hold it: made by the first that asks while no
+/// test holds it, removed when the last lets go and none of them failed, kept to look into if
+/// one did. It reads as its path.
+struct Footage(Arc<Folder>);
+
+struct Folder {
+    dir: PathBuf,
+    failed: AtomicBool,
+}
+
+impl std::ops::Deref for Footage {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0.dir
+    }
+}
+
+impl Drop for Footage {
+    fn drop(&mut self) {
+        // A test fails by panicking; then this runs while it unwinds.
+        if std::thread::panicking() {
+            self.0.failed.store(true, Ordering::Relaxed);
         }
-        dir
-    })
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if *self.failed.get_mut() || std::thread::panicking() {
+            eprintln!("kept to look into: {}", self.dir.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// The folder of the footage (`cinecut-seek-{process}-{n}`, a name no folder has).
+fn footage_dir() -> Footage {
+    static HELD: Mutex<Weak<Folder>> = Mutex::new(Weak::new());
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    // A test that failed while it held the lock leaves nothing behind it.
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(folder) = held.upgrade() {
+        return Footage(folder);
+    }
+    let dir = loop {
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("cinecut-seek-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir.canonicalize().expect("canonical"),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("a folder for the footage: {e}"),
+        }
+    };
+    // Should FFmpeg fail, the folder is dropped while the test unwinds: kept.
+    let folder = Arc::new(Folder {
+        dir,
+        failed: AtomicBool::new(false),
+    });
+    for (file, rate, filters, extra) in FOOTAGE {
+        let source = format!("{}{filters}", coded(rate));
+        let out = folder.dir.join(file);
+        let mut args = vec!["-f", "lavfi", "-i", source.as_str()];
+        args.extend([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-g",
+            "48", "-threads", "2",
+        ]);
+        args.extend(extra.iter().copied());
+        let out = out.to_string_lossy();
+        args.push(&out);
+        ffmpeg(&args);
+    }
+    *held = Arc::downgrade(&folder);
+    Footage(folder)
 }
 
 fn asset(b: &Backend, id: &str, file: &str) -> Asset {
-    let path = footage_dir().join(file);
+    let footage = footage_dir();
+    let path = footage.join(file);
     Asset {
         id: id.into(),
         path: path.to_string_lossy().into_owned(),
@@ -185,7 +238,7 @@ fn picture(
     files: &painted::PaintedFiles,
 ) -> (Vec<u8>, Vec<OsString>) {
     let dir = footage_dir();
-    let looks = render::bake_looks(std::slice::from_ref(plan), dir).expect("looks");
+    let looks = render::bake_looks(std::slice::from_ref(plan), &dir).expect("looks");
     let args = render::compile_part_picture_painted(
         plan,
         Profile::Final,
@@ -365,6 +418,7 @@ fn v1_ranges(b: &Backend, file: &str, fps: u32, src_in: Time) {
 /// 0.37 of a frame), taken in turn.
 fn v1_cases(cases: &[(&str, &[u32])]) {
     let Some(b) = backend() else { return };
+    let _footage = footage_dir();
     let mut turn = 0;
     for (file, films) in cases {
         let rate = asset(&b, "f", file).media.video.expect("video").rate;
@@ -408,6 +462,7 @@ fn other_containers_and_key_frames_show_the_frames_of_the_whole_in_ranges() {
 #[test]
 fn odd_footage_shows_the_frames_of_the_whole_in_ranges() {
     let Some(b) = backend() else { return };
+    let _footage = footage_dir();
     // A transport stream is not sought through an index: decoded from the in point.
     let ts = asset(&b, "f", "25.ts");
     assert_eq!(expected_seek(&ts, 30), Seek::Start);
@@ -438,6 +493,7 @@ fn overlay(p: &mut Project, track: &str, src_in: Time, at: Time, (x, y): (f64, f
 #[test]
 fn overlays_of_other_rates_show_the_frames_of_the_whole_in_ranges() {
     let Some(b) = backend() else { return };
+    let _footage = footage_dir();
     let size = (2 * W, 2 * H);
     for fps in [25, 60] {
         let mut p = film(fps, size);
@@ -642,6 +698,7 @@ fn logging(b: &Backend, dir: &Path) -> (Backend, PathBuf) {
 #[test]
 fn painted_pictures_of_other_rates_are_the_same_in_ranges_and_parts() {
     let Some(b) = backend() else { return };
+    let _footage = footage_dir();
     let dir = std::env::temp_dir().join(format!("cinecut-seek-painted-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");

@@ -18,7 +18,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub fn ffmpeg_available() -> bool {
     let ok = Command::new("ffmpeg")
@@ -191,8 +192,9 @@ pub fn fixtures() -> &'static Path {
     })
 }
 
-/// A fresh working directory containing copies of (links to) the fixtures.
-pub fn workdir(tag: &str) -> PathBuf {
+/// A fresh working directory of the test's own containing copies of the fixtures, removed when
+/// the test passes.
+pub fn workdir(tag: &str) -> TestDir {
     let src = fixtures();
     let dir = std::env::temp_dir().join(format!("cinecut-it-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -207,7 +209,135 @@ pub fn workdir(tag: &str) -> PathBuf {
     ] {
         std::fs::copy(src.join(f), dir.join(f)).expect("copy fixture");
     }
-    dir.canonicalize().expect("canonical workdir")
+    TestDir::own(dir.canonicalize().expect("canonical workdir"))
+}
+
+/// A folder of one test's own: removed when the test passes, kept to look into when it fails
+/// (its path is printed then). It reads as its path.
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    /// Looks after `dir`, a folder the test has just made.
+    pub fn own(dir: PathBuf) -> TestDir {
+        TestDir(dir)
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TestDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        // A test fails by panicking; then this runs while it unwinds.
+        if std::thread::panicking() {
+            eprintln!("kept to look into: {}", self.0.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Where a folder that the tests of one run share is found while one of them uses it: footage
+/// made once, and what the tests write beside it.
+pub struct Slot(Mutex<Weak<Shared>>);
+
+/// What a [`SharedDir`] holds: the folder, and whether a test that held it failed.
+pub struct Shared {
+    dir: PathBuf,
+    failed: AtomicBool,
+}
+
+/// A test's hold on a shared folder. It reads as the folder's path. The folder is removed when
+/// the last test that holds it lets go and none of them failed, and kept to look into if one
+/// did; a test that asks after that gets a new one.
+pub struct SharedDir(Arc<Shared>);
+
+impl Slot {
+    pub const fn new() -> Slot {
+        Slot(Mutex::new(Weak::new()))
+    }
+
+    /// The folder a test holds now, or a new one (`cinecut-{name}-{process}-{n}`, a name no
+    /// folder has) that `build` fills.
+    pub fn get(&self, name: &str, build: impl FnOnce(&Path)) -> SharedDir {
+        // A test that failed while it held the lock leaves nothing behind it.
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = slot.upgrade() {
+            return SharedDir(held);
+        }
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let dir = loop {
+            let n = MADE.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("cinecut-{name}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break dir.canonicalize().expect("a canonical folder"),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("a folder for {name}: {e}"),
+            }
+        };
+        let held = Arc::new(Shared {
+            dir,
+            failed: AtomicBool::new(false),
+        });
+        // Should `build` fail, the folder is dropped while the test unwinds: kept.
+        build(&held.dir);
+        *slot = Arc::downgrade(&held);
+        SharedDir(held)
+    }
+}
+
+impl Default for Slot {
+    fn default() -> Slot {
+        Slot::new()
+    }
+}
+
+impl std::ops::Deref for SharedDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0.dir
+    }
+}
+
+impl AsRef<Path> for SharedDir {
+    fn as_ref(&self) -> &Path {
+        &self.0.dir
+    }
+}
+
+impl Drop for SharedDir {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.failed.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if *self.failed.get_mut() || std::thread::panicking() {
+            eprintln!("kept to look into: {}", self.dir.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
 }
 
 /// A stub `whisper-cli` and its model file for speech checks: it answers for the passes of a

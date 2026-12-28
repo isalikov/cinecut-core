@@ -12,13 +12,16 @@ use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::history::sidecar;
 use cinecut_engine::{Config, Engine, EvalOpts};
 use cinecut_media::CancelToken;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn workdir(tag: &str) -> PathBuf {
+mod common;
+
+/// A folder of the test's own, removed when it passes.
+fn workdir(tag: &str) -> common::TestDir {
     let d = std::env::temp_dir().join(format!("cinecut-history-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    common::TestDir::own(d.canonicalize().unwrap())
 }
 
 fn engine(dir: &Path, project: Option<&str>) -> Engine {

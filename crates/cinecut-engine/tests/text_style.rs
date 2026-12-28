@@ -14,7 +14,7 @@ use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
 use cinecut_model::Rate;
 use cinecut_perception::Image;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const INTER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts");
 const SIZE: (u32, u32) = (640, 360);
@@ -77,7 +77,7 @@ fn lint(e: &mut Engine) -> String {
     e.inspect(&req, &CancelToken::new()).text
 }
 
-fn setup(tag: &str) -> Option<(PathBuf, Engine)> {
+fn setup(tag: &str) -> Option<(common::TestDir, Engine)> {
     if !common::ffmpeg_available() {
         return None;
     }
@@ -267,7 +267,8 @@ fn clean_titles_and_subtitles_in_the_rendered_file() {
 /// The sizes recommended for vertical video are not "too small": the shorter side counts.
 #[test]
 fn small_text_is_judged_by_the_shorter_side() {
-    let Some((_, mut e)) = setup("text-vertical") else {
+    // Named, so that the folder lives as long as the test.
+    let Some((_dir, mut e)) = setup("text-vertical") else {
         return;
     };
     let mut check = |size: &str, title: &str| {

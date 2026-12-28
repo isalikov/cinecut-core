@@ -12,13 +12,14 @@ mod common;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::CancelToken;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn dir_for(tag: &str) -> PathBuf {
+/// A folder of the test's own, removed when it passes.
+fn dir_for(tag: &str) -> common::TestDir {
     let d = std::env::temp_dir().join(format!("cinecut-fx-lint-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    common::TestDir::own(d.canonicalize().unwrap())
 }
 
 fn engine(dir: &Path) -> Engine {
@@ -468,7 +469,7 @@ fn an_effect_empty_on_some_clips_names_them() {
 }
 
 /// Footage under drawings and effects: FFmpeg is needed.
-fn footage(tag: &str) -> Option<(PathBuf, Engine)> {
+fn footage(tag: &str) -> Option<(common::TestDir, Engine)> {
     if !common::ffmpeg_available() {
         return None;
     }

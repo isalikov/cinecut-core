@@ -22,7 +22,7 @@ mod common;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, InspectReq};
 use cinecut_media::CancelToken;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A script with an effect defined in it, one from a pack with a drawing next to the pack, a
 /// drawing from a file and one written inline.
@@ -38,7 +38,8 @@ outro = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="
 timeline(card, strip, outro)
 "##;
 
-fn workdir(tag: &str) -> PathBuf {
+/// A folder of the test's own, removed when it passes.
+fn workdir(tag: &str) -> common::TestDir {
     let d = std::env::temp_dir().join(format!("cinecut-fx-scripts-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("cards")).unwrap();
@@ -58,7 +59,7 @@ fn workdir(tag: &str) -> PathBuf {
         "<svg viewBox=\"0 0 {w} {h}\"><rect x=\"20\" y=\"{h - 80}\" width=\"{w / 2}\" height=\"{40 + len(who)}\" fill=\"#036\" opacity=\"{min(1, t * 4)}\"/></svg>\n",
     )
     .unwrap();
-    d.canonicalize().unwrap()
+    common::TestDir::own(d.canonicalize().unwrap())
 }
 
 fn engine(dir: &Path) -> Engine {
@@ -196,7 +197,7 @@ fn indented_blocks(text: &str) -> Vec<Vec<String>> {
 
 /// A project with footage (`talk.mp4`, `cam.mp4`), a picture (`logo.png`) and a font
 /// (`fonts/Brand.ttf`), or `None` without FFmpeg.
-fn example_dir(tag: &str) -> Option<PathBuf> {
+fn example_dir(tag: &str) -> Option<common::TestDir> {
     if !common::ffmpeg_available() {
         return None;
     }

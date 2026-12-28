@@ -27,9 +27,8 @@ use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
 use cinecut_perception::Image;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 
 /// The footage's size, and the film's.
 const W: usize = 320;
@@ -169,15 +168,12 @@ fn recipes() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
     ]
 }
 
-/// The folder of the footage (pink noise for its sound), made once, three files at a time; what
-/// this FFmpeg has no encoder for is left out (`common::can_make`).
-fn footage() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cinecut-entries-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+/// The folder of the footage (pink noise for its sound), shared by the tests that hold it and
+/// made by the first, three files at a time (`common::Slot`); what this FFmpeg has no encoder
+/// for is left out (`common::can_make`).
+fn footage() -> common::SharedDir {
+    static FOOTAGE: common::Slot = common::Slot::new();
+    FOOTAGE.get("entries", |dir| {
         let picture = picture(13);
         let noise = "anoisesrc=d=13:c=pink:r=48000:a=0.25:seed=7";
         let recipes: Vec<_> = (recipes().into_iter())
@@ -213,7 +209,6 @@ fn footage() -> &'static Path {
                 }
             });
         }
-        dir
     })
 }
 
@@ -458,7 +453,8 @@ fn footage_in_every_container_shows_its_frames_in_whole_films_ranges_and_parts()
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let mut bad = Vec::new();
     for (file, _, _) in recipes().into_iter().filter(|r| dir.join(r.0).exists()) {
         let src = Decoded::of(&dir.join(file));
@@ -563,7 +559,8 @@ fn transport_streams_under_an_overlay_in_effects_previews_and_watched_frames() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let a = Decoded::of(&dir.join("g48.ts"));
     let b = Decoded::of(&dir.join("long.ts"));
     let d = Decoded::of(&dir.join("ps.mpg"));
@@ -721,7 +718,8 @@ fn watched_frames_of_fragmented_mp4_are_never_late() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let src = Decoded::of(&dir.join("frag.mp4"));
     let mut e = engine(dir, "frag");
     eval(
@@ -805,7 +803,8 @@ fn sound_of_clips_from_transport_and_program_streams_starts_at_its_sample() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let mut bad = Vec::new();
     let mut worst: f64 = 1.0;
     for file in ["g48.ts", "g48.m2ts", "ps.mpg"] {
@@ -956,7 +955,8 @@ fn ogg_is_read_from_its_start_unless_its_only_stream_is_opus() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     ogg_sound(dir);
     let files = [
         "theora.ogg",
@@ -1116,7 +1116,8 @@ fn sound_of_transport_streams_with_few_times_starts_at_its_sample() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     // A key frame every second, no B-frames: a row every second.
     let plain = dir.join("times.ts");
     let r = Command::new("ffmpeg")
@@ -1229,7 +1230,8 @@ fn chained_ogg_is_refused_with_what_to_do() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = footage();
+    let held = footage();
+    let dir = held.as_path();
     let ffmpeg = |args: &[&str], out: &Path| {
         let r = Command::new("ffmpeg")
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
@@ -1324,13 +1326,10 @@ fn chained_ogg_is_refused_with_what_to_do() {
 /// MPEG-TS joined whose clock jumps 100 s forward or goes 6 s back where they meet (read from
 /// their start); Ogg whose picture starts after its sound (its picture read from its start); VP8
 /// in IVF (a container never measured, read from its start); sound-only MPEG-TS and Wave64.
-fn long_footage() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("cinecut-entries-long-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+/// Shared like [`footage`].
+fn long_footage() -> common::SharedDir {
+    static FOOTAGE: common::Slot = common::Slot::new();
+    FOOTAGE.get("entries-long", |dir| {
         let picture = picture(42);
         let noise = "anoisesrc=d=42:c=pink:r=48000:a=0.25:seed=7";
         let x264 = [
@@ -1453,13 +1452,13 @@ fn long_footage() -> &'static Path {
                 .collect::<Vec<u8>>();
             std::fs::write(dir.join(joined), bytes).unwrap();
         }
-        dir
     })
 }
 
 /// A file of the long footage decoded from its beginning.
 fn long_decoded(file: &str) -> Decoded {
-    let path = long_footage().join(file);
+    let footage = long_footage();
+    let path = footage.join(file);
     match file {
         "jump.ts" | "back.ts" => Decoded::run_on(&path),
         _ => Decoded::of(&path),
@@ -1488,7 +1487,8 @@ fn long_footage_shows_its_frames_however_far_before_them_reading_starts() {
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = long_footage();
+    let held = long_footage();
+    let dir = held.as_path();
     let mut bad = Vec::new();
     let files = [
         "ps.mpg", "gop.ts", "jump.ts", "back.ts", "late.ogg", "ivf.webm",
@@ -1576,7 +1576,8 @@ fn sound_of_long_footage_starts_at_its_sample_however_far_before_it_reading_star
     if !common::ffmpeg_available() {
         return;
     }
-    let dir = long_footage();
+    let held = long_footage();
+    let dir = held.as_path();
     let mut bad = Vec::new();
     let mut worst: f64 = 1.0;
     let files = [
@@ -1698,7 +1699,7 @@ fn shots_of_footage_that_starts_late_are_where_their_frames_are() {
     let dir = std::env::temp_dir().join(format!("cinecut-entries-shots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.canonicalize().unwrap();
+    let dir = common::TestDir::own(dir.canonicalize().unwrap());
     // Red 3 s, blue 2 s, green 3 s: cuts at frames 75 and 125.
     let shots = "color=red:s=320x180:r=25:d=3[a];color=blue:s=320x180:r=25:d=2[b];color=green:s=320x180:r=25:d=3[c];[a][b][c]concat=n=3:v=1:a=0";
     let x264 = [

@@ -20,7 +20,7 @@ use cinecut_media::decode::extract_frame;
 use cinecut_model::Rate;
 use cinecut_perception::Image;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// RGBA, opaque red, 3x2.
@@ -38,14 +38,14 @@ const CARD: &str = r##"<svg viewBox="0 0 {w} {h}">
   <text x="{w / 2 + 10}" y="{h - 30}" font-size="40" fill="#00ff00">{title}</text>
 </svg>"##;
 
-/// A folder without media: drawings need none.
-fn plain_dir(tag: &str) -> PathBuf {
+/// A folder without media (drawings need none) of the test's own, removed when it passes.
+fn plain_dir(tag: &str) -> common::TestDir {
     let d = std::env::temp_dir().join(format!("cinecut-painted-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("cards")).unwrap();
     std::fs::write(d.join("cards/card.svg"), CARD).unwrap();
     std::fs::write(d.join("logo.png"), RED_3X2).unwrap();
-    d.canonicalize().unwrap()
+    common::TestDir::own(d.canonicalize().unwrap())
 }
 
 fn engine(dir: &Path, project: Option<&str>) -> Engine {
@@ -335,7 +335,7 @@ fn a_render_that_cannot_draw_leaves_no_file() {
 // ------------------------------------------------------------------ renders (wait for point 4)
 
 /// The fixtures (footage) and the drawing files in one folder.
-fn media_dir(tag: &str) -> PathBuf {
+fn media_dir(tag: &str) -> common::TestDir {
     let dir = common::workdir(&format!("painted-{tag}"));
     std::fs::create_dir_all(dir.join("cards")).unwrap();
     std::fs::write(dir.join("cards/card.svg"), CARD).unwrap();
