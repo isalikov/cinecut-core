@@ -981,7 +981,7 @@ dropped (the owner, 2026-12-28: not needed).
     Measured: 24 photos of 24 MP, 84.5 s of 1080p, export in 27.6 s cold and 19.8 s warm, 98.5 s
     cold with slow zooms (about 3 s preparing the copies). Left: the lab of files and the tests on
     FFmpeg 6.1 and 8.0.
-- [ ] **P14.0b Ends with its client, more kinds of files.** Found by an application built on this engine
+- [x] **P14.0b Ends with its client, more kinds of files.** Found by an application built on this engine
   (measured with 0.7.0): `notifications/cancelled` ends FFmpeg within 0.1 s, but when the client closes
   stdin a running export goes on to its end, and when the server is terminated or killed its FFmpeg goes
   on without it and the folder of parts beside the output stays.
@@ -998,8 +998,8 @@ dropped (the owner, 2026-12-28: not needed).
   - Proxies: hardware decoding where it is measured faster than software and gives a picture as good, as
     analysis does for 10-bit HEVC (D24); otherwise the measurement is written down.
   - Done (step 3, D65): the five extensions, each measured (`cinecut-engine/tests/kinds.rs`; DV and
-    CAF sought with `-ss`; WMA within a millisecond, as ASF times it), on FFmpeg 9.1; still to run
-    on 6.1 and 8.0. Proxies of H.264 and HEVC decoded with VideoToolbox:
+    CAF sought with `-ss`; WMA within a millisecond, as ASF times it), on FFmpeg 6.1.1, 8.0.1 and
+    9.1. Proxies of H.264 and HEVC decoded with VideoToolbox:
     1.9 to 3.7x faster for 4K on an M2 Pro (1.1x for 1080p H.264), the same bytes.
 - [ ] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
   They cannot show how far an export is (nothing reports progress today) and no document says which
@@ -1089,6 +1089,9 @@ dropped (the owner, 2026-12-28: not needed).
     refuse, or say in the reply which argument was ignored and which exist. All five tools; clients
     that add keys of their own (`_meta` is outside `arguments`) checked first.
   - INFO LETTERBOX says "with black bars" also when an effect on the clip fills the frame.
+  - Frames read for `watch` are 1 to 3 levels of 255 too dark on every FFmpeg version: `decode.rs`
+    converts YUV to `rgb24` without `accurate_rnd+full_chroma_int` (exact with them). Films are
+    exact. Needs a new key of kept frames. After 0.8.0.
 
 ---
 

@@ -58,7 +58,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Pictures as clips: `load("photo.jpg")` of PNG, JPEG, HEIC/HEIF, AVIF, WebP and TIFF, upright and in sRGB, any length, on every track, in effects, transitions, `watch`, analysis and exports; a slow zoom over a photo shows its own detail (P14.0)
 
 ## Milestone 4 — Professional workflow ⬜
-- ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`)
+- ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`); on a Mac H.264 and HEVC decoded with VideoToolbox, the same proxy
 - ✅ Segment render cache (previews: content-defined parts, keyed by their FFmpeg runs)
 - ✅ Colour management for SDR BT.709 output: renders tagged BT.709, BT.601 and full-range sources converted, HDR (PQ/HLG) tone-mapped with `zscale`, non-square pixels honoured; `watch` shows sources the same way
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
@@ -84,6 +84,9 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Release binaries on tags (macOS arm64/x86_64, Linux x86_64/aarch64 musl, Windows x86_64) with SHA256SUMS
 - ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs
 - ✅ Undo history and checkpoints persist next to the project file (size-capped sidecar)
+- ✅ Progress of long calls with the name of the stage (MCP `notifications/progress`, a line of the CLI on a terminal)
+- ✅ The server ends with its client: what it started (FFmpeg, whisper.cpp, temporary files) ends with it, also when it is killed (on Unix)
+- ✅ More kinds of files: `.dv`, `.qt`, `.caf`, `.oga`, `.wma`, each measured
 - ⬜ Stable API and project schema
 
 ## Ideas (no promise)

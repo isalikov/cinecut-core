@@ -92,7 +92,7 @@ Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times, 
 
 ## Limits (bounded resources)
 
-Script 256 KiB, 10,000 statements, nesting 64, 200,000 evaluation steps; 2,000 timeline items; 500 assets; 300 FFmpeg inputs (segments, audio layers, overlays, titles) per render run — longer renders are split into parts automatically; 48 frames per sheet, 8 large frames per call; analysis/render timeouts scale with duration; cancellation via `notifications/cancelled`.
+Script 256 KiB, 10,000 statements, nesting 64, 200,000 evaluation steps; 2,000 timeline items; 500 assets; 300 FFmpeg inputs (segments, audio layers, overlays, titles) per render run — longer renders are split into parts automatically; 48 frames per sheet, 8 large frames per call; renders and analysis have time limits that scale with duration, except runs whose work Cinecut sees (painting, analysis, frames for `watch`), which end only when nothing came for their limit (painting: 120 s; D64); cancellation via `notifications/cancelled`.
 
 ## Security model
 

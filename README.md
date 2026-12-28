@@ -4,7 +4,7 @@
 
 <h1 align="center">Cinecut Core</h1>
 
-**The video editing engine for AI agents.** Give your coding agent a folder of footage and ask for a cut: Cinecut Core lets it watch real frames and waveforms, edit a frame-accurate timeline, preview the result, catch technical problems and export a verified MP4. It does not generate video and does not invent what is in the footage — the agent looks, decides and edits.
+**The video editing engine for AI agents.** Give your coding agent a folder of footage or photos and ask for a cut: Cinecut Core lets it watch real frames and waveforms, edit a frame-accurate timeline, preview the result, catch technical problems and export a verified MP4. It does not generate video and does not invent what is in the footage — the agent looks, decides and edits.
 
 ## Start
 
@@ -27,7 +27,7 @@ Manual installation, other MCP clients, requirements and optional speech transcr
 - **Eyes and ears**: contact sheets, a frame per shot, exact frames around a cut, waveforms — of the source clips and of the rendered timeline.
 - **Fast looks at heavy footage**: a 720p proxy of 4K or 10-bit sources on request, about 5x faster sheets, analysis and previews; exports use the originals.
 - **Measurements, not guesses**: hard cuts, dissolves and fades, black and frozen frames, blur, silence, clipping, loudness; optional word-level transcripts (local whisper.cpp) with phrase search and a check that shows which words of a line hold up before it is captioned.
-- **A timeline it edits in a small language** (Cine-Pipe): trims, gaps, dissolves, fades, speed and speed ramps, freeze frames, split/roll/slip, overlays and picture in picture, titles, subtitles, music and ambience on several tracks (ducking under dialogue), keyframes, colour grades and `.cube` LUTs, a loudness target. Every edit is atomic and can be undone.
+- **A timeline it edits in a small language** (Cine-Pipe): trims, gaps, dissolves, fades, photos as clips (HEIC, JPEG, PNG, …), speed and speed ramps, freeze frames, split/roll/slip, overlays and picture in picture, titles, subtitles, music and ambience on several tracks (ducking under dialogue), keyframes, colour grades and `.cube` LUTs, a loudness target. Every edit is atomic and can be undone.
 - **Effects and motion graphics it writes itself**: drawings in SVG that follow time and effects with parameters (a lower third, a slow zoom, a split screen, a transition of its own, a viewfinder with a running timecode, a counter), written as text in the same language, looked at frame by frame without a render, kept in files that other projects import. There is no built-in collection: it is a tool for when the edit needs one ([docs/EFFECTS.md](docs/EFFECTS.md)).
 - **Critique**: lint flags cuts inside words, text outside the safe area or too small, dangerous flashing, blurry shots, clipping and more.
 - **Delivery**: an MP4 that is checked after encoding (frames, duration, audio), SRT/VTT subtitles, OpenTimelineIO, EDL and FCPXML for other editors.
@@ -38,7 +38,7 @@ Up to 0.6.0 this project was called Cinecut, and its command and MCP server `cin
 
 ## Without an agent
 
-The same engine is a command-line tool, and other applications can build on it: over MCP (stdio), through the CLI with `--json`, or as Rust crates (`cinecut-engine`):
+The same engine is a command-line tool, and other applications can build on it: over MCP (stdio; long calls report their progress, and everything the server started ends with it and its client), through the CLI with `--json`, or as Rust crates (`cinecut-engine`):
 
 ```bash
 cinecut-core scan footage/                                   # what is in the clips: shots, black, silence, loudness

@@ -87,8 +87,11 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
         "titles" | "title" | "text" => TOPIC_TITLES,
         "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
-        "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
-        "editing" | "edit" | "split" | "picture" | "pictures" | "photo" => TOPIC_EDITING,
+        "overlays" | "overlay" | "place" | "transform" | "pip" | "logo" | "watermark" => {
+            TOPIC_OVERLAYS
+        }
+        "editing" | "edit" | "split" | "picture" | "pictures" | "photo" | "photos" | "image"
+        | "still" | "slideshow" => TOPIC_EDITING,
         "color" | "colour" | "grade" | "lut" | "hdr" => TOPIC_COLOR,
         "effects" | "effect" | "draw" | "drawing" | "drawings" | "fx" => TOPIC_EFFECTS,
         _ => return None,
@@ -207,7 +210,8 @@ Each run checks every new or changed drawing and effect use at its first, middle
   ERR line 1:16: tag(): tag has no parameter 'lable' (did you mean 'label'?); it takes label, color"##;
 
 const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
-- Sources are converted: other sizes and aspects are fitted and letterboxed (non-square pixels stretched first; 16:9 footage fills a 9:16 frame in an effect: picture | transform(scale=3.16)), other frame rates resampled, BT.601 and full-range video converted, HDR (PQ/HLG) tone-mapped where FFmpeg has zscale (HDR_TONEMAPPED), refused where it has not (HDR_UNSUPPORTED).
+- Sources are converted: other sizes and aspects are fitted and letterboxed (non-square pixels stretched first), other frame rates resampled, BT.601 and full-range video converted, HDR (PQ/HLG) tone-mapped where FFmpeg has zscale (HDR_TONEMAPPED), refused where it has not (HDR_UNSUPPORTED); pictures' colour profiles (Display P3, Adobe RGB, grey) to sRGB.
+- To fill the frame instead of bars (the edges cut): scale = max(a * H / W, W / (a * H)), a = the source's width / height, W x H the frame. On V1 in an effect: picture | transform(scale=3.16) for 16:9 in 9:16 (4:3 photos 2.37; pos=(x, 0.5) picks the part); on V2..V9 transform(scale=).
 - c = clip | grade(exposure=0.5, contrast=1.1, saturation=1.2, temp=0.2, tint=0): exposure in stops (-5..5); contrast around mid grey (1 unchanged, 0..4); saturation (1 unchanged, 0 grey, 0..4); temp -1 cooler .. 1 warmer; tint -1 greener .. 1 more magenta. Only the values given change; grade() resets.
 - c = clip | lut("looks/film.cube", mix=0.8): a .cube LUT (1D or 3D, up to 129 points) after the grade, blended by mix (0..1, default 1); lut(mix=0.5) changes the mix, lut() removes it.
 - grade(...) and lut(...) with no clip on the left grade the whole frame: after overlays, before titles.
@@ -224,7 +228,7 @@ SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript 
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
-target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first). A drawing (its clip or asset) is drawn directly, on grey where it is transparent; "effect:NAME" shows a definition alone, 3 s with its defaults, over a neutral picture of grey squares when it uses picture. A clip with effects is shown alone with them, without a render (no timeline scale, position, opacity or fades; on V2..V9 cropped, on grey); its times run from its first frame, captions add the source time.
+target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first). A picture (a photo) shows its one frame, upright. A drawing (its clip or asset) is drawn directly, on grey where it is transparent; "effect:NAME" shows a definition alone, 3 s with its defaults, over a neutral picture of grey squares when it uses picture. A clip with effects is shown alone with them, without a render (no timeline scale, position, opacity or fades; on V2..V9 cropped, on grey); its times run from its first frame, captions add the source time.
 mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence).
 from/to: limit the range (asset/clip: source time; timeline: timeline time).
 n: frames per sheet (1-48, default 12). times=[...]: 1 to 8 moments per call; for more, a sheet (n=, from/to).
@@ -330,7 +334,7 @@ Correct transcript cues as a file: export(kind="subtitles", out="fixed.srt"), fi
 
 const TOPIC_OVERLAYS: &str = r#"Overlay video tracks V2..V9: clips drawn over V1 (cutaways, picture in picture, photos, logos and watermarks: place(load("logo.png") | trim(0s, 10s) | transform(scale=0.1, pos=(0.9, 0.1)), at=0s), transparent where the file is); higher tracks draw on top, titles and subtitles above all.
 pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)    V2 by default; track="V3" for another layer
-cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the frame like V1; V1 shows where it does not cover
+cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the frame like V1; V1 shows where it does not cover (a photo of another shape: scale= to fill, topic color)
 - at: timeline time, rounded to a frame; the item lasts the clip's frame count. Positioned, not magnetic: V1 edits never move it.
 - transform(scale=, pos=, opacity=, crop=) sets the picture: crop=(left, top, right, bottom) cuts fractions of the source first; the rest is fitted into the frame keeping its aspect ratio, times scale (1 = fitted); pos=(x, y) is its centre as fractions of the frame (default (0.5, 0.5)); opacity 0..1. Sizes and positions round to even pixels per render, so previews and exports match. Unspecified values keep the clip's current ones; transform() with no arguments removes it. V1 clips cannot have one (BAD_TRANSFORM): a V1 clip's picture is zoomed or moved by an effect (topic effects).
 - A picture (load("photo.jpg")) with keys on scale= or pos= is placed exactly, not rounded to pixels, so a slow move over a photo is smooth.
@@ -344,7 +348,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 const TOPIC_EDITING: &str = r#"Editing operations
 split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change, also inside a ramp or a freeze (c_a keeps its share of the hold; a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
-Pictures: photo = load("IMG_0042.heic") (png jpg jpeg heic heif avif webp tif tiff) is a picture: no length and no sound of its own, shown upright as the camera held it; photo | trim(0s, 3s) is a clip of any length (5 s untrimmed), used like any other on V1 and V2..V9, with transitions, grade, lut, fades and effects (a slow zoom over a photo: topic effects, zoom). speed(), freeze() and slip() are errors (it does not move); split, trim_in/trim_out and roll work. watch shows its one frame; a transparent picture is transparent on V2..V9 and over black on V1.
+Pictures: photo = load("IMG_0042.heic") (png jpg jpeg heic heif avif webp tif tiff) is a picture: no length and no sound of its own, shown upright as the camera held it; photo | trim(0s, 3s) is a clip of any length (5 s untrimmed), used like any other on V1 and V2..V9, with transitions, grade, lut, fades and effects (a slideshow: timeline(p1, dissolve(0.5s), p2, ...), then music(song | trim(0s, dur()), at=0s); a slow zoom: topic effects, zoom; no bars: topic color). speed(), freeze() and slip() are errors (it does not move); split, trim_in/trim_out and roll work. watch shows its one frame; a transparent picture is transparent on V2..V9 and over black on V1. Refused with the reason: GIF, animated WebP, CMYK or CIELab files, over 200 MP, damaged files; convert one to PNG or JPEG first (a moving one to a video). A still of a video is freeze(), topic time.
 Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1); end() is the end of V1, so at=end()-2s stays 2 s before the film's end. dur= of a drawing (draw(), an effect clip) follows them too (topic effects). Anywhere else they are times fixed when computed (marker(end(), "x") stays). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
 Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):
 c = c | trim_in(+0.5s)   start 0.5 s later (negative: earlier); V1 is magnetic, so everything after it moves (ripple). Keyframes stay with the material.

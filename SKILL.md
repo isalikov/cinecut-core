@@ -9,7 +9,7 @@ Cinecut Core is a headless video editor driven through MCP (`eval`, `inspect`, `
 
 ## Loop
 
-1. `eval` → `a = load("clips/a.mp4")` for each file: video (mp4, mov, mkv, mts, mxf, …) or sound (wav, mp3, m4a, …), or a picture (jpg, png, heic, webp, avif, tif): a photo is a clip like any other, upright, without sound, 5 s unless trimmed to any length (`photo | trim(0s, 3s)`). The reply lists size, fps, duration, audio.
+1. `eval` → `a = load("clips/a.mp4")` for each file: video (mp4, mov, mkv, mts, mxf, …) or sound (wav, mp3, m4a, …), or a picture (jpg, png, heic, webp, avif, tif): a photo is a clip like any other, upright, without sound, 5 s unless trimmed to any length (`photo | trim(0s, 3s)`). The reply lists size, fps, duration, audio. A file that is refused says why (GIF, animated WebP, CMYK): convert it to PNG or JPEG first, a moving one to a video.
 2. `watch` → `{"target":"a","mode":"shots"}` (one frame per detected shot; analyzes on first use), then `{"target":"a","from":"12s","to":"20s","n":12}` to narrow down, then `{"target":"a","mode":"frames","times":["13.4s","13.5s"]}` at a cut point. `{"mode":"audio"}` shows waveform, levels and silences.
 3. Write what you saw: `annotate(a, 12s, 15.5s, "subject enters", tags=["best"])`. Never claim to have seen what you did not watch.
 4. `eval` the edit: `c1 = a | trim(12.4s, 15s)` … `timeline(c1, gap(0.5s), c2)` with `"preview": true` to get a contact sheet of the rendered cut in the same call.
@@ -74,8 +74,10 @@ Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take 
 When a brief asks for one of these:
 
 - Zoom (push-in, Ken Burns): `effect zoom(to=1.3) { picture | transform(scale=lerp(1, to, ease(p))) }`, then `c = a | trim(2s, 6s) | zoom()`; into a point of the frame: the `push` example of topic `effects`; a constant `scale` is a punch-in. A V1 clip's picture is zoomed or moved only this way (`transform()` on the clip itself works on V2..V9). On a photo (`load("IMG_0042.heic") | trim(0s, 6s) | zoom()`) it shows the photo's own detail.
-- Vertical 9:16 from 16:9 footage: `project(size=(1080,1920))` letterboxes it; `effect fill_frame() { picture | transform(scale=3.16) }` on each clip fills the frame (`pos=(x, 0.5)` picks the part).
-- A logo or watermark over the whole film: `logo = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.85}" y="{h * 0.05}" width="{w * 0.1}" height="{h * 0.1}"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")`.
+- Vertical 9:16 from 16:9 footage: `project(size=(1080,1920))` letterboxes it; `effect fill_frame() { picture | transform(scale=3.16) }` on each clip fills the frame (`pos=(x, 0.5)` picks the part; 2.37 for 4:3 photos, other shapes: topic `color`).
+- A slideshow of photos: `timeline(p1 | trim(0s, 4s), dissolve(0.5s), p2 | trim(0s, 4s), …)` (5 s each untrimmed), then `bed = music(song | trim(0s, dur()), at=0s, fade_out=2s)` so the music ends with the film; `| zoom()` on a photo for a slow zoom.
+- A photo over a clip while its sound goes on: `place(photo | trim(0s, 2s), at=start(c) + 3s)` (V2 covers V1; a photo of another shape leaves V1 at its sides unless scaled to fill). In a corner: `| transform(scale=0.3, pos=(0.8, 0.78))`; a part of it (a face): `| transform(crop=(0.55, 0.1, 0.05, 0.5))`, fractions cut from left, top, right and bottom.
+- A logo or watermark: `place(load("logo.png") | trim(0s, 20s) | transform(scale=0.12, pos=(0.9, 0.1)), at=0s, track="V3")` keeps its transparency; over the whole film, also after later edits: `logo = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.85}" y="{h * 0.05}" width="{w * 0.1}" height="{h * 0.1}"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")`.
 - A face or a number plate blurred for a while: Cinecut does not find or follow faces, so watch the frames and give the place (moving: `keys()`):
 
 ```python
@@ -91,6 +93,7 @@ Not possible: keying (chroma key, green screen), stabilizing, motion tracking, p
 ## Rules that save turns
 
 - While an `export` renders, `inspect` and `watch` of source clips still answer at once; edits wait until it finishes.
+- How far a long call is: an MCP client that asks for progress (a `progressToken`) gets `notifications/progress` with the share done and the stage (`preparing pictures`, `painting`, `picture`, …); the agent itself sees only the reply. The CLI prints `NN% stage` on stderr when it is a terminal.
 - With a project file (`--project` or `tx save`), undo, redo and checkpoints survive a restart of the server.
 - 4K or 10-bit sources (lint `HEAVY_SOURCE`): run `inspect {"q":"proxy","id":"<asset>"}` once; watch, analysis and previews then read a 720p proxy (about 5x faster), exports still use the original.
 - Times: `12.4s`, `500ms`, `48f` (project frames), `01:15.5` (as printed: a printed time picks that frame again in `watch`, `trim`, `at=` and `split`), or bare seconds. Ranges are `[from, to)`.
@@ -107,7 +110,7 @@ Not possible: keying (chroma key, green screen), stabilizing, motion tracking, p
 - Markers: `marker(12.5s, "drop")`, then `at=marker("drop")` wherever a time goes (music, titles, overlays).
 - Split: `split(c, at=2.5s)` (time from the clip's start) replaces `c` with `c_a` and `c_b` everywhere; edit or remove the halves by name.
 - Keyframes: `c | volume(keys=[(0s, -30db), (2s, 0db)])`; on overlays `transform(scale=[(0s, 0.2), (1s, 0.4)], pos=[(0s, (1.1, 0.8)), (1s, (0.8, 0.8))], opacity=[(0s, 0), (0.5s, 1)])`. Times are from the clip's start; a `pos` starting outside the frame slides the picture in. Values change linearly unless eased: `(1s, 0.4, "ease")` for one key, `ease="ease_out"` for all.
-- Speed (fast or slow motion): `c | speed(2)` (or `0.5`, 0.1..10, never backwards) changes how long a clip plays; `trim` still selects source time, and the sound keeps its pitch. `speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.2s, 1)])` slows one moment down and back, sound included, and `freeze(at=12.2s, dur=1.5s)` holds a frame (`freeze(dur=2s)` the last one); their times are source times, like `trim`'s.
+- Speed (fast or slow motion): `c | speed(2)` (or `0.5`, 0.1..10, never backwards) changes how long a clip plays; `trim` still selects source time, and the sound keeps its pitch. `speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.2s, 1)])` slows one moment down and back, sound included, and `freeze(at=12.2s, dur=1.5s)` holds a frame (a still) (`freeze(dur=2s)` the last one); their times are source times, like `trim`'s.
 - Dissolve (crossfade): `timeline(a, dissolve(0.5s), b)` overlaps the clips (the cut gets 0.5 s shorter); each clip must be at least as long as its dissolves. `dip(0.5s)` goes through black; `fade_out(1s)` on the last clip ends the film in black.
 - Speech: when `inspect {"q":"doctor"}` shows a transcription backend, `inspect {"q":"transcript","id":"a"}` returns timestamped lines of what is said (first call transcribes, later calls are cached). Then `c = a | phrase("exact words")` cuts on the spoken words, `inspect {"q":"search","text":"..."}` finds a phrase everywhere, and lint flags `CUT_IN_SPEECH`. Without a backend, never claim to know what is said.
 - Loudness: `project(loudness=-14)` normalizes every render to the target (one gain, peaks limited to −1 dBFS); the export reply reports the measured loudness. Set a target for speech or music meant for the web (−14 for YouTube and Spotify); a film of quiet ambience needs none, as −14 would lift its noise, and without a target the sources keep their level.

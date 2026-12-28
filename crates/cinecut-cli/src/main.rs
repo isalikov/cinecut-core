@@ -18,7 +18,7 @@ USAGE:
   cinecut-core doctor                              check FFmpeg version, encoders, filters, cache
   cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
   cinecut-core init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
-  cinecut-core probe <media>...                    media inventory
+  cinecut-core probe <media>...                    media inventory (footage, sound, pictures)
   cinecut-core scan <media|dir>...                 inventory + shot/black/freeze/audio analysis (cached)
   cinecut-core watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...] [--format jpeg|png]
@@ -43,7 +43,8 @@ GLOBAL OPTIONS:
   --cache DIR     analysis cache (default: <first root>/.cinecut-cache, or $CINECUT_CACHE)
   --json          machine-readable output
 
-Times: 12.4s, 500ms, 48f, 01:15.5 or seconds. Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit/lint errors, 4 FFmpeg missing.";
+Times: 12.4s, 500ms, 48f, 01:15.5 or seconds. Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit/lint errors, 4 FFmpeg missing.
+Long commands show how far they are (`NN% stage`) on stderr when it is a terminal.";
 
 #[derive(Default)]
 struct Args {
