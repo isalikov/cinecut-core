@@ -91,7 +91,7 @@ Heavy sources — larger than 1920x1080, or more than 8 bits per sample (4K and 
 
 ## Cache
 
-Analyses, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice. Transcripts and speech checks are keyed by fingerprint, their own version and the speech model (a check also by its range), not by the FFmpeg version.
+Analyses, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice. Transcripts and speech checks are keyed by fingerprint, their own version and the speech model (a check also by its range), not by the FFmpeg version. Rendered previews and the parts they are made of are each kept under 2 GiB: past that, the least recently used are removed, never the preview of the current state nor one used within the last hour.
 
 ## Prompt injection
 

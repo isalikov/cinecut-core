@@ -61,7 +61,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Segment render cache (previews: content-defined parts, keyed by their FFmpeg runs)
 - ✅ Colour management for SDR BT.709 output: renders tagged BT.709, BT.601 and full-range sources converted, HDR (PQ/HLG) tone-mapped with `zscale`, non-square pixels honoured; `watch` shows sources the same way
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
-- ⬜ Curves, colour wheels, keyframed grades, HDR output
+- ✅ Grades that change over time, in effects ([docs/EFFECTS.md](docs/EFFECTS.md#a-gradual-change-of-colour))
+- ⬜ Curves, colour wheels
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
 - ✅ Linear keyframes for volume and overlay scale/position/opacity
 - ✅ Beat detection and `beat()` times for cutting to music

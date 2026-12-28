@@ -32,7 +32,7 @@ effect dusk(amount=1) {
   picture | grade(exposure=-1.5 * k, temp=-0.6 * k, saturation=1 - 0.5 * k)
 }
 
-# Progress: a bar along the bottom that fills over its length. Over the whole film: place(progress(dur=end(last_clip)), at=0s, track="V3").
+# Progress: a bar along the bottom that fills over its length. Over the whole film: place(progress(dur=end()), at=0s, track="V3").
 effect progress(color="#f5c400") {
   draw("""<svg viewBox="0 0 {w} {h}">
     <rect y="{h * 0.975}" width="{w}" height="{h * 0.025}" fill="black" fill-opacity="0.5"/>
@@ -46,7 +46,7 @@ effect inset(size=0.8, corner=0.04) {
   picture | transform(scale=size) | mask(round=h * corner)
 }
 
-# Push-in: the picture grows slowly over the clip, from its middle. On a clip: clip | push_in(to=1.2).
+# Push-in: a slow zoom; the picture grows over the clip, from its middle. On a clip: clip | push_in(to=1.2).
 effect push_in(to=1.15) {
   picture | transform(scale=lerp(1, to, ease(p)))
 }

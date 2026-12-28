@@ -11,15 +11,16 @@ Give it to your agent or run it yourself; run it again to update. It works on ma
 1. **FFmpeg**: installed with Homebrew (macOS) or apt (Debian/Ubuntu, as root or with passwordless sudo) when `ffmpeg`/`ffprobe` are missing; otherwise it tells you what to install.
 2. **Cinecut Core**: the binary of the latest [GitHub release](https://github.com/isalikov/cinecut-core/releases) for macOS (Apple silicon, Intel) or Linux (x86_64, aarch64; static musl builds), checked against the release's `SHA256SUMS` — a mismatch stops the installer — and put into `~/.local/bin` (or `~/.cargo/bin` when an earlier source install is there). Where there is no release binary, it builds from source: a C linker (`build-essential` via apt) on Linux when `cc` is missing, the Xcode command line tools on macOS (`xcode-select --install`), Rust with rustup (minimal profile) when `cargo` is missing or older than 1.89, then `cargo install --locked --git https://github.com/isalikov/cinecut-core cinecut-cli` into `~/.cargo/bin`.
 3. **Check**: `cinecut-core doctor` (Cinecut's own version, FFmpeg version, encoders, filters, HDR tone mapping, transcription, cache).
-4. **Agents**: when the `claude` CLI is installed, `claude mcp add --scope user cinecut-core -- <path to cinecut-core> mcp` and the skill in `~/.claude/skills/cinecut-core/SKILL.md`; when the `codex` CLI is installed, `codex mcp add cinecut-core -- <path to cinecut-core> mcp`. Otherwise it prints the configuration for any MCP client.
+4. **Agents**: when the `claude` CLI is installed, `claude mcp add --scope user cinecut-core -- <path to cinecut-core> mcp --read-root <media folder>` and the skill in `~/.claude/skills/cinecut-core/SKILL.md`; when the `codex` CLI is installed, `codex mcp add cinecut-core -- <path to cinecut-core> mcp --read-root <media folder>` (one `--read-root` for each media folder). Otherwise it prints the configuration for any MCP client.
+5. **The old name**: an install named `cinecut` (below) is removed.
 
-Environment: `CINECUT_FROM_SOURCE=1` builds GitHub's `master` instead of downloading a release; `CINECUT_SRC=/path/to/checkout` builds a local checkout; `CINECUT_RELEASE_URL` changes where release assets come from; `CINECUT_NO_AGENT=1` skips step 4; `CINECUT_MEDIA=/path/one:/path/two` sets the folders the MCP server may read footage from (default: your home folder).
+Environment: `CINECUT_FROM_SOURCE=1` builds GitHub's `master` instead of downloading a release; `CINECUT_SRC=/path/to/checkout` builds a local checkout; `CINECUT_RELEASE_URL` changes where release assets come from; `CINECUT_NO_AGENT=1` skips steps 4 and 5; `CINECUT_MEDIA=/path/one:/path/two` sets the folders the MCP server may read footage from (default: your home folder).
 
 The MCP server writes only inside the folder the agent runs in (its working directory) and reads footage from the media folders given at install time (`--read-root`, default: your home folder), so footage elsewhere on the disk can be edited without copying it; other places: `--read-root DIR` or `--root DIR` (below).
 
 **Updating.** Run the same command again. It replaces the binary with the latest release, registers the MCP server again and refreshes the Claude Code skill. Then restart the agent: until then it keeps running the old server. `cinecut-core --version` prints the installed version (`cinecut-core 0.6.0`). `cinecut-core doctor` and `inspect q=doctor` begin with it (and `--json` gives it as `data.version`), so an agent can check what its server can do; MCP clients also get it in the server's `serverInfo`.
 
-**From `cinecut` to `cinecut-core`.** Up to 0.6.0 the program, the MCP server and the skill were called `cinecut`. The installer removes that program (after `cinecut --version` has answered with such a version), its registrations and its skill, and installs `cinecut-core`. Scripts and permission rules that name `cinecut` or `mcp__cinecut__*` need the new name. Project files, `~/.config/cinecut`, `~/.local/share/cinecut`, `CINECUT_*` variables and caches keep theirs.
+**From `cinecut` to `cinecut-core`.** Up to 0.6.0 the program, the MCP server and the skill were called `cinecut`. The installer removes that program (after `cinecut --version` has answered with such a version), its registrations and its skill, and installs `cinecut-core`. Scripts and permission rules that name `cinecut` or `mcp__cinecut__*` need the new name, and so does an MCP client configured by hand: its `"command": "cinecut"` becomes the path that `command -v cinecut-core` prints. Project files, `~/.config/cinecut`, `~/.local/share/cinecut`, `CINECUT_*` variables and caches keep theirs.
 
 ## Requirements
 
@@ -42,8 +43,8 @@ cinecut-core doctor
 Claude Code (all projects) and Codex:
 
 ```bash
-claude mcp add --scope user cinecut-core -- /path/to/cinecut-core mcp
-codex mcp add cinecut-core -- /path/to/cinecut-core mcp
+claude mcp add --scope user cinecut-core -- /path/to/cinecut-core mcp --read-root /path/to/footage
+codex mcp add cinecut-core -- /path/to/cinecut-core mcp --read-root /path/to/footage
 ```
 
 Any MCP client (stdio):
@@ -91,10 +92,12 @@ cinecut-core export demo/teaser.cinecut --root demo --out demo/teaser.mp4
 project("Teaser", fps=30, size=(1280,720))
 alpha = load("media/alpha.mp4")
 bravo = load("media/bravo.mp4")
-open  = alpha | trim(3.6s, 7.6s) | fade_in(0.5s)
-calm  = bravo | trim(10.7s, 13.7s) | volume(12db)
-close = alpha | trim(16.5s, 20s) | fade_out(1s)
-timeline(open, calm, close)
+charlie = load("media/charlie.mp4")
+open    = alpha | trim(3.6s, 7.6s) | fade_in(0.5s)
+calm    = bravo | trim(10.7s, 13.7s) | volume(12db)
+texture = charlie | trim(1s, 3.5s) | volume(-10db)
+close   = alpha | trim(16.5s, 20s) | fade_out(1s)
+timeline(open, calm, texture, close)
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg missing. `--json` gives machine-readable output.
@@ -102,9 +105,9 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg miss
 ## Uninstalling
 
 ```bash
-cargo uninstall cinecut-cli
+rm ~/.local/bin/cinecut-core      # a release install; a source build: cargo uninstall cinecut-cli
 claude mcp remove --scope user cinecut-core; rm -r ~/.claude/skills/cinecut-core
 codex mcp remove cinecut-core
 ```
 
-Analysis caches live in `.cinecut-cache` inside the folders Cinecut worked in.
+Settings live in `~/.config/cinecut`, speech models in `~/.local/share/cinecut/models`, analysis caches in `.cinecut-cache` inside the folders Cinecut worked in.

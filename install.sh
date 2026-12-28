@@ -321,7 +321,11 @@ if [ -n "$agents" ]; then
   say "(other places: re-run with CINECUT_MEDIA=/path/one:/path/two)"
 else
   say "done. To use it from an MCP client, add this server to its configuration:"
-  printf '  { "mcpServers": { "cinecut-core": { "command": "%s", "args": ["mcp", "--read-root", "%s"] } } }\n' "$bin" "$HOME"
+  args=""
+  for arg in "$@"; do
+    args="$args${args:+, }\"$arg\""
+  done
+  printf '  { "mcpServers": { "cinecut-core": { "command": "%s", "args": [%s] } } }\n' "$bin" "$args"
   say "or use the CLI: cinecut-core --help. Agent instructions: $RAW/SKILL.md"
 fi
 have cinecut-core || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut-core' by name"

@@ -1,12 +1,14 @@
 # Effects and drawings
 
-How to make titles, lower thirds, looks, split screens, transitions and simple motion graphics with Cinecut Core. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with the clips `talk.mp4` and `cam.mp4` (a test runs them).
+How to make titles, lower thirds, looks, zooms, split screens, transitions and simple motion graphics with Cinecut Core. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with the clips `talk.mp4` and `cam.mp4` (a test runs them).
 
 ## What you can make
 
 A **drawing** is SVG made into a clip without sound: a title card, a lower third, a chart. An **effect** is a stack of layers, written in Cine-Pipe, that a clip shows instead of its picture: the picture graded, moved, scaled, turned, cropped, masked, blurred, sharpened, pixelated, with grain or colour channels apart, laid over the others in a blend mode; fills; drawings. Any value can change over time. Previews and exports show the same frames.
 
 An effect can also show other clips beside the picture (a split screen), or stand between two clips as a transition of its own (both in the examples below). Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
+
+Not possible: keying (chroma key: green or blue screen), stabilizing, tracking motion or faces (Cinecut does not find a face: watch the frames, give the place, and let it follow time with `keys()` when it moves), playing backwards, curves and colour wheels (planned, [ROADMAP.md](../ROADMAP.md)).
 
 ## The shortest drawing and effect
 
@@ -152,7 +154,24 @@ closer = talk | trim(2s, 6s) | push_in()
 timeline(closer)
 ```
 
-`transform` inside an effect moves the picture within the clip's frame; it is never rounded to whole pixels, so a slow move does not judder, and a picture made smaller is filtered, not aliased. `pos=(x, y)` puts its middle, `rotate=` turns it in degrees, `crop=` cuts it first.
+`transform` inside an effect moves the picture within the clip's frame; it is never rounded to whole pixels, so a slow move does not judder, and a picture made smaller is filtered, not aliased. `pos=(x, y)` puts its middle, `rotate=` turns it in degrees, `crop=` cuts it first. This is how the picture of a clip on V1 is zoomed or moved: `transform()` on the clip itself works only on V2..V9.
+
+### A zoom into a point, and a punch-in
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect zoom_to(x=0.5, y=0.5, to=1.5, moving=true) {
+  s = lerp(1, to, if(moving, ease(p), 1))
+  picture | transform(scale=s, pos=(x + (0.5 - x) * s, y + (0.5 - y) * s))
+}
+wide = talk | trim(0s, 2s)
+closer = talk | trim(2s, 5s) | zoom_to(x=0.7, y=0.35, to=1.6)
+punch = talk | trim(5s, 7s) | zoom_to(x=0.7, y=0.35, to=1.6, moving=false)
+timeline(wide, closer, punch)
+```
+
+The point `(x, y)`, in fractions of the frame, stays where it is while the picture grows around it, so the frame never shows the picture's edge. With `moving=false` the clip is close from its first frame: cut to it from a wide clip of the same shot for a punch-in. A Ken Burns move over a photo is the same effect on a drawing of the photo: `photo = draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice"/></svg>""", dur=5s, img=image("photo.jpg")) | zoom_to(x=0.3, y=0.4)`.
 
 ### A glitch from shifted copies
 
@@ -170,6 +189,22 @@ timeline(noisy)
 ```
 
 Six times a second `random` decides whether the picture breaks: its red and blue move apart, and a band of it slides sideways. A mask is a drawing like `draw`'s, with the effect's values; the layer shows where it is opaque.
+
+### A face or a number plate blurred for a while
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect hide(x=0.5, y=0.5, r=0.12, t0=0, t1=3) {
+  on = if(t >= t0 and t < t1, 1, 0)
+  picture
+  picture | blur(h * 0.03) | mask("""<svg viewBox="0 0 {w} {h}"><circle cx="{w * x}" cy="{h * y}" r="{h * r}" fill="white" opacity="{on}"/></svg>""")
+}
+street = talk | trim(0s, 6s) | hide(x=0.4, y=0.35, t0=1s, t1=4s)
+timeline(street)
+```
+
+The second layer is the picture blurred, kept only inside the circle and only from `t0` to `t1` (seconds of the clip); `pixelate(h * 0.04)` instead of `blur` gives squares. Cinecut does not find faces: watch the frames (`mode="frames"`) and give the place. For one that moves, let the circle follow time: `cx="{w * keys([(0s, 0.4), (3s, 0.55)], x=t)}"`, without the parameter `x`.
 
 ### A progress bar over the whole film
 
@@ -190,6 +225,19 @@ bar = place(progress(dur=end()), at=0s, track="V3")
 
 `end()` is the end of the film: the bar runs across the cut from `one` to `two`, and keeps the film's length through later edits (`two = talk | trim(4s, 9s)` makes it two seconds longer) as long as it is not trimmed itself. `end(two) - 1s` would follow the end of `two` the same way.
 
+### A logo over the whole film
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+one = talk | trim(0s, 3s)
+two = talk | trim(4s, 7s)
+timeline(one, two)
+mark = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.86}" y="{h * 0.06}" width="{w * 0.08}" height="{h * 0.08}" opacity="0.8"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")
+```
+
+`load()` takes footage and sound, not pictures: a drawing shows a PNG or JPEG file, here in the top right corner for the whole film (a watermark).
+
 ### Two cameras side by side
 
 ```python
@@ -207,6 +255,20 @@ timeline(both)
 ```
 
 `right` is used as a layer, so it takes a clip: a named one, or `cam | trim(4s, 7s)` written in the call. The clip is shown as it would look alone (its speed, look, crop and effects), starting with the effect: frame k of `both` shows frame k of `cam_take`, and its last frame stays if it is shorter. Length and sound are those of `both`. `cam_take = cam | trim(5s, 8s)` later changes what `both` shows. `watch target="effect:side_by_side"` shows the clip as an orange checkerboard beside the grey one.
+
+### A vertical film from wide footage
+
+```python
+project(fps=25, size=(720,1280))
+talk = load("talk.mp4")
+effect fill_frame(x=0.5) {
+  picture | transform(scale=16 / 9 * 16 / 9, pos=(x, 0.5))
+}
+upright = talk | trim(0s, 3s) | fill_frame()
+timeline(upright)
+```
+
+In a 9:16 frame, 16:9 footage is fitted with black bars above and below (the info `LETTERBOX`, which stays). Scaled by (16/9)², the picture fills the frame's height and the frame shows its middle; `x` moves it sideways (above 0.5 the frame shows more of its left part). Titles in an upright frame: [LANGUAGE.md: Titles](LANGUAGE.md#titles).
 
 ### A transition of your own
 

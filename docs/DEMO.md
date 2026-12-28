@@ -34,6 +34,8 @@ Brief the agent set itself: *a 12–16 s abstract teaser: open on the strongest 
 
 Totals: 23 calls, 14 images seen by the agent, 1 intentional error, 5.9 s of tool time.
 
+Run with the current version, step 3 finds 4 shots: the fractal zoom is split at 10.233 s, where a gradual change is estimated as a dissolve (8.867–11.600 s). The edit is the same.
+
 ## Independent check of the output
 
 ```
@@ -48,7 +50,8 @@ $ ffmpeg -i teaser.mp4 -af ebur128 -f null -     → I: -14.9 LUFS   (Cinecut's 
 ```bash
 cargo build --release
 scripts/make_demo_media.sh demo/media
-python3 scripts/mcp_call.py --root demo --project demo/edit.cinecut --images demo/out/img \
+mkdir -p demo/out
+python3 scripts/mcp_call.py --root demo --project demo/edit.cinecut --images demo/out/img --transcript demo/out/transcript.jsonl \
   '{"tool":"eval","args":{"code":"alpha = load(\"media/alpha.mp4\")"}}' \
   '{"tool":"watch","args":{"target":"alpha","mode":"shots"}}'
 # …continue with the calls above; open the saved images to see what the agent saw.

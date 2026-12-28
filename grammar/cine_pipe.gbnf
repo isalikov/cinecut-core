@@ -2,7 +2,7 @@
 # Mirrors crates/cinecut-lang/src/parser.rs. Pipe continuation lines start with optional
 # whitespace followed by "|". Comparisons, and, or, not exist only inside effect definitions
 # (fx-* rules); the words and, or, not need spaces around them here (the parser also takes
-# "(a)or(b)" and "not(x)"). Scripts parse effect definitions but cannot use them yet.
+# "(a)or(b)" and "not(x)").
 
 root      ::= (ws-nl stmt ws comment? nl)* ws-nl
 stmt      ::= effect | ident ws "=" ws expr | expr

@@ -42,6 +42,19 @@ fn extension(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `load()` of a picture or a drawing says how one gets into the film.
+pub fn refuse_picture(path: &str) -> Result<(), String> {
+    match extension(Path::new(path)).as_str() {
+        "png" | "jpg" | "jpeg" => Err(format!(
+            "'{path}' is a picture; load() takes video and sound. A drawing shows it: draw(\"\"\"<svg viewBox=\"0 0 {{w}} {{h}}\"><image href=\"{{img}}\" width=\"{{w}}\" height=\"{{h}}\"/></svg>\"\"\", dur=3s, img=image(\"{path}\"))"
+        )),
+        "svg" => Err(format!(
+            "'{path}' is a drawing; load() takes video and sound: draw(\"{path}\", dur=3s)"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// At most `max` bytes of the file (one more tells that it is longer).
 fn read_at_most(p: &Path, path: &str, max: u64) -> Result<Vec<u8>, String> {
     let len = std::fs::metadata(p)

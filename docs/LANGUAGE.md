@@ -43,7 +43,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | function | effect |
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
-| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`) |
+| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`), with one of the extensions `mp4 mov m4v mkv webm avi mts m2ts ts mxf mpg mpeg wmv flv 3gp wav mp3 m4a aac flac ogg opus aif aiff`. A picture (PNG, JPEG) is shown through a drawing: `draw(svg, dur=3s, img=image("logo.png"))` ([EFFECTS.md](EFFECTS.md#a-logo-over-the-whole-film)) |
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`, an effect that shows `from`/`to` with `dur=`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
@@ -87,7 +87,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `loudness(lufs)` / `loudness(false)` | clip/asset | bring the clip's sound to a loudness: renders measure its whole source range (BS.1770, gated) and set the gain to the target, replacing `volume(db)` (volume keys keep their shape around it); the gain never lifts the source's sample peak above −1 dBFS. Measured within 0.6 LU of −30 and −24 on rendered clips (`BAD_LEVEL` outside −60..−5) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact, also in a range render or a single watched frame that cuts into it (on overlay tracks: an alpha fade); the sound alone fades with volume keys, `volume(keys=[(0s, 0db), (3s, 0db), (4s, -40db)])` |
 | `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
-| `speed(factor)` / `speed(keys=[(t, v), ...])` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half), or change speed smoothly between keys at **source** times; see [Speed](#speed) |
+| `speed(factor)` / `speed(keys=[(t, v), ...])` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half: slow motion; never backwards), or change speed smoothly between keys at **source** times (a ramp into slow motion and out); see [Speed](#speed) |
 | `freeze(at=t, dur=d)` / `freeze(dur=d)` / `freeze(false)` | clip/asset | hold the frame shown at source time `t` (without `at`: the last frame) for `d` of timeline; freezes add up, `freeze(false)` removes them; see [Freeze](#freeze) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
@@ -194,6 +194,8 @@ hit = game | trim(29s, 34s) | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), 
 
 ## Freeze
 
+A freeze frame: the picture stops on one frame for a while, then goes on.
+
 ```python
 stop = talk | trim(10s, 14s) | freeze(at=12.2s, dur=1.5s)   # 4 s of source, 5.5 s of timeline
 last = talk | trim(10s, 14s) | freeze(dur=2s)               # holds its last frame for 2 s more
@@ -242,7 +244,7 @@ insert(wipe(1s, dir="up"), after=b)    # a wipe at the cut after b
 
 | Call | Picture over the overlap (measured on rendered output) |
 |---|---|
-| `dissolve(d)` | linear blend (FFmpeg `xfade=transition=fade`) |
+| `dissolve(d)` | linear blend, a crossfade (FFmpeg `xfade=transition=fade`) |
 | `dip(d, color="black")`, `color="white"` | the outgoing clip fades linearly to the colour over the first half (`floor(d/2)` frames), the incoming one from it over the rest; the last outgoing frame is the colour. Drawn with `fade` filters, not `xfade` `fadeblack`, which reaches black after a fifth of the span and fades in over the other four fifths |
 | `wipe(d, dir="left")`, `"right"`, `"up"`, `"down"` | a straight edge travels in `dir`, revealing the incoming clip behind it (`left`: incoming from the right) — `xfade` `wipeleft`… |
 | `slide(d, dir="left")`, … | the incoming clip pushes the outgoing one out towards `dir` — `xfade` `slideleft`… |
@@ -306,7 +308,7 @@ remove(pip)                                                                     
 
 - Overlay clips are drawn over the joined V1 picture in track order (V3 over V2), titles and subtitles over all of them. They are **positioned**: `at` is a timeline time rounded to the nearest frame, the item lasts the clip's frame count, and V1 edits never move it.
 - The picture: `crop=(left, top, right, bottom)` cuts those fractions of the source; the rest is fitted into the frame keeping its aspect ratio, multiplied by `scale` (1 = fitted, 0.01..4), and centred at `pos=(x, y)` fractions of the frame (default `(0.5, 0.5)`); `opacity` is 0..1. Sizes and positions are rounded to even pixels for each render's size, so the 640 px preview and the export show the same composition. Without a transform a clip is fitted like V1, and V1 shows where it does not cover the frame.
-- `transform()` sets only the values it is given and keeps the clip's others; `transform()` with no arguments removes it. V1 clips cannot have a transform (`BAD_TRANSFORM`).
+- `transform()` sets only the values it is given and keeps the clip's others; `transform()` with no arguments removes it. V1 clips cannot have a transform (`BAD_TRANSFORM`); a V1 clip's picture is zoomed or moved by an effect ([a slow push-in](EFFECTS.md#a-slow-push-in), [zoom into a point](EFFECTS.md#a-zoom-into-a-point-and-a-punch-in)).
 - `fade_in`/`fade_out` on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
 - Sound: the clip's source audio is mixed with the V1 audio like an A2 bed, at sample positions that follow its frames, with the clip's `volume()` and fades; `| mute` silences it.
 - A clip is placed once: placing it again (or re-running a bound `pip = place(...)`) moves it, also to another track. An unbound `place(c)` of a named clip uses that clip; an asset becomes a new whole-file clip. `remove(clip)` takes it off; `del("clip")` deletes it. Empty overlay tracks disappear.
@@ -633,7 +635,7 @@ Lint checks the files that shown drawings and effects name: a missing picture, f
 ## Loudness target
 
 ```python
-project(loudness=-14)      # LUFS; loudness=false turns normalization off
+project(loudness=-14)      # LUFS (YouTube and Spotify play at -14, EBU broadcast is -23); loudness=false turns normalization off
 ```
 
 - Every render — preview, export and range renders — gets **one gain** computed from the measured integrated loudness (BS.1770, Cinecut's analyzer) of the whole timeline's mix, followed by a sample-peak limiter at −1 dBFS (`alimiter`, delay-compensated). Range renders use the whole timeline's gain, so a range sounds exactly like that part of the export.
@@ -646,9 +648,10 @@ project(loudness=-14)      # LUFS; loudness=false turns normalization off
 Errors name the line and column and show a caret:
 
 ```
-line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform
+ERR line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects
   c = a | trimm(1s, 2s)
           ^
+rolled back: rev=0 unchanged
 ```
 
 ## Grammar

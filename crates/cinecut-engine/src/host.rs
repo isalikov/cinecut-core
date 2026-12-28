@@ -79,6 +79,7 @@ pub fn import_path(
 impl cinecut_lang::Host for EngineHost<'_> {
     fn import(&mut self, path: &str) -> Result<Asset, String> {
         let p = self.fs.input(self.base, path)?;
+        fx::refuse_picture(path)?;
         import_path(self.backend, self.backend_err, self.cache, &p, self.cancel)
     }
 

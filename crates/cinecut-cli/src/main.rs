@@ -12,18 +12,19 @@ use std::process::ExitCode;
 const USAGE: &str = "cinecut-core — agent-native headless video editing engine
 
 USAGE:
+  cinecut-core --version                           the version of this program
   cinecut-core doctor                              check FFmpeg version, encoders, filters, cache
   cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
   cinecut-core init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut-core probe <media>...                    media inventory
   cinecut-core scan <media|dir>...                 inventory + shot/black/freeze/audio analysis (cached)
   cinecut-core watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
-                [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
+                [--from T] [--to T] [--n N] [--size PX] [--times T,T,...] [--format jpeg|png]
                                                    --times: up to 8 moments per call (frames); for more, a sheet with --n
   cinecut-core eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
                                                    --replace: the script builds the whole edit (assets and
                                                    annotations kept), so re-running it leaves nothing stale
-  cinecut-core inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|effects|lint|spec|doctor]
+  cinecut-core inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|search|proxy|effects|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
                 transcript --id ID --from T --to T --verify   before captioning a line: recognise it six times
                                                    and show which words agree

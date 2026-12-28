@@ -152,6 +152,24 @@ fn scripts_draw_through_the_engines_host() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `load()` of a picture answers with a call that shows it, which works as written.
+#[test]
+fn load_of_a_picture_says_how_to_draw_it() {
+    let dir = plain_dir("load-picture");
+    let dot = r#"<svg viewBox="0 0 {w} {h}"><circle cx="9" cy="9" r="5"/></svg>"#;
+    std::fs::write(dir.join("cards/dot.svg"), dot).unwrap();
+    let mut e = engine(&dir, None);
+    for (path, start) in [("logo.png", "draw(\"\"\""), ("cards/dot.svg", "draw(\"")] {
+        let r = eval(&mut e, &format!("x = load(\"{path}\")"));
+        assert!(!r.ok, "{}", r.text);
+        let line = r.text.lines().next().unwrap();
+        assert!(line.contains("load() takes video and sound"), "{line}");
+        let call = &line[line.find(start).unwrap()..];
+        assert!(call.contains(path), "{line}");
+        ok(&mut e, &format!("x = {call}"));
+    }
+}
+
 #[test]
 fn effects_that_use_luts_are_checked_and_rendered_with_their_luts() {
     let dir = plain_dir("luts");

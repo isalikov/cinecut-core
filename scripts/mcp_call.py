@@ -74,6 +74,7 @@ def main() -> int:
         if res.get("isError"):
             status = 1
         if a.transcript:
+            os.makedirs(os.path.dirname(a.transcript) or ".", exist_ok=True)
             with open(a.transcript, "a") as f:
                 f.write(json.dumps({"tool": call["tool"], "args": call.get("args", {}), "ms": ms, "isError": res.get("isError", False),
                                     "text": next((b["text"] for b in res["content"] if b["type"] == "text"), ""), "images": saved}) + "\n")
