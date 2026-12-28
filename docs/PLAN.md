@@ -929,7 +929,8 @@ transparency from any tool still goes in through `place()`.
 
 One item after another, each with its own commit. Every item keeps the goldens of films that do not use
 the new thing, the MCP schema within 1,490 o200k tokens and `SPEC` within 1,700 bytes; no hint, lint or
-text suggests grading or effects. P14.0 is 0.8.0. HDR output is dropped (the owner, 2026-12-28: not needed).
+text suggests grading or effects. 0.8.0 is P14.0, P14.0b and the progress of P14.1. HDR output is
+dropped (the owner, 2026-12-28: not needed).
 
 - [ ] **P14.0 Pictures as media, HEIC included.** Why: photos of a phone go into films as clips do,
   and an iPhone writes HEIC. Today `load()` takes no picture at all; `draw(..., img=image())` takes
@@ -969,6 +970,17 @@ text suggests grading or effects. P14.0 is 0.8.0. HDR output is dropped (the own
     photo more than once per part; films without pictures keep their arguments. SKILL.md, topics,
     LANGUAGE.md, EFFECTS.md (Ken Burns with a loaded photo), the message of `load()` of a picture
     (048a34f) replaced.
+- [ ] **P14.0b Ends with its client, more kinds of files.** Found by an application built on this engine
+  (measured with 0.7.0): `notifications/cancelled` ends FFmpeg within 0.1 s, but when the client closes
+  stdin a running export goes on to its end, and when the server is terminated or killed its FFmpeg goes
+  on without it and the folder of parts beside the output stays.
+  - When the client is gone, however it ended, everything it started ends within about a second, and
+    nothing is left beside the output. Scripts that pipe requests into the server still get all answers.
+  - No FFmpeg or whisper.cpp outlives the server, also when the server is killed.
+  - `.dv`, `.qt`, `.caf`, `.oga`, `.wma`: refused today. Each is accepted once its picture and sound are
+    measured to lie right on FFmpeg 6.1, 8.0 and 9.1, or stays refused with the reason written down.
+  - Proxies: hardware decoding where it is measured faster than software and gives a picture as good, as
+    analysis does for 10-bit HEVC (D24); otherwise the measurement is written down.
 - [ ] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
   They cannot show how far an export is (nothing reports progress today) and no document says which
   parts of the interface will not change.
