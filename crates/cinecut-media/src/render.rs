@@ -186,7 +186,8 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// 7: sound placed by its timestamps from where its read starts, not from its first sample:
 /// sound that starts after the picture, and Matroska and WebM sought between a key frame and the
 /// next block of sound; A2..A9 decoded from half a second before their in point (D61).
-pub const RENDER_VERSION: u32 = 7;
+/// 8: a join of the picture with a piece of one frame counts its frames again (D66).
+pub const RENDER_VERSION: u32 = 8;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -1192,8 +1193,16 @@ fn build(
     let dissolves = plan.segments.iter().any(|s| s.dissolve_in > 0);
     let roll = plan.pre_roll > 0 || plan.post_roll > 0;
     if !dissolves && !roll {
+        // A join of the picture alone with a piece of one frame is put back on the clock (D66);
+        // joined with the sound, each piece lasts as long as its sound, which is right.
+        let reclock = video && !sound && one_frame(plan.segments.iter().map(|s| s.frames));
+        let joined = if reclock {
+            format!(",{}{vout}", painted::clock(plan))
+        } else {
+            vout
+        };
         graph.push(format!(
-            "{concat_in}concat=n={}:v={}:a={}{vout}{}",
+            "{concat_in}concat=n={}:v={}:a={}{joined}{}",
             plan.segments.len(),
             u8::from(video),
             u8::from(sound),
@@ -1901,9 +1910,18 @@ fn join_dissolves(
             _ => runs.push((i, i + 1)),
         }
     }
+    // Joins that have a piece of one frame count their frames again (D66).
+    let n = |pieces: &[i64]| {
+        if one_frame(pieces.iter().copied()) {
+            ",setpts=N"
+        } else {
+            ""
+        }
+    };
     let mut acc: Option<(String, String, i64)> = None;
     for (r, &(lo, hi)) in runs.iter().enumerate() {
         let frames: i64 = plan.segments[lo..hi].iter().map(|s| s.frames).sum();
+        let lengths: Vec<i64> = plan.segments[lo..hi].iter().map(|s| s.frames).collect();
         let (v, a) = if hi - lo == 1 {
             (format!("v{lo}"), format!("a{lo}"))
         } else {
@@ -1917,11 +1935,11 @@ fn join_dissolves(
             match (video, sound) {
                 (true, true) => {
                     graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
-                    graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+                    graph.push(format!("[rc{r}]settb=expr={tb}{}[rv{r}]", n(&lengths)));
                 }
                 (true, false) => {
                     graph.push(format!("{ins}concat=n={}:v=1:a=0[rc{r}]", hi - lo));
-                    graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+                    graph.push(format!("[rc{r}]settb=expr={tb}{}[rv{r}]", n(&lengths)));
                 }
                 _ => graph.push(format!("{ins}concat=n={}:v=0:a=1[ra{r}]", hi - lo)),
             }
@@ -1941,7 +1959,8 @@ fn join_dissolves(
                         "[{v}]trim=start_frame={d},setpts=PTS-STARTPTS[tb{r}]"
                     ));
                     graph.push(format!(
-                        "[ta{r}][o{lo}][tb{r}]concat=n=3:v=1:a=0,settb=expr={tb}[xv{r}]"
+                        "[ta{r}][o{lo}][tb{r}]concat=n=3:v=1:a=0,settb=expr={tb}{}[xv{r}]",
+                        n(&[af - d, d, frames - d])
                     ));
                 } else if let (true, Some(c)) = (video, seg.transition.dip()) {
                     // Half the overlap each: the end of the outgoing run fades to the colour,
@@ -1956,7 +1975,8 @@ fn join_dissolves(
                         "[{v}]trim=start_frame={d1},setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames={d2}:color={c}[db{r}]"
                     ));
                     graph.push(format!(
-                        "[da{r}][db{r}]concat=n=2:v=1:a=0,settb=expr={tb}[xv{r}]"
+                        "[da{r}][db{r}]concat=n=2:v=1:a=0,settb=expr={tb}{}[xv{r}]",
+                        n(&[af - d2, frames - d1])
                     ));
                 } else if video {
                     graph.push(format!(
@@ -1980,6 +2000,14 @@ fn join_dissolves(
         Some((v, a, _)) => (v, a),
         None => ("v0".into(), "a0".into()),
     }
+}
+
+/// Whether pieces joined by `concat` include one of a single frame. `concat` times a piece of
+/// picture by the mean distance of its frames, which a single frame does not have: the piece
+/// got no length, the next began on its timestamp, and the encoder's constant rate dropped or
+/// moved frames. Such a join counts its frames again, at the timeline's rate (D66).
+fn one_frame(pieces: impl IntoIterator<Item = i64>) -> bool {
+    pieces.into_iter().any(|n| n == 1)
 }
 
 fn render_timeout(plan: &RenderPlan, profile: Profile) -> Duration {
@@ -2988,6 +3016,55 @@ mod tests {
             g.ends_with(
                 "[abed][m0][m1]amix=inputs=3:normalize=0:duration=longest,atrim=end_sample=144000[aout]"
             ),
+            "{g}"
+        );
+    }
+
+    #[test]
+    fn joins_of_the_picture_with_a_piece_of_one_frame_count_their_frames_again() {
+        let picture = |p: &RenderPlan| {
+            let looks = LookFiles::new();
+            graph_of(
+                &compile_part_picture(
+                    p,
+                    Profile::Final,
+                    "libx264",
+                    Path::new("/o.mp4"),
+                    &[],
+                    &looks,
+                )
+                .unwrap(),
+            )
+        };
+        let mut p = plan();
+        assert!(picture(&p).ends_with("[v0][v1]concat=n=2:v=1:a=0[vout]"));
+        p.segments[1].frames = 1;
+        p.segments[1].samples = 1_600;
+        p.total_frames = 61;
+        p.total_samples = 97_600;
+        let g = picture(&p);
+        assert!(
+            g.ends_with("[v0][v1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N[vout]"),
+            "{g}"
+        );
+        // Joined with the sound, a piece lasts as long as its sound.
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap();
+        let g = graph_of(&args);
+        assert!(
+            g.ends_with("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]"),
+            "{g}"
+        );
+        // A run between dissolves.
+        let mut third = p.segments[0].clone();
+        third.timeline_start = 46;
+        third.dissolve_in = 15;
+        third.dissolve_in_samples = 24_000;
+        p.segments.push(third);
+        p.total_frames = 106;
+        p.total_samples = 169_600;
+        let g = picture(&p);
+        assert!(
+            g.contains("[v0][v1]concat=n=2:v=1:a=0[rc0];[rc0]settb=expr=1/30,setpts=N[rv0]"),
             "{g}"
         );
     }
