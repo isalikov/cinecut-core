@@ -10,6 +10,7 @@ use crate::error::MediaError;
 use crate::process::keeper::Listed;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// The lock file of a directory beside an output.
@@ -27,10 +28,14 @@ pub(crate) struct TempDir {
 
 impl TempDir {
     pub(crate) fn new(prefix: &str) -> Result<TempDir, MediaError> {
+        // The clock alone is not enough: macOS gives microseconds, and threads that start at the
+        // same one (pictures prepared side by side) shared a directory the first one removed.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "cinecut-{prefix}-{}-{}",
+            "cinecut-{prefix}-{}-{}-{}",
             std::process::id(),
-            stamp()
+            stamp(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir)
             .map_err(|e| MediaError::Io(format!("cannot create '{}': {e}", dir.display())))?;

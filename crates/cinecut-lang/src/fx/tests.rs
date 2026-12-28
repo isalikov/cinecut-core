@@ -1180,12 +1180,14 @@ fn files_of_a_definition() {
         fingerprint: "f1".into(),
         width: 10,
         height: 5,
+        prepared: false,
     };
     let b_png = ImageFile {
         path: "/p/b.png".into(),
         fingerprint: "f2".into(),
         width: 1,
         height: 1,
+        prepared: false,
     };
     let font = |face: u32| FontFile {
         path: "/p/y.ttf".into(),
@@ -1636,6 +1638,7 @@ fn a_bound_effect_lists_its_files() {
         fingerprint: name.into(),
         width: 2,
         height: 2,
+        prepared: false,
     };
     let font = |face: u32| FontFile {
         path: "/p/y.ttf".into(),
@@ -1958,6 +1961,7 @@ fn files_in_masks_are_found_and_listed() {
         fingerprint: name.into(),
         width: 2,
         height: 2,
+        prepared: false,
     };
     let font = FontFile {
         path: "/p/y.ttf".into(),

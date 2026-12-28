@@ -236,3 +236,78 @@ fn analysis_and_proxies_report_their_stages() {
         }
     }
 }
+
+#[test]
+fn pictures_are_prepared_first_and_only_once() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("progress-pictures");
+    let mut src = String::from(
+        "project(fps=30, size=(320,180))\neffect dim() {\n  picture | grade(exposure=-1)\n}\n",
+    );
+    let mut names = Vec::new();
+    for (i, c) in ["red", "green", "blue", "white", "orange", "teal"]
+        .iter()
+        .enumerate()
+    {
+        let st = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=c={c}:s=1600x900"))
+            .args(["-frames:v", "1"])
+            .arg(dir.join(format!("p{i}.png")))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let fx = if i == 2 { " | dim()" } else { "" };
+        src.push_str(&format!(
+            "p{i} = load(\"p{i}.png\")\nc{i} = p{i} | trim(0s, 0.5s){fx}\n"
+        ));
+        names.push(format!("c{i}"));
+    }
+    src.push_str(&format!("timeline({})\n", names.join(", ")));
+    let mut e = engine(&dir);
+    let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    // Without a listener, then with one from an empty cache: the same bytes.
+    let r = export(&mut e, "final", "plain.mp4", &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    std::fs::remove_dir_all(dir.join(".cache/v1/stills")).unwrap();
+    let (token, heard) = listening();
+    let r = export(&mut e, "final", "heard.mp4", &token);
+    assert!(r.ok, "{}", r.text);
+    let stages = steady(&heard);
+    assert_eq!(stages[0], "preparing pictures", "{stages:?}");
+    assert!(stages.contains(&"painting".to_string()), "{stages:?}");
+    let (a, b) = (
+        std::fs::read(dir.join("plain.mp4")).unwrap(),
+        std::fs::read(dir.join("heard.mp4")).unwrap(),
+    );
+    assert!(a == b, "the same bytes ({} and {})", a.len(), b.len());
+    // The copies made, the next export has nothing to prepare.
+    let (token, heard) = listening();
+    let r = export(&mut e, "final", "again.mp4", &token);
+    assert!(r.ok, "{}", r.text);
+    let stages = steady(&heard);
+    assert!(
+        !stages.contains(&"preparing pictures".to_string()),
+        "{stages:?}"
+    );
+    // Analysis of a picture reads it first.
+    let (token, heard) = listening();
+    let r = e.inspect(
+        &cinecut_engine::InspectReq {
+            q: Some("asset".into()),
+            id: Some("p0".into()),
+            analyze: true,
+            ..Default::default()
+        },
+        &token,
+    );
+    assert!(r.ok, "{}", r.text);
+    let heard = heard.lock().unwrap().clone();
+    assert!(
+        heard.iter().any(|h| h.1 == "preparing pictures"),
+        "{heard:?}"
+    );
+}

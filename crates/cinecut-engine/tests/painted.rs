@@ -138,7 +138,9 @@ fn scripts_draw_through_the_engines_host() {
         "x = draw(\"cards/card.svg\", dur=1s, title=\"x\", logo=image(\"cards/card.svg\"))",
     );
     assert!(
-        !r.ok && r.text.contains("is not a PNG or JPEG picture"),
+        !r.ok
+            && r.text
+                .contains("is not a picture drawings show (.png, .jpg, .jpeg, .heic"),
         "{}",
         r.text
     );
@@ -152,22 +154,24 @@ fn scripts_draw_through_the_engines_host() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `load()` of a picture answers with a call that shows it, which works as written.
+/// `load()` of an SVG file answers with a call that draws it, which works as written.
 #[test]
-fn load_of_a_picture_says_how_to_draw_it() {
+fn load_of_a_drawing_says_how_to_draw_it() {
     let dir = plain_dir("load-picture");
     let dot = r#"<svg viewBox="0 0 {w} {h}"><circle cx="9" cy="9" r="5"/></svg>"#;
     std::fs::write(dir.join("cards/dot.svg"), dot).unwrap();
     let mut e = engine(&dir, None);
-    for (path, start) in [("logo.png", "draw(\"\"\""), ("cards/dot.svg", "draw(\"")] {
-        let r = eval(&mut e, &format!("x = load(\"{path}\")"));
-        assert!(!r.ok, "{}", r.text);
-        let line = r.text.lines().next().unwrap();
-        assert!(line.contains("load() takes video and sound"), "{line}");
-        let call = &line[line.find(start).unwrap()..];
-        assert!(call.contains(path), "{line}");
-        ok(&mut e, &format!("x = {call}"));
-    }
+    let path = "cards/dot.svg";
+    let r = eval(&mut e, &format!("x = load(\"{path}\")"));
+    assert!(!r.ok, "{}", r.text);
+    let line = r.text.lines().next().unwrap();
+    assert!(
+        line.contains("load() takes video, sound and pictures"),
+        "{line}"
+    );
+    let call = &line[line.find("draw(\"").unwrap()..];
+    assert!(call.contains(path), "{line}");
+    ok(&mut e, &format!("x = {call}"));
 }
 
 #[test]

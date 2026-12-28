@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// A source is heavy — worth a proxy — above 1920x1080 or above 8 bits per sample. A drawing
-/// never is: it has no file to decode.
+/// never is: it has no file to decode; nor a picture, which is decoded once and kept prepared.
 pub fn is_heavy(a: &Asset) -> bool {
-    !a.is_drawn()
+    a.is_footage()
         && a.media.video.as_ref().is_some_and(|v| {
             v.display_width as u64 * v.display_height as u64 > 1920 * 1080
                 || v.pix_fmt
@@ -31,9 +31,9 @@ impl Engine {
             .join(format!("proxy-v{PROXY_VERSION}.mp4"))
     }
 
-    /// The asset's proxy, when it has been built (never for a drawing).
+    /// The asset's proxy, when it has been built (never for a drawing or a picture).
     pub fn proxy_of(&self, a: &Asset) -> Option<PathBuf> {
-        if a.is_drawn() {
+        if !a.is_footage() {
             return None;
         }
         let p = self.proxy_file(&a.fingerprint);
@@ -86,6 +86,12 @@ impl Engine {
         if a.is_drawn() {
             return Reply::err(format!(
                 "ERR '{}' is a drawing: Cinecut draws it at the size of each render, so it needs no proxy",
+                a.id
+            ));
+        }
+        if a.is_picture() {
+            return Reply::err(format!(
+                "ERR '{}' is a picture: it is decoded once and kept at the size films show it, so it needs no proxy",
                 a.id
             ));
         }
@@ -251,6 +257,7 @@ mod tests {
             fingerprint: "fp-uhd".into(),
             media: drawn_media(&p.settings, Time::from_secs(10)),
             drawing: None,
+            picture: None,
         };
         p.assets.insert("uhd".into(), footage.clone());
         p.effects.insert(

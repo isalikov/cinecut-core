@@ -92,6 +92,24 @@ pub struct RenderPlan {
     /// time base is coarse (`Clock::coarse`), and the proxies that stand for them. `plan()` leaves
     /// it empty; the engine fills it.
     pub clocks: BTreeMap<String, crate::entry::Clock>,
+    /// The prepared copies of the pictures it shows, by [`still_key`] of the picture's path and
+    /// the step its clips need (`SourcePicture::still`). `plan()` leaves it empty; the engine
+    /// fills it.
+    pub stills: BTreeMap<String, PreparedStill>,
+}
+
+/// A picture made ready for renders: upright, in sRGB, scaled down to what the film can show (a
+/// zoom included), as a PNG file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedStill {
+    pub file: std::path::PathBuf,
+    /// Its size in pixels (the picture's upright size, or smaller).
+    pub size: (u32, u32),
+    /// The picture's upright size, by which it is fitted and cropped as footage of that display
+    /// size would be.
+    pub upright: (u32, u32),
+    /// It has transparency.
+    pub alpha: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +223,37 @@ pub struct Paint {
     pub crop: [f64; 4],
     /// The clips its effects (or the effect that draws it) show besides its own picture.
     pub clips: Vec<PaintClip>,
+    /// A picture file on an overlay track whose size or position has keys: placed by the
+    /// painter, not rounded to pixels, into the frame the overlay then shows as it is.
+    pub placed: Option<Box<Placed>>,
+}
+
+/// Where the painter puts a picture file on an overlay track whose size or position has keys
+/// (FFmpeg rounds both to even pixels at every frame, so a slow move would step): the clip's
+/// picture, cropped (`Paint::crop`) and fitted into the frame as without effects, made `scale`
+/// times larger about the frame's middle, which goes to `pos`, at each frame exactly.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Placed {
+    /// The transform's scale and position where they have no keys.
+    pub scale: f64,
+    pub pos: [f64; 2],
+    /// Their keys, at clip-local times.
+    pub scale_keys: Vec<crate::project::Key>,
+    pub pos_keys: Vec<crate::project::PosKey>,
+}
+
+impl Placed {
+    /// Scale and position (fractions of the frame) at clip-local time `t`.
+    pub fn at(&self, t: Time) -> (f64, [f64; 2]) {
+        let scale = crate::project::key_value(&self.scale_keys, t).unwrap_or(self.scale);
+        let xs: Vec<crate::project::Key> = self.pos_keys.iter().map(|k| k.x()).collect();
+        let ys: Vec<crate::project::Key> = self.pos_keys.iter().map(|k| k.y()).collect();
+        let pos = [
+            crate::project::key_value(&xs, t).unwrap_or(self.pos[0]),
+            crate::project::key_value(&ys, t).unwrap_or(self.pos[1]),
+        ];
+        (scale, pos)
+    }
 }
 
 /// A clip that an effect of a paint shows besides the paint's own picture: a clip parameter, or
@@ -338,6 +387,18 @@ impl Paint {
             if self.fx.iter().any(|u| u.part.is_none()) {
                 v["frames"] = json!(self.clip_frames);
             }
+        }
+        if let Some(p) = &self.placed {
+            v["placed"] = json!(p);
+            v["look"] = json!(self.look);
+            v["crop"] = json!(self.crop);
+            v["inputs"] = json!(
+                self.inputs
+                    .iter()
+                    .map(|i| json!([i.fingerprint, i.size]))
+                    .collect::<Vec<_>>()
+            );
+            v["frames"] = json!(self.clip_frames);
         }
         if !self.effects.is_empty() {
             v["effects"] = json!(self.effects);
@@ -483,11 +544,51 @@ fn footage_of(
             speed: c.speed,
             pace: pace.clone(),
             size: (v.display_width, v.display_height),
-            picture: source_picture(a),
+            picture: picture_of(project, a),
             seek: seek_of(project, &a.id, c.speed, pace),
         }],
         _ => Vec::new(),
     }
+}
+
+/// How the painter places clip `c` on an overlay track: only a picture file whose size or
+/// position has keys.
+fn placed_of(project: &Project, c: &Clip) -> Option<Box<Placed>> {
+    let a = project.assets.get(&c.asset)?;
+    if !a.is_picture() || (c.keys.scale.is_empty() && c.keys.pos.is_empty()) {
+        return None;
+    }
+    let t = c.transform.unwrap_or_default();
+    Some(Box::new(Placed {
+        scale: t.scale,
+        pos: [t.x, t.y],
+        scale_keys: c.keys.scale.clone(),
+        pos_keys: c.keys.pos.clone(),
+    }))
+}
+
+/// The paint of a clip of a picture file without effects: its picture, graded, for the painter
+/// to place.
+fn still_paint(project: &Project, c: &Clip, a: &crate::project::Asset) -> Box<Paint> {
+    let fps = project.settings.fps;
+    Box::new(Paint {
+        clip: c.id.clone(),
+        fps,
+        frame: (project.settings.width, project.settings.height),
+        drawing: None,
+        fx: Vec::new(),
+        effects: BTreeMap::new(),
+        src_in: c.src_in,
+        speed: c.speed,
+        pace: None,
+        src_len: a.media.duration,
+        clip_frames: c.frames(fps).max(0),
+        inputs: footage_of(project, a, c, &None),
+        look: c.look.as_deref().cloned(),
+        crop: [0.0; 4],
+        clips: Vec::new(),
+        placed: None,
+    })
 }
 
 /// The paint of a clip, when its source is drawn or it has effects: what renders draw for it,
@@ -526,6 +627,7 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
             .filter(|_| !c.fx.is_empty())
             .map_or([0.0; 4], |t| t.crop),
         clips: shown_of(project, c, 0),
+        placed: None,
     }))
 }
 
@@ -590,6 +692,7 @@ fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Bo
             _ => [0.0; 4],
         },
         clips: shown_of(project, c, depth),
+        placed: None,
     }))
 }
 
@@ -655,6 +758,7 @@ pub fn transition_paint(
         look: None,
         crop: [0.0; 4],
         clips,
+        placed: None,
     })
 }
 
@@ -729,6 +833,7 @@ pub fn effect_paint_showing(
                 look: None,
                 crop: [0.0; 4],
                 clips: Vec::new(),
+                placed: None,
             }),
         })
         .collect();
@@ -759,6 +864,7 @@ pub fn effect_paint_showing(
         look: None,
         crop: [0.0; 4],
         clips,
+        placed: None,
     }))
 }
 
@@ -833,7 +939,7 @@ pub fn clip_alone(
 }
 
 /// How a source's pictures must be converted to the timeline's SDR BT.709 frames.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct SourcePicture {
     /// Display size when it differs from the decoded frame size (non-square pixels): frames
     /// are stretched to it before fitting.
@@ -846,6 +952,102 @@ pub struct SourcePicture {
     pub bt601: bool,
     /// Full-range (`pc`, or a `yuvj*` format) values, converted to limited (`tv`) range.
     pub full_range: bool,
+    /// A picture file (`Asset::picture`) when not 0: read from its prepared copy
+    /// (`RenderPlan::stills`), one frame shown for as long as the clip lasts, converted from
+    /// sRGB; the number is the step of [`STILL_STEPS`] the clip needs, from 1. Omitted when 0, so
+    /// keys of footage stay as they were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub still: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// The sizes a picture is prepared at, as multiples of the frame it covers: the first that the
+/// picture's clips need ([`still_step`]); few steps, so that a small change of a key prepares
+/// nothing again.
+pub const STILL_STEPS: [f64; 3] = [2.0, 4.0, 8.0];
+
+/// The key of a picture's prepared copy in `RenderPlan::stills`.
+pub fn still_key(path: &str, step: u8) -> String {
+    format!("{path}\n{step}")
+}
+
+/// The step of [`STILL_STEPS`] (from 1) picture `a` is prepared at, from every clip of it in the
+/// whole project (so a range or a part reads the copy the whole film reads): the largest of
+/// its scale (or scale keys) over the part its crop leaves, twice that (and at least 2) where an
+/// effect may zoom it by expressions (an effect on it, an effect showing it, a transition drawn
+/// by an effect next to it); at least 2.
+pub fn still_step(project: &Project, a: &crate::project::Asset) -> u8 {
+    if a.picture.is_none() {
+        return 0;
+    }
+    let mut need: f64 = 2.0;
+    for c in project.clips.values().filter(|c| c.asset == a.id) {
+        let t = c.transform.unwrap_or_default();
+        let [l, top, r, b] = t.crop;
+        let part = (1.0 - l - r).min(1.0 - top - b).max(0.01);
+        let scale = (c.keys.scale.iter().map(|k| k.v))
+            .fold(t.scale, f64::max)
+            .abs();
+        let n = if !c.fx.is_empty() || moved_by_effect(project, &c.id) {
+            2.0 * scale.max(1.0) / part
+        } else {
+            scale / part
+        };
+        need = need.max(n);
+    }
+    let i = STILL_STEPS
+        .iter()
+        .position(|s| *s >= need - 1e-9)
+        .unwrap_or(STILL_STEPS.len() - 1);
+    i as u8 + 1
+}
+
+/// Clip `id` is drawn by an effect other than its own: shown by an effect, or next to a V1
+/// transition an effect draws.
+fn moved_by_effect(project: &Project, id: &str) -> bool {
+    let shown = (project.clips.values())
+        .any(|o| project.inputs_of(o).iter().any(|(_, _, x)| *x == id))
+        || (project.transition_effects()).any(|u| u.args.values().any(|v| v.clip() == Some(id)));
+    shown
+        || {
+            let layout = project.layout();
+            layout.iter().enumerate().any(|(i, x)| match &x.kind {
+            PlacedKind::Transition {
+                effect: Some(_), ..
+            } => [i.checked_sub(1), Some(i + 1)].into_iter().flatten().any(|j| {
+                matches!(layout.get(j).map(|y| &y.kind), Some(PlacedKind::Clip { clip, .. }) if clip == id)
+            }),
+            _ => false,
+        })
+        }
+}
+
+/// [`source_picture`] of asset `a` in `project`, with the step a picture is prepared at.
+pub fn picture_of(project: &Project, a: &crate::project::Asset) -> SourcePicture {
+    let mut s = source_picture(a);
+    if s.still > 0 {
+        s.still = still_step(project, a);
+    }
+    s
+}
+
+/// As derived, without `still` when it is false: render parts are found from hashes of this text
+/// (`cache_parts`), which must not change for projects without pictures.
+impl std::fmt::Debug for SourcePicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("SourcePicture");
+        d.field("stretch", &self.stretch)
+            .field("hdr", &self.hdr)
+            .field("bt601", &self.bt601)
+            .field("full_range", &self.full_range);
+        if self.still > 0 {
+            d.field("still", &self.still);
+        }
+        d.finish()
+    }
 }
 
 /// HDR transfers Cinecut tone-maps to SDR.
@@ -853,6 +1055,12 @@ pub const HDR_TRANSFERS: &[&str] = &["smpte2084", "arib-std-b67"];
 
 /// The conversion a source's pictures need (from its probed metadata).
 pub fn source_picture(a: &crate::project::Asset) -> SourcePicture {
+    if a.is_picture() {
+        return SourcePicture {
+            still: 1,
+            ..SourcePicture::default()
+        };
+    }
     let Some(v) = a.media.video.as_ref() else {
         return SourcePicture::default();
     };
@@ -875,6 +1083,7 @@ pub fn source_picture(a: &crate::project::Asset) -> SourcePicture {
         },
         full_range: v.color_range.as_deref() == Some("pc")
             || v.pix_fmt.as_deref().is_some_and(|f| f.starts_with("yuvj")),
+        still: 0,
     }
 }
 
@@ -980,6 +1189,10 @@ fn seek_of(project: &Project, asset: &str, speed: Speed, pace: &Option<Box<Pace>
     let Some(a) = project.assets.get(asset) else {
         return Seek::Start;
     };
+    // Every frame of a picture is the same one.
+    if a.is_picture() {
+        return Seek::Frame;
+    }
     match a.media.video.as_ref() {
         Some(v) if !speed.is_one() || pace.is_some() || v.vfr => Seek::Start,
         Some(v) if v.rate == fps => Seek::Frame,
@@ -1060,6 +1273,38 @@ impl RenderPlan {
     pub fn sources(&self) -> BTreeSet<&str> {
         let mut out = self.picture_sources();
         out.extend(self.audio_layers.iter().map(|l| l.path.as_str()));
+        out
+    }
+
+    /// The pictures it reads from prepared copies: path and step (`SourcePicture::still`), each
+    /// once, those of V1 first in the order of the film, then those of overlays and of the clips
+    /// effects show.
+    pub fn still_uses(&self) -> Vec<(&str, u8)> {
+        fn add<'a>(out: &mut Vec<(&'a str, u8)>, path: &'a str, step: u8) {
+            if step > 0 && !out.contains(&(path, step)) {
+                out.push((path, step));
+            }
+        }
+        fn paint<'a>(p: &'a Paint, out: &mut Vec<(&'a str, u8)>) {
+            for i in &p.inputs {
+                add(out, &i.path, i.picture.still);
+            }
+            for c in &p.clips {
+                paint(&c.paint, out);
+            }
+        }
+        let mut out = Vec::new();
+        for s in &self.segments {
+            if let SegmentSource::Media { path, picture, .. } = &s.source {
+                add(&mut out, path, picture.still);
+            }
+        }
+        for o in &self.overlays {
+            add(&mut out, &o.path, o.picture.still);
+        }
+        for p in self.paints() {
+            paint(p, &mut out);
+        }
         out
     }
 
@@ -1369,7 +1614,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                         path: at.path.clone(),
                         src_in: src_in.saturating_add(fps.frames_to_time(moved)),
                         has_audio: at.media.audio.is_some(),
-                        picture: source_picture(at),
+                        picture: picture_of(project, at),
                     },
                     Some(clip.clone()),
                     if head <= fi { fi } else { 0 },
@@ -1475,6 +1720,43 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let fo = fps.time_to_frames_round(c.fade_out).clamp(0, x.frames);
         let paint = paint_of(project, c);
         let pace = paced(&x.pace);
+        // A picture file moved by keys is placed by the painter; the overlay shows that frame
+        // as it is, with the opacity and fades left to it.
+        let placed = placed_of(project, c);
+        if let Some(placed) = placed {
+            let t = c.transform.unwrap_or_default();
+            let mut p = paint.unwrap_or_else(|| still_paint(project, c, a));
+            p.crop = t.crop;
+            p.placed = Some(placed);
+            overlays.push(PlannedOverlay {
+                track: x.track.clone(),
+                clip: x.clip.clone(),
+                path: a.path.clone(),
+                src_in: x.src_in,
+                src_size: (s.width, s.height),
+                transform: Transform {
+                    opacity: t.opacity,
+                    ..Transform::default()
+                },
+                total_frames: x.frames,
+                head: lo - x.start,
+                frames: hi - lo,
+                offset: lo - from,
+                fade_in_frames: fi,
+                fade_out_frames: fo,
+                speed: c.speed,
+                pace: pace.clone(),
+                seek: seek_of(project, &x.asset, c.speed, &pace),
+                picture: picture_of(project, a),
+                keys: Keys {
+                    opacity: c.keys.opacity.clone(),
+                    ..Keys::default()
+                },
+                look: None,
+                paint: Some(p),
+            });
+            continue;
+        }
         overlays.push(PlannedOverlay {
             track: x.track.clone(),
             clip: x.clip.clone(),
@@ -1502,7 +1784,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             speed: c.speed,
             pace: pace.clone(),
             seek: seek_of(project, &x.asset, c.speed, &pace),
-            picture: source_picture(a),
+            picture: picture_of(project, a),
             keys: Keys {
                 volume: Vec::new(),
                 ..(*c.keys).clone()
@@ -1601,6 +1883,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         content_id: project.content_id(),
         entries: BTreeMap::new(),
         clocks: BTreeMap::new(),
+        stills: BTreeMap::new(),
     })
 }
 
@@ -1619,6 +1902,7 @@ mod tests {
                 path: "/m/a.mp4".into(),
                 fingerprint: "f".into(),
                 drawing: None,
+                picture: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),

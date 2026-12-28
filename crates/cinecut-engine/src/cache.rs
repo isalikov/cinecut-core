@@ -16,6 +16,10 @@
 //!                                                        renderer version, up to a total size
 //! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
 //!                                                        stage) / loudness of a full render
+//! <cache>/v1/media/<fingerprint>/picture-p<N>.json       what a picture file is (upright size,
+//!                                                        kind, transparency, colour profile)
+//! <cache>/v1/stills/<fingerprint>-<w>x<h>-p<N>.png       a picture prepared for renders: upright,
+//!                                                        sRGB, within w x h, up to a total size
 //! ```
 //! Analysis keys include the source fingerprint, the analysis algorithm version and the FFmpeg
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
@@ -85,6 +89,9 @@ const CLOCK_VERSION: u32 = 1;
 /// Version of the cached starts of sources' sound (how far after its container's start the
 /// first audio stream starts, per FFmpeg major version, whose demuxers report it).
 const SOUND_VERSION: u32 = 1;
+
+/// Version of what is kept of pictures: their facts and their prepared copies (`still`).
+pub const STILL_VERSION: u32 = 1;
 
 /// Where a source's sound starts, as kept.
 #[derive(Serialize, Deserialize)]
@@ -429,6 +436,41 @@ impl Cache {
         let _ = write_atomic(&p, &bytes);
     }
 
+    fn picture_path(&self, fp: &str) -> PathBuf {
+        self.media_dir(fp)
+            .join(format!("picture-p{STILL_VERSION}.json"))
+    }
+
+    /// What the picture file of fingerprint `fp` is, as read before.
+    pub fn picture(&self, fp: &str) -> Option<cinecut_model::project::Picture> {
+        Self::read_json(&self.picture_path(fp))
+    }
+
+    pub fn put_picture(&self, fp: &str, p: &cinecut_model::project::Picture) -> Result<(), String> {
+        Self::write_json(&self.picture_path(fp), p)
+    }
+
+    /// Where the copy of the picture of fingerprint `fp` prepared within `w` x `h` is kept; its
+    /// folder is made.
+    pub fn still_file(&self, fp: &str, (w, h): (u32, u32)) -> Result<PathBuf, String> {
+        let dir = self.root.join("stills");
+        Self::ensure(&dir)?;
+        let safe: String = fp
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        Ok(dir.join(format!("{safe}-{w}x{h}-p{STILL_VERSION}.png")))
+    }
+
+    /// Remove the least recently used prepared pictures while their folder is larger than `cap`
+    /// bytes; those used within the last hour stay (a render may be reading them), and so do
+    /// files of preparations that are still being written.
+    pub fn trim_stills(&self, cap: u64) {
+        trim_lru(&self.root.join("stills"), cap, |name| {
+            !name.starts_with('.') && name.ends_with(".png")
+        });
+    }
+
     pub fn preview_path(&self, content_id: &str) -> Result<PathBuf, String> {
         Self::ensure(&self.root.join("previews"))?;
         Ok(self.preview_file(content_id))
@@ -490,6 +532,44 @@ impl Cache {
                 total -= len;
             }
         }
+    }
+}
+
+/// Remove the files of `dir` that `ours` accepts, least recently used first, while those add up
+/// to more than `cap` bytes; files used within the last hour stay.
+fn trim_lru(dir: &Path, cap: u64, ours: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let (mut total, mut old) = (0u64, Vec::new());
+    for e in entries.flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !m.is_file() || !ours(&name) {
+            continue;
+        }
+        total += m.len();
+        let used = m.modified().unwrap_or(now);
+        if now.duration_since(used).is_ok_and(|d| d > PREVIEW_IN_USE) {
+            old.push((used, m.len(), e.path()));
+        }
+    }
+    old.sort();
+    for (_, len, path) in old {
+        if total <= cap {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+/// Marks `path` as just used (for `trim_lru`).
+pub fn touch(path: &Path) {
+    if let Ok(f) = std::fs::File::options().append(true).open(path) {
+        let _ = f.set_modified(SystemTime::now());
     }
 }
 

@@ -152,6 +152,7 @@ fn asset(b: &Backend, id: &str, file: &str) -> Asset {
         fingerprint: cinecut_media::probe::fingerprint(&path).expect("fingerprint"),
         media: cinecut_media::probe::probe(b, &path, &CancelToken::new()).expect("probe"),
         drawing: None,
+        picture: None,
     }
 }
 

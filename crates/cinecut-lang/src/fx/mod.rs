@@ -922,7 +922,11 @@ impl Drawn {
 
 /// How a drawing refers to a picture file.
 pub fn image_ref(file: &ImageFile) -> String {
-    format!("image:{}", file.fingerprint)
+    match file.prepared {
+        // Drawn from a copy upright and in sRGB: other pixels than the file taken as it is.
+        true => format!("image:{}-srgb", file.fingerprint),
+        false => format!("image:{}", file.fingerprint),
+    }
 }
 
 /// How a drawing refers to a face of a font file: `font-<fingerprint>-<face>`, a CSS identifier,

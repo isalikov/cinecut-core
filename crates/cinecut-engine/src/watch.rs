@@ -67,6 +67,18 @@ pub struct WatchReq {
     pub format: Option<String>,
 }
 
+/// A picture over the neutral grey that shows through transparent drawings.
+fn over_grey(s: &cinecut_media::still::Still) -> Image {
+    let mut px = Vec::with_capacity(s.width as usize * s.height as usize * 3);
+    for p in s.rgba.as_chunks::<4>().0 {
+        let a = u32::from(p[3]);
+        for &c in &p[..3] {
+            px.push(((u32::from(c) * a + u32::from(BACKDROP) * (255 - a) + 127) / 255) as u8);
+        }
+    }
+    Image::from_rgb(s.width, s.height, px).unwrap_or_else(|| Image::new(1, 1, [BACKDROP; 3]))
+}
+
 /// A JSON number (seconds) or a string such as "12.4s", "500ms", "48f", "01:15.5".
 pub fn time_arg(v: &Value, fps: Rate) -> Result<Time, String> {
     match v {
@@ -97,6 +109,15 @@ enum Subject {
         /// How renders convert its pictures; frames are shown the same way.
         picture: SourcePicture,
         origin: Time,
+        len: Time,
+    },
+    /// A picture (an asset or a clip of it without effects): one frame, the same at every time.
+    Still {
+        id: String,
+        label: String,
+        path: PathBuf,
+        /// Its upright size.
+        size: (u32, u32),
         len: Time,
     },
     /// A drawing (a drawn asset, or a clip of one) or a definition with its defaults, drawn
@@ -178,7 +199,10 @@ impl WatchReq {
 
 impl Engine {
     pub fn watch(&mut self, req: &WatchReq, cancel: &CancelToken) -> Reply {
-        match self.watch_inner(req, cancel) {
+        self.shelf.cancel_with(Some(cancel));
+        let r = self.watch_inner(req, cancel);
+        self.shelf.cancel_with(None);
+        match r {
             Ok(r) => r,
             Err(e) => Reply::err(format!("ERR {e}")),
         }
@@ -233,6 +257,27 @@ impl Engine {
                 len: p.settings.fps.frames_to_time(paint.clip_frames),
                 paint,
                 neutral: false,
+            });
+        }
+        // A picture: an asset, or a clip of it that has no effects.
+        let still = match (p.assets.get(target), p.clips.get(target)) {
+            (Some(a), _) => Some((a, a.media.duration)),
+            (None, Some(c)) if c.fx.is_empty() || sound => (p.assets.get(&c.asset))
+                .map(|a| (a, p.settings.fps.frames_to_time(c.frames(p.settings.fps)))),
+            _ => None,
+        };
+        if let Some((a, len)) = still
+            && let Some(pic) = &a.picture
+        {
+            if sound {
+                return Err(format!("'{}' is a picture and has no sound", a.id));
+            }
+            return Ok(Subject::Still {
+                id: a.id.clone(),
+                label: target.to_string(),
+                path: PathBuf::from(&a.path),
+                size: (pic.width, pic.height),
+                len,
             });
         }
         if p.assets.contains_key(target) {
@@ -365,7 +410,9 @@ impl Engine {
         // for clips), timeline time for the timeline.
         let (len, rate) = match &subject {
             Subject::Source { len, rate, .. } => (*len, *rate),
-            Subject::Drawn { len, .. } | Subject::Painted { len, .. } => (*len, fps),
+            Subject::Drawn { len, .. }
+            | Subject::Painted { len, .. }
+            | Subject::Still { len, .. } => (*len, fps),
             Subject::Timeline => (self.project().duration(), fps),
         };
         if len.0 <= 0 {
@@ -587,7 +634,7 @@ impl Engine {
                     format!("note: '{id}' is decoded at full size; inspect q=proxy id={id} makes a 720p proxy that watch, analysis and previews read instead")
                 })
             }),
-            Subject::Drawn { .. } | Subject::Timeline => None,
+            Subject::Drawn { .. } | Subject::Still { .. } | Subject::Timeline => None,
         };
         // 2. Resolve the file to decode and the label of every pick.
         let mut notes: Vec<String> = Vec::new();
@@ -734,6 +781,44 @@ impl Engine {
                     }
                 ));
                 (PathBuf::new(), fw, fh, Time::ZERO, None, title)
+            }
+            Subject::Still {
+                id,
+                label,
+                path,
+                size,
+                ..
+            } => {
+                // Every frame of a picture is the same: one is shown.
+                if mode != "frames" {
+                    picks.truncate(1);
+                }
+                for p in picks.iter_mut() {
+                    p.label = if label == id {
+                        id.clone()
+                    } else {
+                        format!("{label} +{}", p.t.clock_short())
+                    };
+                    p.sub = Some(format!("{id}, a picture"));
+                    let mut m = json!({ "picture": id });
+                    if label != id {
+                        m["clip"] = json!(label);
+                        m["clip_offset"] = json!(p.t.clock_short());
+                    }
+                    merge(&mut p.meta, m);
+                }
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                notes.push(format!(
+                    "a picture, {}x{} upright: every frame of it is this one{}",
+                    size.0,
+                    size.1,
+                    if mode == "frames" { "" } else { ", shown once" }
+                ));
+                let title = format!("{label} ({name}) picture, on grey where transparent");
+                (path.clone(), size.0, size.1, Time::ZERO, None, title)
             }
             Subject::Timeline => {
                 // Only the frames asked for are rendered, by the faster route: one range
@@ -963,6 +1048,17 @@ impl Engine {
                 frames[k] = Some(img);
             }
         }
+        if let Subject::Still { path, .. } = subject {
+            let backend = self.backend().ok_or("media backend unavailable")?.clone();
+            // Read at the size shown: the stage of the progress that prepares pictures (D64).
+            cancel.progress().named("preparing pictures").start();
+            let still = cinecut_media::still::read(&backend, path, Some((w, h)), cancel)
+                .map_err(|e| e.to_string())?;
+            let img = over_grey(&still);
+            for f in frames.iter_mut() {
+                *f = Some(img.clone());
+            }
+        }
         if let Subject::Drawn {
             id,
             label,
@@ -1146,7 +1242,16 @@ impl Engine {
             })
             .collect();
         let n = ns.len();
-        self.draw_frames(paint, ns, (w, h), true, &vec![picture; n], &vec![shown; n])
+        let none = Default::default();
+        self.draw_frames(
+            paint,
+            ns,
+            (w, h),
+            true,
+            &vec![picture; n],
+            &vec![shown; n],
+            &none,
+        )
     }
 
     /// Clip frames `ns` of clip `id` with effects at `size` (`overlay`: as on V2, with alpha): its
@@ -1191,6 +1296,12 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join("; ")
             })?;
+            // The copies of its pictures first, against what drawing these frames costs.
+            let rest = cinecut_media::render::cost::estimate_all(
+                &plan,
+                cinecut_media::render::Profile::Preview,
+            );
+            let cancel = &self.prepare_stills_first(&project, &plan, rest, cancel)?;
             self.give_sources(&project, &mut plan, cancel)?;
             if proxy {
                 self.use_proxies(&project, &mut plan, cancel);
@@ -1225,7 +1336,15 @@ impl Engine {
                         .collect()
                 })
                 .collect();
-            let images = self.draw_frames(&paint, &want, (w, h), pictures.alpha, &under, &shown)?;
+            let images = self.draw_frames(
+                &paint,
+                &want,
+                (w, h),
+                pictures.alpha,
+                &under,
+                &shown,
+                &plan.stills,
+            )?;
             for (k, img) in at.into_iter().zip(images) {
                 out[k] = Some(img);
             }
@@ -1239,6 +1358,7 @@ impl Engine {
     /// Frames `ns` of `paint` at `size` through the renders' painter, each over its picture in
     /// `under` (planes with alpha when `alpha`) with the pictures of the clips it shows in
     /// `shown`, on neutral grey where they are transparent.
+    #[allow(clippy::too_many_arguments)]
     fn draw_frames(
         &mut self,
         paint: &Paint,
@@ -1247,9 +1367,10 @@ impl Engine {
         alpha: bool,
         under: &[Option<Picture>],
         shown: &[Vec<Picture>],
+        stills: &std::collections::BTreeMap<String, cinecut_model::plan::PreparedStill>,
     ) -> Result<Vec<Image>, String> {
         let prepared = self.shelf.prepare(&self.fs, &self.base_dir, [paint])?;
-        let painters = crate::fx::FxPainters::new(prepared);
+        let painters = crate::fx::FxPainters::new(prepared, stills.clone());
         let painter = painters.painter(paint, (w, h), alpha)?;
         let mut planes = vec![0u8; frame_len((w, h), alpha)];
         let mut canvas = cinecut_effects::Canvas::new(w, h);
@@ -1302,6 +1423,9 @@ impl Engine {
             }
             Subject::Painted { id, .. } => {
                 return Err(format!("'{id}' is heard as its source"));
+            }
+            Subject::Still { id, .. } => {
+                return Err(format!("'{id}' is a picture and has no sound"));
             }
             Subject::Source {
                 id,
@@ -1421,7 +1545,7 @@ impl Engine {
         }
         let asset = match subject {
             Subject::Source { id, .. } | Subject::Painted { asset: id, .. } => Some(id.as_str()),
-            Subject::Drawn { .. } | Subject::Timeline => None,
+            Subject::Drawn { .. } | Subject::Still { .. } | Subject::Timeline => None,
         };
         t.push('\n');
         t.push_str(&self.watch_transcript(asset, shown(a0), shown(a1)));

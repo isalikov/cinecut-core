@@ -38,7 +38,7 @@ pub use compose::{Composer, FrameError, Picture};
 pub use facts::{
     Facts, MAX_SAMPLES, Part, SAMPLES_PER_SECOND, Shows, TEXT_CHARS, TextBox, sample_frames,
 };
-pub use image::image_size;
+pub use image::{image_size, still_canvas};
 pub use library::Library;
 pub use paint::{Canvas, Painter, check, check_drawing, draw};
 pub use yuv::{Planes, Rect};

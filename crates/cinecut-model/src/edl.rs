@@ -243,6 +243,7 @@ mod tests {
                 path: "/m/a.mp4".into(),
                 fingerprint: "f".into(),
                 drawing: None,
+                picture: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),

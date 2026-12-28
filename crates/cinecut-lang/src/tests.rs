@@ -85,6 +85,7 @@ impl Host for FakeHost {
             fingerprint: format!("fp-{path}"),
             media,
             drawing: None,
+            picture: None,
         })
     }
 
@@ -173,6 +174,7 @@ impl Host for FakeHost {
                 fingerprint: format!("fp-{path}"),
                 width: 64,
                 height: 32,
+                prepared: false,
             }),
             _ => Err(format!("cannot read the image '{path}'")),
         }

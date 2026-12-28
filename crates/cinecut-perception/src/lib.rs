@@ -3,15 +3,21 @@
 //! Frame and audio analysis algorithms (`video`, `audio`), labelled contact sheets and
 //! waveforms (`sheet`, `audio::waveform`), a raster with a built-in font (`image`), and
 //! JPEG/PNG/base64 encoding (`encode`), colour grading and `.cube` LUTs (`look`), sound along
-//! a clip's time map with its pitch kept (`stretch`). Nothing here decodes media or spawns processes:
+//! a clip's time map with its pitch kept (`stretch`), and what pictures need to be shown upright in
+//! sRGB: their containers (`heif`), orientation and TIFF directories (`exif`), colour profiles
+//! (`icc`) and pixels (`photo`). Nothing here decodes media or spawns processes:
 //! the media backend feeds decoded frames and samples in, which keeps these algorithms
 //! deterministic and unit-testable.
 
 pub mod audio;
 pub mod beats;
 pub mod encode;
+pub mod exif;
+pub mod heif;
+pub mod icc;
 pub mod image;
 pub mod look;
+pub mod photo;
 pub mod sheet;
 pub mod stretch;
 pub mod text;

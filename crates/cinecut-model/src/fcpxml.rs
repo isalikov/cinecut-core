@@ -12,7 +12,8 @@
 //!
 //! A drawn clip has no file: on V1 it becomes a gap of its length with a note naming it; on
 //! other tracks it is left out and named in a note on the storyline element under its start.
-//! Effects on a clip are named in a note on it.
+//! Effects on a clip are named in a note on it. A picture file is a still: an `asset` of no
+//! duration with a format of its size, shown by `video` elements as long as its clips last.
 
 use crate::project::{Asset, Clip, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Rate, Time, gcd};
@@ -184,6 +185,23 @@ pub fn to_fcpxml(p: &Project) -> String {
                     continue;
                 }
                 let r = asset_ref(&c.asset);
+                if p.assets.get(&c.asset).is_some_and(Asset::is_picture) {
+                    spine.push(Spine {
+                        offset: f(lo[i]),
+                        duration: dur,
+                        start: Time::ZERO,
+                        open: format!(
+                            "<video ref=\"{r}\" name=\"{}\" offset=\"{}\" start=\"0s\" duration=\"{}\">",
+                            esc(clip),
+                            secs(f(lo[i])),
+                            secs(dur),
+                        ),
+                        inner: String::new(),
+                        notes,
+                        attached: Vec::new(),
+                    });
+                    continue;
+                }
                 spine.push(Spine {
                     offset: f(lo[i]),
                     duration: dur,
@@ -268,6 +286,18 @@ pub fn to_fcpxml(p: &Project) -> String {
             continue;
         }
         let r = asset_ref(&c.asset);
+        if p.assets.get(&c.asset).is_some_and(Asset::is_picture) {
+            attach(&mut spine, f(o.start), &|local| {
+                format!(
+                    "<video ref=\"{r}\" lane=\"{lane}\" name=\"{}\" offset=\"{}\" start=\"0s\" duration=\"{}\">{}</video>",
+                    esc(&c.id),
+                    secs(local),
+                    secs(dur),
+                    note(&fx_note(c)),
+                )
+            });
+            continue;
+        }
         attach(&mut spine, f(o.start), &|local| {
             format!(
                 "<asset-clip ref=\"{r}\" lane=\"{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">{}{}</asset-clip>",
@@ -333,6 +363,17 @@ pub fn to_fcpxml(p: &Project) -> String {
     );
     for (id, r) in &assets {
         let a = &p.assets[*id];
+        if let Some(pic) = &a.picture {
+            let _ = writeln!(
+                x,
+                "    <format id=\"{r}f\" name=\"FFVideoFormatRateUndefined\" width=\"{}\" height=\"{}\"/>\n    <asset id=\"{r}\" name=\"{}\" start=\"0s\" duration=\"0s\" hasVideo=\"1\" format=\"{r}f\"><media-rep kind=\"original-media\" src=\"{}\"/></asset>",
+                pic.width,
+                pic.height,
+                esc(a.file_name()),
+                file_url(&a.path)
+            );
+            continue;
+        }
         let _ = writeln!(
             x,
             "    <asset id=\"{r}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\" format=\"r1\"><media-rep kind=\"original-media\" src=\"{}\"/></asset>",
@@ -360,6 +401,8 @@ pub fn to_fcpxml(p: &Project) -> String {
         }
         let close = if s.open.starts_with("<gap") {
             "</gap>"
+        } else if s.open.starts_with("<video") {
+            "</video>"
         } else {
             "</asset-clip>"
         };

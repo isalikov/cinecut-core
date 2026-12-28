@@ -154,8 +154,10 @@ version = "0.7.0"
 dependencies = [
  "cinecut-model",
  "cinecut-perception",
+ "png",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -173,6 +175,7 @@ dependencies = [
  "ab_glyph",
  "cinecut-model",
  "jpeg-encoder",
+ "libm",
  "miniz_oxide 0.9.1",
  "serde",
  "ttf-parser",

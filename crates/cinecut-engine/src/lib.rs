@@ -292,7 +292,7 @@ fn out_of_resources(err: &str) -> bool {
 /// again (Ogg and MPEG-TS, `entry::reading`).
 pub(crate) fn speech_key(key: &str, a: &Asset) -> String {
     match cinecut_media::entry::reading(&a.media.container) {
-        n if n > 0 && a.drawing.is_none() => format!("{key}-e{n}"),
+        n if n > 0 && a.is_footage() => format!("{key}-e{n}"),
         _ => key.to_string(),
     }
 }
@@ -328,7 +328,7 @@ pub(crate) fn sound_after(
     a: &Asset,
     cancel: &CancelToken,
 ) -> Option<Time> {
-    if a.drawing.is_some() || a.media.audio.is_none() {
+    if !a.is_footage() || a.media.audio.is_none() {
         return None;
     }
     if let Some(t) = cache.sound(&a.fingerprint) {
@@ -362,13 +362,141 @@ pub(crate) fn sound_after(
 /// of a source whose container starts after 0, or whose start FFmpeg corrects, from the wrong
 /// point; those sources are analysed again (D57).
 pub(crate) fn analysis_key(a: &Asset) -> &'static str {
-    if a.drawing.is_none()
+    if a.is_footage()
         && (a.media.start != Time::ZERO || cinecut_media::entry::needed(&a.media.container))
     {
         "-e1"
     } else {
         ""
     }
+}
+
+/// Size of the prepared pictures (`<cache>/stills`) above which the least recently used are
+/// removed.
+pub const STILL_CACHE_BYTES: u64 = 2 << 30;
+
+/// The size of the copy of a picture of `upright` size for step `step` of a film of `frame`
+/// (`plan::STILL_STEPS`): the picture covering `STILL_STEPS[step - 1]` times the frame, never
+/// larger than the picture itself nor than `limits::STILL_PIXELS`.
+pub(crate) fn still_size(upright: (u32, u32), frame: (u32, u32), step: u8) -> (u32, u32) {
+    let (pw, ph) = (f64::from(upright.0.max(1)), f64::from(upright.1.max(1)));
+    let cover = (f64::from(frame.0) / pw).max(f64::from(frame.1) / ph);
+    let k = plan::STILL_STEPS
+        .get(usize::from(step.max(1)) - 1)
+        .copied()
+        .unwrap_or(2.0);
+    let cap = (cinecut_effects::limits::STILL_PIXELS as f64 / (pw * ph)).sqrt();
+    let f = (cover * k).min(cap).min(1.0);
+    let w = ((pw * f).ceil() as u32).clamp(1, upright.0.max(1));
+    let h = ((ph * f).ceil() as u32).clamp(1, upright.1.max(1));
+    (w, h)
+}
+
+/// Pictures prepared side by side: reading a 24 MP photo takes 90 to 240 MB of memory (a 48 MP
+/// one up to 460 MB, an AVIF 550 MB) and 0.2 to 0.5 s (measured, D62).
+const STILL_WORKERS: usize = 3;
+
+/// The copy of picture `a` that renders of a film of frame size `frame` read at step `step`
+/// (`plan::still_step`): upright, in sRGB, covering `STILL_STEPS[step - 1]` times the frame,
+/// never larger than the picture itself (`still_size`); prepared once and kept in the cache.
+fn still_of(
+    cache: &cache::Cache,
+    backend: Result<&Backend, String>,
+    a: &Asset,
+    frame: (u32, u32),
+    step: u8,
+    cancel: &CancelToken,
+) -> Result<plan::PreparedStill, String> {
+    let pic = (a.picture.as_ref()).ok_or_else(|| format!("'{}' is not a picture", a.id))?;
+    let within = still_size((pic.width, pic.height), frame, step);
+    let file = cache.still_file(&a.fingerprint, within)?;
+    let size = match png_size(&file) {
+        Some(size) => {
+            cache::touch(&file);
+            size
+        }
+        None => {
+            let path = Path::new(&a.path);
+            let info = cinecut_media::still::prepare(backend?, path, Some(within), &file, cancel)
+                .map_err(|e| format!("cannot prepare the picture '{}': {e}", a.id))?;
+            (info.width, info.height)
+        }
+    };
+    Ok(plan::PreparedStill {
+        file,
+        size,
+        upright: (pic.width, pic.height),
+        alpha: pic.alpha,
+    })
+}
+
+/// A copy of a picture a render reads (D62): its path, its step, its asset, and what preparing
+/// it costs (`render::cost::estimate_still`; 0 when it is in the cache).
+type StillJob<'p> = (String, u8, &'p Asset, f64);
+
+/// `f` of every item of `items`, on at most `workers` threads, taking them in order. The first
+/// error in the order of `items` is the answer; after an error or a cancel no item is started.
+fn in_pool<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    cancel: &CancelToken,
+    f: impl Fn(&T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let mut done: Vec<Option<Result<R, String>>> = (0..items.len()).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let work = || {
+            let mut got = Vec::new();
+            while !failed.load(Ordering::Relaxed) && !cancel.is_cancelled() {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let r = f(item);
+                if r.is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
+                got.push((i, r));
+            }
+            got
+        };
+        let handles: Vec<_> = (0..workers.clamp(1, items.len().max(1)))
+            .map(|_| s.spawn(work))
+            .collect();
+        for h in handles {
+            match h.join() {
+                Ok(got) => {
+                    for (i, r) in got {
+                        done[i] = Some(r);
+                    }
+                }
+                Err(_) => failed.store(true, Ordering::Relaxed),
+            }
+        }
+    });
+    let mut out = Vec::with_capacity(items.len());
+    for r in done {
+        match r {
+            Some(Ok(v)) => out.push(v),
+            Some(Err(e)) => return Err(e),
+            None if cancel.is_cancelled() => {
+                return Err(cinecut_media::MediaError::Cancelled.to_string());
+            }
+            None => return Err("a preparation of pictures stopped".into()),
+        }
+    }
+    Ok(out)
+}
+
+/// Width and height of the PNG file at `path`, from its header; `None` when there is none.
+fn png_size(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[..8] != b"\x89PNG\r\n\x1a\n" || &head[12..16] != b"IHDR" {
+        return None;
+    }
+    let be = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    Some((be(16), be(20))).filter(|&(w, h)| w > 0 && h > 0)
 }
 
 /// Size of the preview part cache (`<cache>/parts`) above which the least recently used parts
@@ -422,6 +550,10 @@ impl Engine {
             }
             project_path = Some(path);
         }
+        let shelf = match &backend {
+            Some(b) => fx::Shelf::with_pictures(b.clone(), cache.clone()),
+            None => fx::Shelf::new(),
+        };
         let mut engine = Engine {
             fs: cfg.fs,
             cache,
@@ -442,7 +574,7 @@ impl Engine {
             part_cache_bytes: PART_CACHE_BYTES,
             preview_cache_bytes: PREVIEW_CACHE_BYTES,
             painted_part_bytes: cinecut_media::painted::MAX_PAINTED_BYTES,
-            shelf: fx::Shelf::new(),
+            shelf,
             compiled: fx::Compiled::default(),
             fx_lint: fx_lint::Answers::default(),
             entries: Default::default(),
@@ -602,7 +734,7 @@ impl Engine {
         a: &Asset,
         cancel: &CancelToken,
     ) -> Result<Option<Arc<Entries>>, String> {
-        if a.drawing.is_some() || !cinecut_media::entry::needed(&a.media.container) {
+        if !a.is_footage() || !cinecut_media::entry::needed(&a.media.container) {
             return Ok(None);
         }
         let known = (self.entries.lock().unwrap_or_else(|p| p.into_inner()))
@@ -643,7 +775,7 @@ impl Engine {
         a: &Asset,
         cancel: &CancelToken,
     ) -> Result<Option<Clock>, String> {
-        if a.drawing.is_some() || a.media.video.is_none() {
+        if !a.is_footage() || a.media.video.is_none() {
             return Ok(None);
         }
         let known = (self.clocks.lock().unwrap_or_else(|p| p.into_inner()))
@@ -689,6 +821,9 @@ impl Engine {
             let Some(a) = p.assets.values().find(|a| a.path == path) else {
                 continue;
             };
+            if a.is_picture() {
+                continue;
+            }
             if let Some(e) = self.entries_of(a, cancel)? {
                 plan.entries.insert(path.clone(), e);
             }
@@ -698,7 +833,112 @@ impl Engine {
                 plan.clocks.insert(path, c);
             }
         }
+        // Copies are prepared first in a call that reports them (`prepare_stills_first`); one
+        // made here is not reported, as it has no room in the call's progress.
+        let jobs = self.still_jobs(p, plan);
+        let quiet = cancel.reporting(cinecut_media::process::Progress::default());
+        let copies = self.prepare_stills(p, &jobs, &quiet)?;
+        for ((path, step, _, _), st) in jobs.iter().zip(copies) {
+            plan.stills.insert(plan::still_key(path, *step), st);
+        }
         Ok(())
+    }
+
+    /// The copies of pictures `plan` reads (`plan::still_uses`), in its order.
+    fn still_jobs<'p>(&self, p: &'p Project, plan: &plan::RenderPlan) -> Vec<StillJob<'p>> {
+        let frame = (p.settings.width, p.settings.height);
+        (plan.still_uses().into_iter())
+            .filter_map(|(path, step)| {
+                let a = (p.assets.values()).find(|a| a.path == path && a.is_picture())?;
+                let pic = a.picture.as_ref()?;
+                let within = still_size((pic.width, pic.height), frame, step);
+                let cached = (self.cache.still_file(&a.fingerprint, within).ok())
+                    .is_some_and(|f| png_size(&f).is_some());
+                let cost = match cached {
+                    true => 0.0,
+                    false => cinecut_media::render::cost::estimate_still(
+                        &pic.kind,
+                        (pic.width, pic.height),
+                    ),
+                };
+                Some((path.to_string(), step, a, cost))
+            })
+            .collect()
+    }
+
+    /// The copies of `jobs` (`still_jobs`), from the cache or prepared into it side by side
+    /// (`in_pool`), in their order. With a listener, those to prepare are the stage "preparing
+    /// pictures" of `cancel`'s progress, which moves with each finished copy by its cost (D64).
+    fn prepare_stills(
+        &self,
+        p: &Project,
+        jobs: &[StillJob],
+        cancel: &CancelToken,
+    ) -> Result<Vec<plan::PreparedStill>, String> {
+        let frame = (p.settings.width, p.settings.height);
+        let total: f64 = jobs.iter().map(|j| j.3).sum();
+        let progress = cancel.progress().named("preparing pictures");
+        if total > 0.0 {
+            progress.start();
+        }
+        let done = std::sync::Mutex::new(0.0);
+        let (cache, backend) = (&self.cache, self.need_backend());
+        let copies = in_pool(jobs, STILL_WORKERS, cancel, |(_, step, a, cost)| {
+            let copy = still_of(cache, backend.clone(), a, frame, *step, cancel)?;
+            if *cost > 0.0 {
+                let mut d = done.lock().unwrap_or_else(|p| p.into_inner());
+                *d += cost;
+                progress.at(*d / total);
+            }
+            Ok(copy)
+        })?;
+        if total > 0.0 {
+            cache.trim_stills(STILL_CACHE_BYTES);
+        }
+        Ok(copies)
+    }
+
+    /// Prepares the copies of pictures `plan` reads that are not in the cache, as the first step
+    /// of `cancel`'s progress, weighed against `rest`, what the rest of the call costs in the
+    /// unit of `render::cost` (D64). The token for the rest of the call; nothing to prepare,
+    /// nothing reported.
+    pub(crate) fn prepare_stills_first(
+        &self,
+        p: &Project,
+        plan: &plan::RenderPlan,
+        rest: f64,
+        cancel: &CancelToken,
+    ) -> Result<CancelToken, String> {
+        let jobs = self.still_jobs(p, plan);
+        let cost: f64 = jobs.iter().map(|j| j.3).sum();
+        if cost <= 0.0 {
+            return Ok(cancel.clone());
+        }
+        let steps = cancel
+            .progress()
+            .steps(&[("preparing pictures", cost), ("", rest)]);
+        self.prepare_stills(p, &jobs, &cancel.reporting(steps[0].clone()))?;
+        Ok(cancel.reporting(steps[1].clone()))
+    }
+
+    /// `prepare_stills_first` for a render of `range` of `p`, the rest of the call `times` the
+    /// render's estimate.
+    fn prepare_stills_for(
+        &self,
+        p: &Project,
+        range: Option<(i64, i64)>,
+        profile: Profile,
+        times: f64,
+        cancel: &CancelToken,
+    ) -> Result<CancelToken, String> {
+        match plan::plan(p, range) {
+            Ok(whole) => {
+                let rest = times * cinecut_media::render::cost::estimate_all(&whole, profile);
+                self.prepare_stills_first(p, &whole, rest, cancel)
+            }
+            // The render says what is wrong with it.
+            Err(_) => Ok(cancel.clone()),
+        }
     }
 
     /// Lint as eval shows it: flashes are judged only by `inspect q=lint` and exports.
@@ -1224,6 +1464,11 @@ impl Engine {
             1 => ", 1 drawing".into(),
             n => format!(", {n} drawings"),
         };
+        let drawings = match p.assets.values().filter(|a| a.is_picture()).count() {
+            0 => drawings,
+            1 => format!(" (1 picture){drawings}"),
+            n => format!(" ({n} pictures){drawings}"),
+        };
         format!(
             "'{}' {}x{} @{}fps{loud}: {} assets{drawings}, {} clips, {} timeline items ({}){}, {} annotations",
             p.name,
@@ -1334,11 +1579,21 @@ impl Engine {
         // be drawn does, before anything is written.
         let snapshot = Arc::clone(self.session.project());
         // Progress (D64): the check of flashes draws the painted frames once, as the render does.
-        let progress = cancel.progress().clone();
         let painted = snapshot.assets.values().any(|a| a.is_drawn())
             || snapshot.clips.values().any(|c| !c.fx.is_empty())
             || snapshot.transition_effects().next().is_some();
         let check = if painted { FLASH_CHECK } else { 0.0 };
+        // Pictures first: their copies, then flashes and the render share what is left.
+        let rest = match self.prepare_stills_for(&snapshot, range, profile, 1.0 + check, cancel) {
+            Ok(rest) => rest,
+            Err(e) => {
+                return Reply::err(format!(
+                    "ERR {e}\n(no file was written to {})",
+                    out.display()
+                ));
+            }
+        };
+        let progress = rest.progress().clone();
         let steps = progress.steps(&[("checking flashes", check), ("rendering", 1.0)]);
         if painted {
             steps[0].start();
@@ -1567,6 +1822,8 @@ impl Engine {
         let backend = self.need_backend()?.clone();
         let backend = &backend;
         let target = snapshot.settings.loudness;
+        // Pictures first (an export has prepared them before its check of flashes).
+        let cancel = &self.prepare_stills_for(&snapshot, range, profile, 1.0, cancel)?;
         let progress = cancel.progress().clone();
         // A run that runs out of threads or memory (many heavy inputs) is planned again with
         // half as many inputs per run.
@@ -1628,7 +1885,10 @@ impl Engine {
                 }
             }
             // Drawings and effects: their files loaded as they are now, before any FFmpeg run.
-            let painters = self.painters(&parts)?;
+            self.shelf.cancel_with(Some(cancel));
+            let painters = self.painters(&parts);
+            self.shelf.cancel_with(None);
+            let painters = painters?;
             match render::render_parts_painted(
                 backend,
                 &plan,
@@ -1738,7 +1998,8 @@ impl Engine {
     fn painters(&mut self, parts: &[plan::RenderPlan]) -> Result<fx::FxPainters, String> {
         let paints = parts.iter().flat_map(|p| p.paints());
         let prepared = self.shelf.prepare(&self.fs, &self.base_dir, paints)?;
-        Ok(fx::FxPainters::new(prepared))
+        let stills = parts.iter().flat_map(|p| p.stills.clone()).collect();
+        Ok(fx::FxPainters::new(prepared, stills))
     }
 
     /// Whether the loudness of `p`'s mix is kept (`mix_loudness` then measures nothing).
@@ -2263,7 +2524,13 @@ impl Engine {
             "\npath: {}\nfingerprint: {}",
             a.path, a.fingerprint
         ));
-        if let Some(v) = &a.media.video {
+        if let Some(p) = &a.picture {
+            t.push_str(&format!(
+                "\n{}: no length and no sound of its own; a clip of it lasts {}, trimmed any length",
+                picture_text(p),
+                cinecut_model::project::PICTURE_LENGTH
+            ));
+        } else if let Some(v) = &a.media.video {
             t.push_str(&format!(
                 "\nvideo: {} {}x{} (display {}x{}, rotation {}) {}fps{} pix={} color={}/{}/{}",
                 v.codec,
@@ -2531,6 +2798,60 @@ impl Engine {
         }
         let mut parts = Vec::new();
         let t0 = std::time::Instant::now();
+        if a.is_picture() {
+            // A picture is one shot that does not move: its brightness and sharpness are
+            // measured on it at 320 px, as the representative frames of footage are.
+            if self.cache.video(&a.fingerprint, "").is_none() {
+                let backend = self.need_backend()?;
+                cancel.progress().named("preparing pictures").start();
+                let s = cinecut_media::still::read(
+                    backend,
+                    Path::new(&a.path),
+                    Some((320, 320)),
+                    cancel,
+                )
+                .map_err(|e| e.to_string())?;
+                let img = cinecut_perception::Image::from_rgb(
+                    s.width,
+                    s.height,
+                    (s.rgba.as_chunks::<4>().0.iter())
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect(),
+                )
+                .ok_or("the picture could not be read")?;
+                let luma = (img.px.as_chunks::<3>().0.iter())
+                    .map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
+                    .sum::<f32>()
+                    / (img.w as f32 * img.h as f32).max(1.0);
+                let r = cinecut_perception::video::VideoAnalysis {
+                    version: cinecut_perception::video::ANALYSIS_VERSION,
+                    frames: 1,
+                    duration: a.media.duration,
+                    shots: vec![cinecut_perception::video::Shot {
+                        n: 1,
+                        start: Time::ZERO,
+                        end: a.media.duration,
+                        rep: Time::ZERO,
+                        motion: 0.0,
+                        luma,
+                        sharpness: cinecut_perception::video::sharpness(&img),
+                    }],
+                    black: Vec::new(),
+                    frozen: Vec::new(),
+                    gradual: Vec::new(),
+                };
+                self.cache.put_video(&a.fingerprint, "", &r)?;
+                parts.push("a picture: one shot".to_string());
+            }
+            return Ok(match parts.is_empty() {
+                true => "analysis: cached".into(),
+                false => format!(
+                    "analyzed in {} ms ({})",
+                    t0.elapsed().as_millis(),
+                    parts.join("; ")
+                ),
+            });
+        }
         // Progress: the picture and the sound by the time their decoding takes (measured, D64).
         let picture =
             a.media.video.is_some() && self.cache.video(&a.fingerprint, analysis_key(&a)).is_none();
@@ -3089,9 +3410,23 @@ pub(crate) fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) 
 pub(crate) fn no_audio(a: &cinecut_model::Asset) -> String {
     if a.is_drawn() {
         format!("'{}' is a drawing and has no sound", a.id)
+    } else if a.is_picture() {
+        format!("'{}' is a picture and has no sound", a.id)
     } else {
         format!("asset '{}' has no audio stream", a.id)
     }
+}
+
+/// What a picture is: `picture png 4032x3024 upright, transparent, Display P3`.
+pub fn picture_text(p: &cinecut_model::project::Picture) -> String {
+    let mut t = format!("picture {} {}x{} upright", p.kind, p.width, p.height);
+    if p.alpha {
+        t.push_str(", transparent");
+    }
+    if let Some(profile) = &p.profile {
+        t.push_str(&format!(", {profile}"));
+    }
+    t
 }
 
 /// At most `max` bytes of `s` (on a character boundary), with `…` when cut.
@@ -3107,6 +3442,14 @@ fn clipped(s: &str, max: usize) -> String {
 }
 
 pub fn asset_line(a: &cinecut_model::Asset) -> String {
+    if let Some(p) = &a.picture {
+        return format!(
+            "{}: {} | {} | no audio",
+            a.id,
+            a.file_name(),
+            picture_text(p)
+        );
+    }
     if let Some(d) = &a.drawing {
         let v = a
             .media
@@ -3214,6 +3557,26 @@ fn anchor_text(a: &cinecut_model::project::Anchor) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_keeps_the_order_and_answers_the_first_error() {
+        let items: Vec<u32> = (0..20).collect();
+        let cancel = CancelToken::new();
+        let all = in_pool(&items, 3, &cancel, |i| Ok(i * 2));
+        assert_eq!(all, Ok(items.iter().map(|i| i * 2).collect()));
+        let bad = in_pool(&items, 3, &cancel, |i| match i {
+            7 | 12 => Err(format!("bad {i}")),
+            _ => Ok(*i),
+        });
+        assert_eq!(bad, Err("bad 7".into()));
+        assert_eq!(in_pool(&[] as &[u32], 3, &cancel, |i| Ok(*i)), Ok(vec![]));
+        cancel.cancel();
+        let stopped = in_pool(&items, 3, &cancel, |i| Ok(*i));
+        assert_eq!(
+            stopped,
+            Err(cinecut_media::MediaError::Cancelled.to_string())
+        );
+    }
 
     #[test]
     fn render_runs_fit_the_machine() {

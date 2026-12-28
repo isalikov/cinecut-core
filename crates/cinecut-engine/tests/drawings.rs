@@ -72,6 +72,7 @@ fn film(dir: &Path) -> Project {
                 audio_streams: 0,
             },
             drawing: None,
+            picture: None,
         },
     );
     let image = dir.join("bg.png");
@@ -80,6 +81,7 @@ fn film(dir: &Path) -> Project {
         path: image.to_string_lossy().into_owned(),
         width: 4,
         height: 4,
+        prepared: false,
     };
     let drawing = Drawing {
         source: DrawingSource::Svg {

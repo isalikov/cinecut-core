@@ -9,7 +9,7 @@ Cinecut Core is a headless video editor driven through MCP (`eval`, `inspect`, `
 
 ## Loop
 
-1. `eval` → `a = load("clips/a.mp4")` for each file: video (mp4, mov, mkv, mts, mxf, …) or sound (wav, mp3, m4a, …); a picture (PNG, JPEG) goes into a drawing (Effects below). The reply lists size, fps, duration, audio.
+1. `eval` → `a = load("clips/a.mp4")` for each file: video (mp4, mov, mkv, mts, mxf, …) or sound (wav, mp3, m4a, …), or a picture (jpg, png, heic, webp, avif, tif): a photo is a clip like any other, upright, without sound, 5 s unless trimmed to any length (`photo | trim(0s, 3s)`). The reply lists size, fps, duration, audio.
 2. `watch` → `{"target":"a","mode":"shots"}` (one frame per detected shot; analyzes on first use), then `{"target":"a","from":"12s","to":"20s","n":12}` to narrow down, then `{"target":"a","mode":"frames","times":["13.4s","13.5s"]}` at a cut point. `{"mode":"audio"}` shows waveform, levels and silences.
 3. Write what you saw: `annotate(a, 12s, 15.5s, "subject enters", tags=["best"])`. Never claim to have seen what you did not watch.
 4. `eval` the edit: `c1 = a | trim(12.4s, 15s)` … `timeline(c1, gap(0.5s), c2)` with `"preview": true` to get a contact sheet of the rendered cut in the same call.
@@ -73,7 +73,7 @@ Draw in `w`, `h` units (the frame), text at least `h * 0.035`. Layers also take 
 
 When a brief asks for one of these:
 
-- Zoom (push-in, Ken Burns): `effect zoom(to=1.3) { picture | transform(scale=lerp(1, to, ease(p))) }`, then `c = a | trim(2s, 6s) | zoom()`; into a point of the frame: the `push` example of topic `effects`; a constant `scale` is a punch-in. A V1 clip's picture is zoomed or moved only this way (`transform()` on the clip itself works on V2..V9).
+- Zoom (push-in, Ken Burns): `effect zoom(to=1.3) { picture | transform(scale=lerp(1, to, ease(p))) }`, then `c = a | trim(2s, 6s) | zoom()`; into a point of the frame: the `push` example of topic `effects`; a constant `scale` is a punch-in. A V1 clip's picture is zoomed or moved only this way (`transform()` on the clip itself works on V2..V9). On a photo (`load("IMG_0042.heic") | trim(0s, 6s) | zoom()`) it shows the photo's own detail.
 - Vertical 9:16 from 16:9 footage: `project(size=(1080,1920))` letterboxes it; `effect fill_frame() { picture | transform(scale=3.16) }` on each clip fills the frame (`pos=(x, 0.5)` picks the part).
 - A logo or watermark over the whole film: `logo = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.85}" y="{h * 0.05}" width="{w * 0.1}" height="{h * 0.1}"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")`.
 - A face or a number plate blurred for a while: Cinecut does not find or follow faces, so watch the frames and give the place (moving: `keys()`):

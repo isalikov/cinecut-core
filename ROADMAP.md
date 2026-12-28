@@ -55,6 +55,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Freeze frames and speed ramps (`freeze()`, `speed(keys=)`: source-time keys, constant acceleration, sound stretched by Cinecut along the map, frame-exact ranges and splits) (P12.7)
 - ✅ Clips as effect parameters (split screen) and effects as transitions between V1 clips, with the frames and sound of a dissolve (P12.8)
 - ✅ The end of the film as a time that follows the cut (`end()`, also as the length of drawings), `min`/`max` of lists, the export's state told from the disk after a restart, renderer errors at their element (P12.9)
+- ✅ Pictures as clips: `load("photo.jpg")` of PNG, JPEG, HEIC/HEIF, AVIF, WebP and TIFF, upright and in sRGB, any length, on every track, in effects, transitions, `watch`, analysis and exports; a slow zoom over a photo shows its own detail (P14.0)
 
 ## Milestone 4 — Professional workflow ⬜
 - ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`)

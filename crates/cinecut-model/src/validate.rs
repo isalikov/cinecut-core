@@ -569,10 +569,30 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
             continue;
         }
-        let problems = [
-            ("BAD_SPEED", speed_keys_problem(c, &a.id, a.media.duration)),
-            ("BAD_FREEZE", freezes_problem(c, &a.id, a.media.duration)),
-        ];
+        // A picture has no time to play faster or to hold: its length is its source range.
+        let still = |what: &str| {
+            format!(
+                "'{}' is a picture: it has no time to {what}; trim gives its length",
+                a.id
+            )
+        };
+        let problems = if a.is_picture() {
+            [
+                (
+                    "BAD_SPEED",
+                    (!c.speed.is_one() || !c.speed_keys.is_empty()).then(|| still("speed up")),
+                ),
+                (
+                    "BAD_FREEZE",
+                    (!c.freezes.is_empty()).then(|| still("freeze")),
+                ),
+            ]
+        } else {
+            [
+                ("BAD_SPEED", speed_keys_problem(c, &a.id, a.media.duration)),
+                ("BAD_FREEZE", freezes_problem(c, &a.id, a.media.duration)),
+            ]
+        };
         let mut bad = false;
         for (code, msg) in problems {
             if let Some(msg) = msg {
@@ -614,7 +634,8 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             Some(p) => p.src_len_from(eff_out, half),
             None => c.speed.src(half),
         };
-        if eff_out > avail.saturating_add(slack) {
+        // A picture lasts as long as its range says.
+        if eff_out > avail.saturating_add(slack) && !a.is_picture() {
             out.push(Diagnostic::new(
                 Severity::Error,
                 "OUT_OF_RANGE",
@@ -854,10 +875,12 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     Severity::Error,
                     "NO_AUDIO_STREAM",
                     x.clip.clone(),
-                    if a.is_drawn() {
+                    if a.is_drawn() || a.is_picture() {
                         format!(
-                            "'{}' is a drawing and has no sound; {} needs audio",
-                            x.asset, x.track
+                            "'{}' is a {} and has no sound; {} needs audio",
+                            x.asset,
+                            if a.is_drawn() { "drawing" } else { "picture" },
+                            x.track
                         )
                     } else {
                         format!(
@@ -1135,9 +1158,9 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     );
                 }
                 // A drawing is made at the timeline's size and rate, without sound: nothing
-                // here would be news.
+                // here would be news. Nor is the silence of a picture.
                 if let Some(a) = p.assets.get(asset).filter(|a| !a.is_drawn()) {
-                    if a.media.audio.is_none() {
+                    if a.media.audio.is_none() && !a.is_picture() {
                         out.push(
                             Diagnostic::new(
                                 Severity::Info,
@@ -1589,6 +1612,7 @@ mod tests {
             path: format!("/m/{id}.mp4"),
             fingerprint: "x".into(),
             drawing: None,
+            picture: None,
             media: MediaInfo {
                 container: "mp4".into(),
                 duration: Time::from_secs(secs),

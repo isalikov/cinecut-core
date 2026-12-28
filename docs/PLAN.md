@@ -970,6 +970,17 @@ dropped (the owner, 2026-12-28: not needed).
     photo more than once per part; films without pictures keep their arguments. SKILL.md, topics,
     LANGUAGE.md, EFFECTS.md (Ken Burns with a loaded photo), the message of `load()` of a picture
     (048a34f) replaced.
+  - State (2026-12-28, D62): pictures as clips, rendering from a prepared copy, effects and keyed
+    overlays painted from the photo, `image()` of any picture (from a copy when its stored pixels
+    are not the picture), `watch`/`inspect`/analysis, OTIO/FCPXML/EDL, project format 4, the
+    reader (`cinecut_media::still`; `perception::{heif, exif, icc, photo}`: HEIC/AVIF of tiles
+    and alpha, the orientations, profiles, HDR, chroma siting as ColorSync), copies prepared first
+    as the progress stage `preparing pictures`, docs; tests `cinecut-engine/tests/stills.rs`
+    (turned and HEIC pictures through the whole engine, profiles in `image()`),
+    `cinecut-media/tests/still.rs` with the kept HEIC files, `cinecut-engine/tests/progress.rs`.
+    Measured: 24 photos of 24 MP, 84.5 s of 1080p, export in 27.6 s cold and 19.8 s warm, 98.5 s
+    cold with slow zooms (about 3 s preparing the copies). Left: the lab of files and the tests on
+    FFmpeg 6.1 and 8.0.
 - [ ] **P14.0b Ends with its client, more kinds of files.** Found by an application built on this engine
   (measured with 0.7.0): `notifications/cancelled` ends FFmpeg within 0.1 s, but when the client closes
   stdin a running export goes on to its end, and when the server is terminated or killed its FFmpeg goes

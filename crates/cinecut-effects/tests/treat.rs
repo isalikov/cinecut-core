@@ -389,6 +389,7 @@ fn footage(effects: &[(&str, &str)], frames: i64) -> Paint {
         look: None,
         crop: [0.0; 4],
         clips: Vec::new(),
+        placed: None,
     }
 }
 

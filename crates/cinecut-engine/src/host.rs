@@ -51,7 +51,12 @@ pub fn import_path(
     p: &Path,
     cancel: &CancelToken,
 ) -> Result<Asset, String> {
-    probe::check_extension(p).map_err(|e| e.to_string())?;
+    probe::check_extension(p).map_err(|e| {
+        format!(
+            "{e}, or of a picture ({})",
+            cinecut_media::still::STILL_EXTENSIONS.join(", ")
+        )
+    })?;
     if let Some((fingerprint, media)) = cache.probe_get(p) {
         return Ok(Asset {
             id: String::new(),
@@ -59,6 +64,7 @@ pub fn import_path(
             fingerprint,
             media,
             drawing: None,
+            picture: None,
         });
     }
     let backend = backend.ok_or_else(|| format!("cannot import media: {backend_err}"))?;
@@ -85,13 +91,61 @@ pub fn import_path(
         fingerprint,
         media,
         drawing: None,
+        picture: None,
     })
+}
+
+/// A picture file (`still::is_still`) at a path that already passed the filesystem policy: what
+/// it is (read from its headers, or kept from before while the file keeps its size and time) as
+/// an asset, at the default settings' rate (the language gives it the project's).
+pub fn import_picture(
+    backend: Option<&Backend>,
+    backend_err: &str,
+    cache: &Cache,
+    p: &Path,
+    cancel: &CancelToken,
+) -> Result<Asset, String> {
+    let settings = cinecut_model::project::Settings::default();
+    let path = p.to_string_lossy().into_owned();
+    if let Some((fingerprint, media)) = cache.probe_get(p)
+        && let Some(picture) = cache.picture(&fingerprint)
+    {
+        return Ok(Asset::picture(
+            path,
+            fingerprint,
+            media.size_bytes,
+            picture,
+            &settings,
+        ));
+    }
+    let backend = backend.ok_or_else(|| format!("cannot import a picture: {backend_err}"))?;
+    let info = cinecut_media::still::info(backend, p, cancel)
+        .map_err(|e| format!("cannot read the picture '{}': {e}", p.display()))?;
+    let fingerprint = probe::fingerprint(p).map_err(|e| e.to_string())?;
+    let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let picture = cinecut_model::project::Picture {
+        kind: info.codec,
+        width: info.width,
+        height: info.height,
+        alpha: info.alpha,
+        profile: info.profile,
+    };
+    let asset = Asset::picture(path, fingerprint, size_bytes, picture, &settings);
+    if let Some(pic) = &asset.picture {
+        // Kept for next time; without the cache it is read again.
+        let _ = cache.put_picture(&asset.fingerprint, pic);
+        cache.probe_put(p, &asset.fingerprint, &asset.media);
+    }
+    Ok(asset)
 }
 
 impl cinecut_lang::Host for EngineHost<'_> {
     fn import(&mut self, path: &str) -> Result<Asset, String> {
         let p = self.fs.input(self.base, path)?;
-        fx::refuse_picture(path)?;
+        fx::refuse_drawing(path)?;
+        if cinecut_media::still::is_still(&p) {
+            return import_picture(self.backend, self.backend_err, self.cache, &p, self.cancel);
+        }
         import_path(self.backend, self.backend_err, self.cache, &p, self.cancel)
     }
 
@@ -188,10 +242,13 @@ impl cinecut_lang::Host for EngineHost<'_> {
     }
 
     fn read_image(&mut self, path: &str) -> Result<ImageFile, String> {
-        fx::read_image(self.fs, self.base, path)
+        fx::read_picture(self.fs, self.base, path, self.backend, self.cancel)
     }
 
     fn check_frame(&mut self, bound: &Bound, at: Time) -> Result<(), FxError> {
-        self.shelf.check_frame(self.fs, self.base, bound, at)
+        self.shelf.cancel_with(Some(self.cancel));
+        let r = self.shelf.check_frame(self.fs, self.base, bound, at);
+        self.shelf.cancel_with(None);
+        r
     }
 }

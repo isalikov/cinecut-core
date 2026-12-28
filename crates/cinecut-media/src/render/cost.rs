@@ -32,6 +32,19 @@ const JOIN_SECOND: f64 = 0.004;
 const VERIFY: f64 = 0.05;
 /// Measuring the loudness of a file, per second of sound.
 const MEASURE: f64 = 0.0020;
+/// Preparing a copy of a picture (`still::prepare`, D62): per copy, and per megapixel of the
+/// picture read, by its kind (JPEG and PNG decoded here, HEIC and AVIF by FFmpeg's decoders and
+/// put together here, WebP and TIFF by FFmpeg). The copy's size hardly counts: a 24 MP photo
+/// took as long for a copy of 640, 3840 or 6000 pixels across (measured, 12 to 48 MP).
+const STILL: f64 = 0.05;
+const STILL_READ: [(&str, f64); 6] = [
+    ("jpeg", 0.0095),
+    ("png", 0.0185),
+    ("heic", 0.009),
+    ("avif", 0.0125),
+    ("webp", 0.019),
+    ("tiff", 0.019),
+];
 
 /// What rendering `parts` costs, in the unit of the steps (painted pictures left out): for
 /// the share of a render among the other steps of a call.
@@ -44,6 +57,22 @@ pub fn estimate(parts: &[RenderPlan], profile: Profile) -> f64 {
         .sum::<f64>()
         + join(parts.len(), frames, secs)
         + VERIFY
+}
+
+/// What rendering `plan` costs with its painted pictures, about (their megapixels from
+/// `painted::painted_bytes`): for the share of the steps before a render.
+pub fn estimate_all(plan: &RenderPlan, profile: Profile) -> f64 {
+    // Half of 1.5 bytes a pixel (4:2:0), as `painted_bytes` counts.
+    let painted = crate::painted::painted_bytes(plan, profile) as f64 / 0.75 / 1e6;
+    estimate(std::slice::from_ref(plan), profile) + painted * (PAINT + PAINTED_READ)
+}
+
+/// What preparing a copy of a picture of `kind` and `size` pixels costs (D62).
+pub fn estimate_still(kind: &str, (w, h): (u32, u32)) -> f64 {
+    let read = (STILL_READ.iter())
+        .find(|(k, _)| *k == kind)
+        .map_or(0.019, |(_, c)| *c);
+    STILL + f64::from(w) * f64::from(h) / 1e6 * read
 }
 
 /// What measuring the mix of `parts` costs (their sound runs).

@@ -295,7 +295,12 @@ pub(crate) fn jobs<'a>(
                     .unwrap_or(size);
                 let look = render::look_filter(paint.look.as_ref(), looks, false)?;
                 let cut = render::Cut::of(seg);
-                let decode = segment_decode(plan, cut, *src_in, path, picture, size, &look);
+                let decode = if picture.still > 0 {
+                    let st = render::still_of(plan, path, picture.still)?;
+                    still_segment_decode(plan, st, seg.frames, size, &look)
+                } else {
+                    segment_decode(plan, cut, *src_in, path, picture, size, &look)
+                };
                 // Decoded from the clip's start, `skip` being the segment's first clip frame.
                 let unseekable = paint.inputs.first().is_some_and(|p| p.seek == Seek::Start);
                 let graph = unseekable.then(|| Graph::Segment {
@@ -357,15 +362,23 @@ pub(crate) fn jobs<'a>(
                 MediaError::Unsupported(format!("overlay '{}' has an empty picture", o.clip))
             })?;
             let look = render::look_filter(paint.look.as_ref(), looks, true)?;
-            let args = overlay_decode(plan, o, skip, count, size, &r, &look);
             let inside = Rect {
                 x: r.x.max(0) as u32,
                 y: r.y.max(0) as u32,
                 w: r.w,
                 h: r.h,
             };
+            let args = if o.picture.still > 0 {
+                let st = render::still_of(plan, &o.path, o.picture.still)?;
+                still_decode(plan, st, r.crop, inside, count, size, &look, true)
+            } else {
+                raw_out(
+                    head(overlay_decode(plan, o, skip, count, size, &r, &look)),
+                    true,
+                )
+            };
             let graph = (o.seek == Seek::Start).then_some(Graph::Overlay { plan, o, r, look });
-            (Some(raw_out(head(args), true)), inside, graph)
+            (Some(args), inside, graph)
         };
         let mut streams = Vec::new();
         if let Some(decode) = decode {
@@ -440,7 +453,20 @@ fn shown_streams<'a>(
             MediaError::Unsupported(format!("clip '{}' has no footage", shown.paint.clip))
         })?;
         let look = render::look_filter(shown.paint.look.as_ref(), looks, false)?;
-        let (decode, dropped) = shown_decode(plan, &shown, first, first + count, size, &look);
+        let (decode, dropped) = if input.picture.still > 0 {
+            // Every frame of a picture is the same: as many as the paint's.
+            let st = render::still_of(plan, &input.path, input.picture.still)?;
+            let args = match shown.paint.picture_rect(size) {
+                Some(r) if shown.paint.crop != [0.0; 4] => {
+                    let at = shown_inside(shown.paint, size);
+                    still_decode(plan, st, r.crop, at, count, size, &look, false)
+                }
+                _ => still_segment_decode(plan, st, count, size, &look),
+            };
+            (args, 0)
+        } else {
+            shown_decode(plan, &shown, first, first + count, size, &look)
+        };
         let from = shown.start.saturating_add(first).min(shown.last).max(0);
         let graph = (input.seek == Seek::Start).then(|| Graph::Shown {
             plan,
@@ -574,6 +600,57 @@ fn segment_decode(
     let chain = render::segment_picture(0, plan, cut, picture, lead, size, look);
     args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
     raw_out(head(args), false)
+}
+
+/// A picture on V1 as its picture before effects: fitted into the frame as V1 fits footage,
+/// `count` frames of it.
+fn still_segment_decode(
+    plan: &RenderPlan,
+    st: &cinecut_model::plan::PreparedStill,
+    count: i64,
+    size: (u32, u32),
+    look: &str,
+) -> Vec<OsString> {
+    let mut args = render::still_input(st);
+    let chain = render::still_segment_picture(0, plan, st, count, size, look);
+    args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
+    raw_out(head(args), false)
+}
+
+/// A picture as an overlay's or a shown clip's picture before effects: cropped (`crop`, in pixels
+/// of its upright size) and scaled to `r`, converted and graded once, placed in a frame of `size`
+/// (transparent around it with `alpha`, else black), `count` frames of it.
+#[allow(clippy::too_many_arguments)]
+fn still_decode(
+    plan: &RenderPlan,
+    st: &cinecut_model::plan::PreparedStill,
+    crop: (u32, u32, u32, u32),
+    r: Rect,
+    count: i64,
+    (w, h): (u32, u32),
+    look: &str,
+    alpha: bool,
+) -> Vec<OsString> {
+    let (px, py, pw, ph) = render::still_crop(crop, st.upright, st.size);
+    let mut args = render::still_input(st);
+    args.extend([
+        "-filter_complex".into(),
+        format!(
+            "[0:v:0]crop={pw}:{ph}:{px}:{py},{}{},{look}setsar=1,format={},{SDR709},pad={w}:{h}:{}:{}:color=black{},{}[p]",
+            match st.alpha && !alpha {
+                true => render::still_over_black(0, (pw, ph)),
+                false => String::new(),
+            },
+            render::still_scale(alpha, (r.w.max(2), r.h.max(2))),
+            pix_fmt(alpha),
+            r.x,
+            r.y,
+            if alpha { "@0" } else { "" },
+            render::still_loop(plan, count),
+        )
+        .into(),
+    ]);
+    raw_out(head(args), alpha)
 }
 
 fn full((w, h): (u32, u32)) -> Rect {

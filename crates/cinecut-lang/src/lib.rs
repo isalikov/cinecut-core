@@ -58,7 +58,7 @@ pub fn parse_time(text: &str, fps: cinecut_model::Rate) -> Result<cinecut_model:
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut-core spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
-a = load("a.mp4")   import (read-only)
+a = load("a.mp4"|"b.jpg")   import (read-only)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
@@ -88,7 +88,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "titles" | "title" | "text" => TOPIC_TITLES,
         "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
         "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
-        "editing" | "edit" | "split" => TOPIC_EDITING,
+        "editing" | "edit" | "split" | "picture" | "pictures" | "photo" => TOPIC_EDITING,
         "color" | "colour" | "grade" | "lut" | "hdr" => TOPIC_COLOR,
         "effects" | "effect" | "draw" | "drawing" | "drawings" | "fx" => TOPIC_EFFECTS,
         _ => return None,
@@ -169,6 +169,7 @@ A picture in a rounded frame over its blurred copy, and a slow zoom into the poi
     picture | transform(scale=s, pos=(x + (0.5 - x) * s, y + (0.5 - y) * s))
   }
   framed = talk | trim(6s, 8s) | inset() | push(x=0.7, y=0.4)
+On a picture (photo = load("photo.jpg"); photo | trim(0s, 6s) | push(to=1.5)) the first effect's picture | transform(...) layers are drawn from the photo itself, kept at least twice the size that covers the frame: a slow zoom shows the photo's own detail and moves without steps.
 Clips in effects (split screen): a parameter used as a layer takes a clip (a named clip, or asset | trim(...); no default), shown as it would look alone (speed, fit, look, crop, its own effects). Frame k of the effect shows its frame k (split keeps that clock); after its end its last frame holds. An effect showing clips but not picture is a clip of its own (dur= defaults to its shortest clip). At most 4 clips per effect, 8 per clip in all, 3 levels deep; each is decoded while drawn. del of a clip takes the effects showing it off.
   cam = load("cam.mp4")
   effect side_by_side(right, gap=0.01) {
@@ -186,7 +187,7 @@ Transitions: an effect that shows from (the end of the clip before) and to (the 
 Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b), mod(a, b) (no %; the sign of b: mod(-1, 3) = 2), lists [...] of any values, lists too (item(item(rows, 1), 0); == compares them; min, max and join take lists of plain values).
 Functions: min max (of numbers, or of one list) abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) (positions from 0, negative from the end) range(n) range(a, b) (whole numbers a, a+1 … b-1, below zero too: range(-2, 2) is [-2, -1, 0, 1]); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame (text_width of a text with line breaks is its widest line: text_width(join(wrap(…), "\n"), size) is the width of a wrapped text); mix(color, color, k).
 Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces. Loops nest, each with names of its own ({for row in rows}{for x in row}…{end}{end}); inside a loop no other value can be named: write the expression where it is needed.
-SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (PNG, JPEG); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
+SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (the files load() takes as pictures); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
 Not possible: keying (chroma key, green screen), stabilizing, tracking motion or faces (watch the frames, then give positions; keys() moves them over time).
 Packs: import("packs/x.cine") reads effect definitions and comments, nothing else; imports do not nest. Paths in a pack (and its SVG files) are relative to the pack, in a script to the project folder.
   # packs/lower.cine
@@ -327,11 +328,12 @@ From "caption this line" to a correct caption (a transcript is one run of a mode
 6. inspect(q="lint"): SUBTITLE_UNCONFIRMED names words that a check does not confirm (correct the text; re-checking another range does not clear it, except for a word at the edge of the checked range, which a wider one decides), SUBTITLE_UNCHECKED gives the next call for transcript cues. The line "subtitles: 1 of 1 cues compared with speech checks, all words confirmed" says what was compared; no such line, no comparison. Words you left out are not reported. Titles are not compared: check them against step 2 yourself.
 Correct transcript cues as a file: export(kind="subtitles", out="fixed.srt"), fix the text, subtitles("fixed.srt") with the same options. They no longer follow the cut, so do it when the cut is final."##;
 
-const TOPIC_OVERLAYS: &str = r#"Overlay video tracks V2..V9: clips drawn over V1 (cutaways, picture in picture, logos and watermarks: a PNG or JPEG is a drawing, draw() with image(), topic effects); higher tracks draw on top, titles and subtitles above all.
+const TOPIC_OVERLAYS: &str = r#"Overlay video tracks V2..V9: clips drawn over V1 (cutaways, picture in picture, photos, logos and watermarks: place(load("logo.png") | trim(0s, 10s) | transform(scale=0.1, pos=(0.9, 0.1)), at=0s), transparent where the file is); higher tracks draw on top, titles and subtitles above all.
 pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)    V2 by default; track="V3" for another layer
 cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the frame like V1; V1 shows where it does not cover
 - at: timeline time, rounded to a frame; the item lasts the clip's frame count. Positioned, not magnetic: V1 edits never move it.
 - transform(scale=, pos=, opacity=, crop=) sets the picture: crop=(left, top, right, bottom) cuts fractions of the source first; the rest is fitted into the frame keeping its aspect ratio, times scale (1 = fitted); pos=(x, y) is its centre as fractions of the frame (default (0.5, 0.5)); opacity 0..1. Sizes and positions round to even pixels per render, so previews and exports match. Unspecified values keep the clip's current ones; transform() with no arguments removes it. V1 clips cannot have one (BAD_TRANSFORM): a V1 clip's picture is zoomed or moved by an effect (topic effects).
+- A picture (load("photo.jpg")) with keys on scale= or pos= is placed exactly, not rounded to pixels, so a slow move over a photo is smooth.
 - Keyframes: scale=, pos=, opacity= also take a list of (time, value) pairs, e.g. transform(scale=[(0s, 0.2), (1s, 0.6)], pos=[(0s, (0.25, 0.5)), (1s, (0.75, 0.5))], opacity=[(0s, 0), (0.5s, 1)]): times from the clip's start, linear between keys unless eased (per key: (1s, 0.6, "ease"), or transform(..., ease="ease_out")), held outside; a plain value drops that property's keys. Sizes and positions are even-rounded per frame like static ones. BAD_KEYS for times that do not increase from 0, values out of range, or picture keys on V1; OVERLAY_OUTSIDE_FRAME is checked at every key time.
 - fade_in/fade_out on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
 - Sound: the clip's source audio is mixed like V1 audio (volume/fades apply); | mute silences it.
@@ -342,6 +344,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 const TOPIC_EDITING: &str = r#"Editing operations
 split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change, also inside a ramp or a freeze (c_a keeps its share of the hold; a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
+Pictures: photo = load("IMG_0042.heic") (png jpg jpeg heic heif avif webp tif tiff) is a picture: no length and no sound of its own, shown upright as the camera held it; photo | trim(0s, 3s) is a clip of any length (5 s untrimmed), used like any other on V1 and V2..V9, with transitions, grade, lut, fades and effects (a slow zoom over a photo: topic effects, zoom). speed(), freeze() and slip() are errors (it does not move); split, trim_in/trim_out and roll work. watch shows its one frame; a transparent picture is transparent on V2..V9 and over black on V1.
 Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1); end() is the end of V1, so at=end()-2s stays 2 s before the film's end. dur= of a drawing (draw(), an effect clip) follows them too (topic effects). Anywhere else they are times fixed when computed (marker(end(), "x") stays). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
 Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):
 c = c | trim_in(+0.5s)   start 0.5 s later (negative: earlier); V1 is magnetic, so everything after it moves (ripple). Keyframes stay with the material.

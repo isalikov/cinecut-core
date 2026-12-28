@@ -222,6 +222,19 @@ pub(crate) struct Lead {
     pub exact: Option<i64>,
 }
 
+impl Lead {
+    /// An input read from its start as it is (a painted picture, a picture's prepared copy).
+    pub(crate) fn none() -> Lead {
+        Lead {
+            off: Time::ZERO,
+            cut: 0,
+            video: Shift::None,
+            audio: Shift::None,
+            exact: None,
+        }
+    }
+}
+
 /// How much later than the seek point of a graph whose frame 0 shows source time `at` its input
 /// may be sought to read its frames from source time `first` on (D56): a whole number of
 /// milliseconds that leaves a second before `first` (the frame shown at `first` lies at most a
@@ -891,6 +904,108 @@ pub(crate) fn overlay_input(
     (args, Lead { cut, ..lead })
 }
 
+/// The prepared copy of the picture at `path` at `step` (`RenderPlan::stills`).
+pub(crate) fn still_of<'p>(
+    plan: &'p RenderPlan,
+    path: &str,
+    step: u8,
+) -> Result<&'p cinecut_model::plan::PreparedStill, MediaError> {
+    let key = cinecut_model::plan::still_key(path, step);
+    plan.stills.get(&key).ok_or_else(|| {
+        MediaError::Unsupported(format!(
+            "the picture '{path}' was not prepared for rendering"
+        ))
+    })
+}
+
+/// The input of a picture's prepared copy, read whole: its one frame is decoded once per run
+/// and repeated by the graph (`still_loop`), never decoded per frame.
+pub(crate) fn still_input(still: &cinecut_model::plan::PreparedStill) -> Vec<OsString> {
+    vec![
+        "-protocol_whitelist".into(),
+        "file".into(),
+        "-i".into(),
+        Backend::input(&still.file),
+    ]
+}
+
+/// A picture's one frame, once converted, as `n` frames on the timeline's clock (`fps` gives the
+/// stream that rate, which a raw output keeps; the picture's own is 25).
+pub(crate) fn still_loop(plan: &RenderPlan, n: i64) -> String {
+    format!(
+        "loop=loop=-1:size=1,{},fps={}/{},trim=end_frame={n}",
+        painted::clock(plan),
+        plan.fps.num,
+        plan.fps.den
+    )
+}
+
+/// The filters that turn a picture's sRGB values into BT.709 limited range while `scale` brings
+/// it to `w`x`h` (`yuva420p` keeps its transparency). The values of the picture are taken as
+/// BT.709 values, as drawings take them (D46).
+pub(crate) fn still_scale(alpha: bool, (w, h): (u32, u32)) -> String {
+    format!(
+        "scale={w}:{h}:flags=bicubic:out_color_matrix=bt709:out_range=tv,format={}",
+        if alpha { "yuva420p" } else { "yuv420p" }
+    )
+}
+
+/// A transparent picture of `size` laid over black (in RGB, exactly as premultiplying it), for a
+/// result without transparency; `k` names its labels. `premultiply` would do the same, but
+/// FFmpeg 8 and later then take the frames for premultiplied and lay pictures over them 16
+/// levels too dark.
+pub(crate) fn still_over_black(k: usize, (w, h): (u32, u32)) -> String {
+    format!(
+        "format=rgba[sb{k}];color=c=black:s={w}x{h},format=rgba[sk{k}];[sk{k}][sb{k}]overlay=format=rgb:shortest=1,"
+    )
+}
+
+/// The crop `(x, y, w, h)` in pixels of a picture of upright size `src`, in pixels of its prepared
+/// copy of size `prepared`: the same part of it, at least a pixel.
+pub(crate) fn still_crop(
+    (x, y, w, h): (u32, u32, u32, u32),
+    src: (u32, u32),
+    prepared: (u32, u32),
+) -> (u32, u32, u32, u32) {
+    let map = |v: u32, from: u32, to: u32| -> u32 {
+        if from == 0 {
+            return v;
+        }
+        ((u64::from(v) * u64::from(to) + u64::from(from) / 2) / u64::from(from)) as u32
+    };
+    let (px, py) = (
+        map(x, src.0, prepared.0).min(prepared.0 - 1),
+        map(y, src.1, prepared.1).min(prepared.1 - 1),
+    );
+    let pw = map(w, src.0, prepared.0).clamp(1, prepared.0 - px);
+    let ph = map(h, src.1, prepared.1).clamp(1, prepared.1 - py);
+    (px, py, pw, ph)
+}
+
+/// A picture on V1 from input `k`: fitted into the frame as V1 fits footage (`painted::fitted`
+/// of its upright size `src`), converted and graded once, then `n` frames of it.
+pub(crate) fn still_segment_picture(
+    k: usize,
+    plan: &RenderPlan,
+    still: &cinecut_model::plan::PreparedStill,
+    n: i64,
+    (w, h): (u32, u32),
+    look: &str,
+) -> String {
+    let r = painted::fitted(still.upright, (w, h));
+    let black = match still.alpha {
+        true => still_over_black(k, still.size),
+        false => String::new(),
+    };
+    format!(
+        "[{k}:v:0]{black}{},pad={w}:{h}:{}:{}:color=black,{look}setsar=1,format=yuv420p,{SDR709},{}",
+        still_scale(false, (r.w.max(2), r.h.max(2))),
+        r.x,
+        r.y,
+        still_loop(plan, n)
+    )
+}
+
 /// The input of a painted picture (an intermediate file).
 fn painted_input(file: &Path) -> Vec<OsString> {
     vec![
@@ -994,7 +1109,16 @@ fn build(
                     kept: Cut::of(seg).kept && !sound,
                     ..Cut::of(seg)
                 };
-                let (k, lead) = if need {
+                // A picture's prepared copy, read whole (it has no sound).
+                let still = match (picture.still > 0 && video && painted.is_none(), need) {
+                    (true, true) => Some(still_of(plan, path, picture.still)?),
+                    _ => None,
+                };
+                let (k, lead) = if let Some(st) = still {
+                    args.extend(still_input(st));
+                    input += 1;
+                    (input - 1, Lead::none())
+                } else if need {
                     // The streams of the input that the graph takes: FFmpeg counts timestamps
                     // from where they start.
                     let streams: Vec<Stream> = [
@@ -1034,7 +1158,10 @@ fn build(
                         input += 1;
                         painted::segment_chain(input - 1, plan, seg, &look)
                     }
-                    None => segment_picture(k, plan, cut, picture, lead, (w, h), &look),
+                    None => match still {
+                        Some(st) => still_segment_picture(k, plan, st, n, (w, h), &look),
+                        None => segment_picture(k, plan, cut, picture, lead, (w, h), &look),
+                    },
                 };
                 let a = if let Some(file) = stretched {
                     args.extend(stretched::input(file));
@@ -1361,18 +1488,20 @@ fn build(
         };
         let skip = graph_skip(o);
         let needed = o.head - skip + o.frames;
-        let lead = match painted {
-            Some(file) => {
+        let still = match painted {
+            None if o.picture.still > 0 => Some(still_of(plan, &o.path, o.picture.still)?),
+            _ => None,
+        };
+        let lead = match (painted, still) {
+            (Some(file), _) => {
                 args.extend(painted_input(file));
-                Lead {
-                    off: Time::ZERO,
-                    cut: 0,
-                    video: Shift::None,
-                    audio: Shift::None,
-                    exact: None,
-                }
+                Lead::none()
             }
-            None => {
+            (None, Some(st)) => {
+                args.extend(still_input(st));
+                Lead::none()
+            }
+            (None, None) => {
                 let (a, lead) = overlay_input(plan, o, skip, needed);
                 args.extend(a);
                 lead
@@ -1444,6 +1573,25 @@ fn build(
             (format!("{fit}{colours}"), String::new(), String::new())
         };
         let mut c = match painted {
+            // A picture: cropped and converted once; scaled once too, unless keys change its
+            // size, which they do on each of its frames.
+            None if let Some(st) = still => {
+                let (px, py, pw, ph) = still_crop((cx, cy, cw, ch), st.upright, st.size);
+                let crop = format!("[{k}:v:0]crop={pw}:{ph}:{px}:{py},");
+                if o.keys.scale.is_empty() {
+                    format!(
+                        "{crop}{},{look}setsar=1,format=yuva420p,{SDR709},{}",
+                        still_scale(true, (r.w, r.h)),
+                        still_loop(plan, needed)
+                    )
+                } else {
+                    format!(
+                        "{crop}{},{look}setsar=1,format=yuva420p,{SDR709},{},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,{SDR709}",
+                        still_scale(true, (pw, ph)),
+                        still_loop(plan, needed)
+                    )
+                }
+            }
             None => format!(
                 "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{before}{early}{scale}:flags=bicubic{conv},{after}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
                 timed(plan, o.speed, o.pace.as_deref(), lead),
@@ -2906,6 +3054,7 @@ mod tests {
             content_id: "x".into(),
             entries: Default::default(),
             clocks: Default::default(),
+            stills: Default::default(),
         }
     }
 

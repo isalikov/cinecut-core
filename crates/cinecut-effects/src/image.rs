@@ -88,6 +88,26 @@ pub(crate) fn prepare(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(stored_png(w, h, channels, &px))
 }
 
+/// A picture file prepared for a clip (an 8-bit PNG, upright, at the size the clip can show) as a
+/// canvas: premultiplied RGBA at its own size.
+pub fn still_canvas(data: &[u8]) -> Result<crate::Canvas, String> {
+    if !data.starts_with(&PNG_SIGNATURE) || data.len() < 24 || &data[12..16] != b"IHDR" {
+        return Err("a prepared picture is not a PNG file".into());
+    }
+    let be = |i: usize| u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    let (w, h) = (be(16), be(20));
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > limits::STILL_PIXELS {
+        return Err(format!("a prepared picture of {w}x{h} pixels"));
+    }
+    let mut px = decode_png(data)?;
+    for p in px.as_chunks_mut::<4>().0 {
+        if p[3] < 255 {
+            *p = crate::paint::premultiply(*p);
+        }
+    }
+    Ok(crate::Canvas { w, h, px })
+}
+
 /// Straight RGBA, as `tiny_skia::Pixmap::decode_png` sees the file before it premultiplies.
 fn decode_png(data: &[u8]) -> Result<Vec<u8>, String> {
     let bad = |e: png::DecodingError| format!("a damaged or unsupported PNG file: {e}");

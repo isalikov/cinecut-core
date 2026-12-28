@@ -171,7 +171,7 @@ punch = talk | trim(5s, 7s) | zoom_to(x=0.7, y=0.35, to=1.6, moving=false)
 timeline(wide, closer, punch)
 ```
 
-The point `(x, y)`, in fractions of the frame, stays where it is while the picture grows around it, so the frame never shows the picture's edge. With `moving=false` the clip is close from its first frame: cut to it from a wide clip of the same shot for a punch-in. A Ken Burns move over a photo is the same effect on a drawing of the photo: `photo = draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice"/></svg>""", dur=5s, img=image("photo.jpg")) | zoom_to(x=0.3, y=0.4)`.
+The point `(x, y)`, in fractions of the frame, stays where it is while the picture grows around it, so the frame never shows the picture's edge. With `moving=false` the clip is close from its first frame: cut to it from a wide clip of the same shot for a punch-in. A Ken Burns move over a photo is the same effect on a clip of the photo: `photo = load("IMG_0042.heic") | trim(0s, 6s) | zoom_to(x=0.3, y=0.4, to=1.4)`. The first effect on a clip of a picture draws `picture | transform(…)` from the photo itself, kept at least twice the size that covers the frame, not from the picture fitted into the frame: the zoom shows the photo's own detail, and it moves without steps (measured: a disc in a 640x360 photo zoomed from 1 to 1.25 over 60 frames of a 320x180 film moves 0.2765 px a frame, never more than 0.03 px from a smooth move; fitted first, 1-pixel stripes at a zoom of 2 lose their contrast, from above 80 levels to below 10).
 
 ### A glitch from shifted copies
 
@@ -236,7 +236,7 @@ timeline(one, two)
 mark = place(draw("""<svg viewBox="0 0 {w} {h}"><image href="{img}" x="{w * 0.86}" y="{h * 0.06}" width="{w * 0.08}" height="{h * 0.08}" opacity="0.8"/></svg>""", dur=end(), img=image("logo.png")), at=0s, track="V3")
 ```
 
-`load()` takes footage and sound, not pictures: a drawing shows a PNG or JPEG file, here in the top right corner for the whole film (a watermark).
+A drawing shows a picture file, here in the top right corner for the whole film (a watermark), as long as the film whatever its length (`dur=end()`). A loaded picture does it too, for a length given: `place(load("logo.png") | trim(0s, 20s) | transform(scale=0.08, pos=(0.9, 0.1), opacity=0.8), at=0s, track="V3")`.
 
 ### Two cameras side by side
 

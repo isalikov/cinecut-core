@@ -60,6 +60,7 @@ fn asset(id: &str, picture: Option<(Rate, bool)>, sample_rate: u32) -> Asset {
         path: format!("/m/{id}.mov"),
         fingerprint: id.into(),
         drawing: None,
+        picture: None,
         media: MediaInfo {
             container: "mov,mp4,m4a,3gp,3g2,mj2".into(),
             duration: long,

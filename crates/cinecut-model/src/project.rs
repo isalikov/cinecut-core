@@ -26,6 +26,10 @@
 //! Two pictures: an effect may show other clips, given by name as arguments (`FxValue::Clip`: a
 //! split screen), and a transition may be drawn by an effect (`Item::Transition::effect`, which
 //! shows `from` and `to`). A project with either is version 3 too.
+//!
+//! Pictures (`Asset::picture`): a photo or a logo loaded as a source. It has no length of its
+//! own: a clip of it lasts as long as its source range says, [`PICTURE_LENGTH`] when nothing
+//! trims it. A project with a picture is version 4, which 0.7.0 refuses.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::pace::{Freeze, Pace, SpeedKey};
@@ -37,8 +41,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// The newest format version this build reads and writes. Version 1 is a project without
 /// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
-/// version 3 has a clip with speed keys or freezes.
-pub const PROJECT_VERSION: u32 = 3;
+/// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture.
+pub const PROJECT_VERSION: u32 = 4;
+
+/// The length of a clip of a picture that nothing trims: the asset's `media.duration`. A picture
+/// has no length of its own; 5 s is about as long as a photo holds the eye in a slideshow.
+pub const PICTURE_LENGTH: Time = Time(5 * FLICKS);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -165,6 +173,31 @@ pub struct Asset {
     /// its `media` a silent picture of the project's size and rate (`drawn_media`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<Drawing>>,
+    /// A picture file (omitted for footage): what it is, upright. Its `media` is a silent
+    /// picture at the project's rate (`picture_media`) whose length, [`PICTURE_LENGTH`], is only
+    /// what a clip of it lasts when nothing trims it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+}
+
+/// A picture file as it is shown: upright (its stored orientation applied), in sRGB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    /// png, jpeg, heic, avif, webp or tiff.
+    pub kind: String,
+    /// Upright size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// It has transparency (kept on overlays and in effects, over black on V1).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alpha: bool,
+    /// The name of its colour profile when it is not sRGB (converted to sRGB when read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -244,6 +277,34 @@ impl Asset {
         self.drawing.is_some()
     }
 
+    /// True for a picture file (a photo, a logo).
+    pub fn is_picture(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    /// True for footage: a file of video or sound, neither drawn nor a picture.
+    pub fn is_footage(&self) -> bool {
+        self.drawing.is_none() && self.picture.is_none()
+    }
+
+    /// A picture file at `path` (canonical), of `size_bytes`.
+    pub fn picture(
+        path: impl Into<String>,
+        fingerprint: impl Into<String>,
+        size_bytes: u64,
+        picture: Picture,
+        settings: &Settings,
+    ) -> Asset {
+        Asset {
+            id: String::new(),
+            path: path.into(),
+            fingerprint: fingerprint.into(),
+            media: picture_media(settings, &picture, size_bytes),
+            drawing: None,
+            picture: Some(picture),
+        }
+    }
+
     /// A drawn source of length `dur`. Its fingerprint is a hash of the drawing and its length,
     /// so caches tell drawings apart; its size and rate follow the settings (`settle_drawings`).
     pub fn drawn(id: impl Into<String>, drawing: Drawing, dur: Time, settings: &Settings) -> Asset {
@@ -254,7 +315,40 @@ impl Asset {
             fingerprint: format!("drawing-{:016x}", fnv1a64(&text)),
             media: drawn_media(settings, dur),
             drawing: Some(Box::new(drawing)),
+            picture: None,
         }
+    }
+}
+
+/// What a picture is as a source: one silent frame of its upright size, sRGB, at the project's
+/// rate (so nothing converts its rate), [`PICTURE_LENGTH`] long.
+pub fn picture_media(settings: &Settings, p: &Picture, size_bytes: u64) -> MediaInfo {
+    let tag = |s: &str| Some(s.to_string());
+    MediaInfo {
+        container: p.kind.clone(),
+        duration: PICTURE_LENGTH,
+        start: Time::ZERO,
+        size_bytes,
+        bit_rate: None,
+        video: Some(VideoInfo {
+            codec: p.kind.clone(),
+            width: p.width,
+            height: p.height,
+            display_width: p.width,
+            display_height: p.height,
+            rotation: 0,
+            rate: settings.fps,
+            vfr: false,
+            duration: None,
+            frames: Some(1),
+            pix_fmt: tag(if p.alpha { "rgba" } else { "rgb24" }),
+            color_space: tag("gbr"),
+            color_transfer: tag("iec61966-2-1"),
+            color_primaries: tag("bt709"),
+            color_range: tag("pc"),
+        }),
+        audio: None,
+        audio_streams: 0,
     }
 }
 
@@ -1527,8 +1621,9 @@ impl Project {
     }
 
     /// Remove drawn assets that no clip uses, and give the others the size, rate and frame
-    /// count of the settings, which a script may change after drawing. Run after every edit
-    /// that may make or drop drawings, like `follow_anchors`. Also sets `version`.
+    /// count of the settings, which a script may change after drawing (pictures their rate).
+    /// Run after every edit that may make or drop drawings, like `follow_anchors`. Also sets
+    /// `version`.
     pub fn settle_drawings(&mut self) {
         let used: BTreeSet<&str> = self.clips.values().map(|c| c.asset.as_str()).collect();
         let unused: Vec<String> = (self.assets.iter())
@@ -1539,8 +1634,12 @@ impl Project {
             self.assets.remove(&id);
         }
         let s = &self.settings;
-        for a in self.assets.values_mut().filter(|a| a.is_drawn()) {
-            a.media = drawn_media(s, a.media.duration);
+        for a in self.assets.values_mut() {
+            if a.is_drawn() {
+                a.media = drawn_media(s, a.media.duration);
+            } else if let Some(p) = &a.picture {
+                a.media = picture_media(s, p, a.media.size_bytes);
+            }
         }
         self.version = self.format_version();
     }
@@ -1695,10 +1794,14 @@ impl Project {
         Some((v.display_width, v.display_height))
     }
 
-    /// The format version the project is written with: 3 when a clip has speed keys or freezes,
-    /// or an effect shows other clips or draws a transition; 2 when it has a drawing or an effect,
-    /// otherwise 1, so files without them stay byte for byte what 0.5.0 and 0.6.0 wrote.
+    /// The format version the project is written with: 4 when it has a picture; 3 when a clip
+    /// has speed keys or freezes, or an effect shows other clips or draws a transition; 2 when it
+    /// has a drawing or an effect, otherwise 1, so files without them stay byte for byte what
+    /// 0.5.0, 0.6.0 and 0.7.0 wrote.
     pub fn format_version(&self) -> u32 {
+        if self.assets.values().any(Asset::is_picture) {
+            return 4;
+        }
         if self.clips.values().any(Clip::is_paced) || self.has_two_pictures() {
             return 3;
         }
@@ -2228,7 +2331,7 @@ impl Project {
         serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
     }
 
-    /// Reads versions 1 to 3; `version` is then the one the content needs.
+    /// Reads versions 1 to 4; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
         let mut p: Project =
             serde_json::from_str(text).map_err(|e| format!("invalid project file: {e}"))?;
@@ -2292,6 +2395,7 @@ mod tests {
             path: format!("/media/{id}.mp4"),
             fingerprint: "f".into(),
             drawing: None,
+            picture: None,
             media: MediaInfo {
                 container: "mov,mp4".into(),
                 duration: Time::from_secs(secs),

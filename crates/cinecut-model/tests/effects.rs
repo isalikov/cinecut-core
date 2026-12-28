@@ -52,6 +52,7 @@ fn footage(id: &str, rate: Rate) -> Asset {
             audio_streams: 1,
         },
         drawing: None,
+        picture: None,
     }
 }
 
@@ -199,6 +200,7 @@ fn a_project_with_drawings_and_effects_reads_back_as_written() {
         fingerprint: "img".into(),
         width: 64,
         height: 32,
+        prepared: false,
     };
     let font = FontFile {
         path: "/m/x.ttf".into(),
@@ -307,14 +309,14 @@ fn only_projects_with_drawings_or_effects_are_version_2() {
     q.assets.remove("d9");
     assert_eq!((q.to_json(), q.content_id()), (plain, id));
 
-    // Version 2 is read; a newer one than this build's (3: time maps) is refused as before.
-    assert_eq!(PROJECT_VERSION, 3);
+    // Version 2 is read; a newer one than this build's (4: pictures) is refused as before.
+    assert_eq!(PROJECT_VERSION, 4);
     let v2 = film().to_json();
     assert_eq!(Project::from_json(&v2).unwrap().version, 2);
-    let v4 = v2.replace("\"version\": 2,", "\"version\": 4,");
+    let v5 = v2.replace("\"version\": 2,", "\"version\": 5,");
     assert_eq!(
-        Project::from_json(&v4).unwrap_err(),
-        "project format version 4 is newer than this build supports (3)"
+        Project::from_json(&v5).unwrap_err(),
+        "project format version 5 is newer than this build supports (4)"
     );
 }
 
@@ -1028,6 +1030,7 @@ fn the_files_a_render_draws_with_are_listed_once_per_object() {
         fingerprint: format!("fp-{name}"),
         width: 10,
         height: 10,
+        prepared: false,
     };
     let font = FontFile {
         path: "/f/inter.ttf".into(),
@@ -1107,6 +1110,7 @@ fn a_paint_names_the_files_it_draws_with() {
         fingerprint: format!("fp-{name}"),
         width: 10,
         height: 10,
+        prepared: false,
     };
     let font = FontFile {
         path: "/f/inter.ttf".into(),

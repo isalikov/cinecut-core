@@ -425,7 +425,11 @@ fn media_files(paths: &[String]) -> Result<Vec<PathBuf>, Fail> {
             let mut entries: Vec<PathBuf> = std::fs::read_dir(&pb)
                 .map_err(|e| Fail::Error(format!("cannot list '{p}': {e}")))?
                 .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|f| f.is_file() && cinecut_media::probe::check_extension(f).is_ok())
+                .filter(|f| {
+                    f.is_file()
+                        && (cinecut_media::probe::check_extension(f).is_ok()
+                            || cinecut_media::still::is_still(f))
+                })
                 .collect();
             entries.sort();
             out.extend(entries);

@@ -20,7 +20,8 @@
 
 use crate::facts::{self, Facts, Shows, TextBox, sample_frames};
 use crate::library::Library;
-use crate::paint::{Canvas, Fit, Looks, Stack, fault};
+use crate::paint::{self, Canvas, Fit, Looks, Stack, fault};
+use crate::treat::{self, Affine};
 use crate::yuv::{self, Planes, Rect, Touched};
 use cinecut_lang::fx::{Bound, Effect, Files, FxError, Layer, Place, Stage};
 use cinecut_model::effect::{DrawingSource, EffectDef};
@@ -83,6 +84,45 @@ pub struct Composer {
     pool: Mutex<Vec<Scratch>>,
     /// The last frame without footage.
     still: Mutex<Option<Still>>,
+    /// The picture file the clip shows (a photo), in place of its picture as media hands it.
+    photo: Option<Photo>,
+    /// Where it places the picture on an overlay track (`Paint::placed`).
+    placed: Option<Box<cinecut_model::plan::Placed>>,
+}
+
+/// A picture file a clip shows, prepared larger than the frame: the clip's picture is drawn from
+/// it (into the rect media gives), and a first effect that moves the picture draws from it too.
+struct Photo {
+    /// Premultiplied RGBA, upright, with the clip's look.
+    canvas: Arc<Canvas>,
+    /// The clip's crop in its pixels: left, top, width, height.
+    crop: [f64; 4],
+    /// The clip's picture drawn from it, for the rect it was drawn into.
+    drawn: Mutex<Option<(Rect, Arc<Vec<u8>>)>>,
+}
+
+impl Photo {
+    /// Where its pixels land: its crop onto `inside`.
+    fn to_out(&self, inside: Rect) -> Affine {
+        let [x0, y0, cw, ch] = self.crop;
+        let a = f64::from(inside.w) / cw.max(1e-9);
+        let d = f64::from(inside.h) / ch.max(1e-9);
+        Affine {
+            a,
+            b: 0.0,
+            c: 0.0,
+            d,
+            e: f64::from(inside.x) - x0 * a,
+            f: f64::from(inside.y) - y0 * d,
+        }
+    }
+
+    fn still(&self, inside: Rect) -> paint::Still {
+        paint::Still {
+            canvas: Arc::clone(&self.canvas),
+            to_out: self.to_out(inside),
+        }
+    }
 }
 
 /// A clip that a part of the paint shows.
@@ -324,7 +364,47 @@ impl Composer {
             shown: clips,
             pool: Mutex::new(Vec::new()),
             still: Mutex::new(None),
+            photo: None,
+            placed: paint.placed.clone(),
         })
+    }
+
+    /// The clip shows a picture file: `canvas` is it prepared (upright, premultiplied RGBA, up
+    /// to what the clip can show; `image::still_canvas`). Its picture is drawn from it, with its crop
+    /// and look, into the rect media gives with each frame, and an effect that moves the
+    /// picture first draws from it in one resampling: a slow zoom shows the photo's own detail
+    /// and moves without steps.
+    pub fn with_photo(mut self, paint: &Paint, canvas: Canvas) -> Result<Composer, FxError> {
+        let mut canvas = canvas;
+        if let Some(look) = paint.look.as_ref().filter(|l| !l.is_neutral()) {
+            self.looks.look(look)?.apply(&mut canvas.px);
+        }
+        let source = paint
+            .inputs
+            .first()
+            .map_or((canvas.w, canvas.h), |i| i.size);
+        let (kx, ky) = (
+            f64::from(canvas.w) / f64::from(source.0.max(1)),
+            f64::from(canvas.h) / f64::from(source.1.max(1)),
+        );
+        let crop = match paint.picture_rect(self.size) {
+            Some(r) => {
+                let (cx, cy, cw, ch) = r.crop;
+                [
+                    f64::from(cx) * kx,
+                    f64::from(cy) * ky,
+                    f64::from(cw) * kx,
+                    f64::from(ch) * ky,
+                ]
+            }
+            None => [0.0, 0.0, f64::from(canvas.w), f64::from(canvas.h)],
+        };
+        self.photo = Some(Photo {
+            canvas: Arc::new(canvas),
+            crop,
+            drawn: Mutex::new(None),
+        });
+        Ok(self)
     }
 
     /// How many pictures of footage it needs besides its own: one per shown clip of footage, at
@@ -625,8 +705,9 @@ impl Composer {
     ) -> Result<(), FxError> {
         self.canvas(n, all, base, shown, false, s, true)
             .map_err(|(_, e)| e)?;
+        // A photo's picture is drawn here: no sample comes from the planes.
         let keep = match &base {
-            Base::Footage(p) => Some((&p.planes, &s.touched)),
+            Base::Footage(p) if self.photo.is_none() => Some((&p.planes, &s.touched)),
             _ => None,
         };
         let done = if self.alpha {
@@ -682,7 +763,7 @@ impl Composer {
                     .map_err(|e| (None, e))?;
                 let inputs = canvases(&drawn);
                 rect = (src.stack)
-                    .compose(first, None, &inputs, &mut s.a, None, &self.looks)
+                    .compose(first, None, &inputs, &mut s.a, None, &self.looks, None)
                     .map_err(|e| (None, e))?;
                 self.give_back(drawn);
                 if let Some(look) = &src.look {
@@ -693,7 +774,13 @@ impl Composer {
                 }
             }
             (None, Base::Footage(p)) => {
-                yuv::to_rgba(&p.planes, p.inside, &mut s.a).map_err(|e| (None, fault(e)))?;
+                match &self.photo {
+                    Some(photo) => self.photo_picture(photo, p.inside, &mut s.a),
+                    None => {
+                        yuv::to_rgba(&p.planes, p.inside, &mut s.a)
+                            .map_err(|e| (None, fault(e)))?;
+                    }
+                }
                 rect = p.inside;
             }
             (None, Base::Grey) => {
@@ -708,6 +795,11 @@ impl Composer {
             }
             (None, Base::Drawn) => {}
         }
+        // The first effect moves the photo itself.
+        let photo = match (&self.photo, base) {
+            (Some(photo), Base::Footage(p)) => Some(photo.still(p.inside)),
+            _ => None,
+        };
         for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
             let touched = if touch { Some(&mut s.touched) } else { None };
             let drawn = (self.inputs_of(Some(i), n, shown, grey)).map_err(|e| (Some(i), e))?;
@@ -720,12 +812,96 @@ impl Composer {
                     &mut s.b,
                     touched,
                     &self.looks,
+                    photo.as_ref().filter(|_| i == 0),
                 )
                 .map_err(|e| (Some(i), e))?;
             self.give_back(drawn);
             std::mem::swap(&mut s.a, &mut s.b);
         }
+        if let Some(placed) = &self.placed {
+            self.place(n, placed, base, s);
+            rect = Rect::full(self.size.0, self.size.1);
+        }
         Ok(rect)
+    }
+
+    /// The frame in `s.a` placed as `placed` says at frame `n`, not rounded to pixels: a photo
+    /// without effects drawn from the file itself in one resampling, else the frame moved.
+    fn place(&self, n: i64, placed: &cinecut_model::plan::Placed, base: Base, s: &mut Scratch) {
+        let (w, h) = self.size;
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let (k, [x, y]) = placed.at(self.fps.frames_to_time(n));
+        // The frame made `k` times larger about its middle, which goes to (x, y).
+        let map = Affine {
+            a: k,
+            b: 0.0,
+            c: 0.0,
+            d: k,
+            e: x * fw - k * fw / 2.0,
+            f: y * fh - k * fh / 2.0,
+        };
+        let mut t = treat::Scratch::default();
+        s.b.w = w;
+        s.b.h = h;
+        match (&self.photo, base) {
+            (Some(photo), Base::Footage(_)) if self.effects.is_empty() => {
+                // What it shows of the photo, fitted into the frame exactly and centred.
+                let [x0, y0, cw, ch] = photo.crop;
+                let f = (fw / cw.max(1e-9)).min(fh / ch.max(1e-9));
+                let (pw, ph) = (cw * f, ch * f);
+                let (left, top) = ((fw - pw) / 2.0, (fh - ph) / 2.0);
+                let to_out = Affine {
+                    a: f,
+                    b: 0.0,
+                    c: 0.0,
+                    d: f,
+                    e: left - x0 * f,
+                    f: top - y0 * f,
+                };
+                let c = &photo.canvas;
+                let m = to_out.then(&map);
+                treat::resample_from(&c.px, (c.w, c.h), &mut s.b.px, (w, h), &m, &mut t, true);
+                let quad = treat::Quad::of_box([left, top, left + pw, top + ph]).mapped(&map);
+                treat::mask_quad(&mut s.b.px, (w, h), &quad, 0.0, false);
+            }
+            _ => {
+                treat::resample_from(&s.a.px, (w, h), &mut s.b.px, (w, h), &map, &mut t, false);
+            }
+        }
+        std::mem::swap(&mut s.a, &mut s.b);
+    }
+
+    /// The clip's picture drawn from its photo into `inside` of `out`, as an effect that does not
+    /// move it would draw it (`paint::Still` without moves); kept for the next frames.
+    fn photo_picture(&self, photo: &Photo, inside: Rect, out: &mut Canvas) {
+        let (w, h) = self.size;
+        out.w = w;
+        out.h = h;
+        if let Ok(drawn) = photo.drawn.lock()
+            && let Some((r, px)) = drawn.as_ref()
+            && *r == inside
+        {
+            out.px.clear();
+            out.px.extend_from_slice(px);
+            return;
+        }
+        let mut s = treat::Scratch::default();
+        let c = &photo.canvas;
+        let to_out = photo.to_out(inside);
+        treat::resample_from(
+            &c.px,
+            (c.w, c.h),
+            &mut out.px,
+            (w, h),
+            &to_out,
+            &mut s,
+            true,
+        );
+        // Edges where media's would be: nothing of it outside `inside`, nor of what the crop cut.
+        treat::mask_quad(&mut out.px, (w, h), &treat::Quad::of(inside), 0.0, false);
+        if let Ok(mut drawn) = photo.drawn.lock() {
+            *drawn = Some((inside, Arc::new(out.px.clone())));
+        }
     }
 
     /// The pictures of the clips that part `of` shows at frame `n`, by input: each drawn by its
@@ -906,6 +1082,7 @@ mod tests {
             look: None,
             crop: [0.0; 4],
             clips: Vec::new(),
+            placed: None,
         }
     }
 

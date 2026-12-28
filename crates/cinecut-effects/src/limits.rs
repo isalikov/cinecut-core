@@ -49,3 +49,5 @@ pub const CANVAS_SIDE: u32 = 8_192;
 pub const FAR_FRAMES: f64 = 1_000.0;
 /// Bytes of a font file.
 pub const FONT_BYTES: usize = 64 << 20;
+/// Pixels of a picture file prepared for a clip with effects: twice an 8K frame's sides.
+pub const STILL_PIXELS: u64 = 4 * CANVAS_SIDE as u64 * CANVAS_SIDE as u64;

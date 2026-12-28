@@ -23,6 +23,7 @@ fn small() -> ImageFile {
         fingerprint: "00000000000000a1-40".into(),
         width: 4,
         height: 4,
+        prepared: false,
     }
 }
 
@@ -32,6 +33,7 @@ fn large() -> ImageFile {
         fingerprint: "00000000000000a2-41".into(),
         width: 2000,
         height: 2000,
+        prepared: false,
     }
 }
 

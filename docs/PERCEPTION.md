@@ -22,6 +22,7 @@ Measured facts and agent interpretations are separate: analysis produces only nu
 - `shots`: the representative frame of each shot (steadiest frame in the middle half). More than `n` shots are subsampled evenly and the header says so.
 - `frames`: exactly the requested times (≤ 8; for more, a sheet), each as its own image with its longer side up to 1280 px (default 960; a sheet's tiles take 96 to 640, and the timeline's preview has 640), with a caption burned in.
 - Timeline `shots`: the middle frame of every timeline item (a storyboard of the cut).
+- A picture (a photo, D62), or a clip of one without effects: its one frame, shown once (all requested times with `frames`), upright, on grey where it is transparent. Its analysis is one shot over its whole length, no motion, its brightness and its sharpness (measured at 320 px); it has no sound and no transcript.
 
 Every tile is captioned `#i <asset|clip> MM:SS.mmm` with a second line (`shot n`, or `clip@source-time` on the timeline); the text reply and `structuredContent.frames` repeat the same mapping, so times can be copied into `trim()`.
 
@@ -84,6 +85,8 @@ Lint judges what drawings and effects show, without a render.
 ## Colour
 
 Frames are shown as renders convert them (D26): BT.601 sources (tagged, or untagged at standard definition) and BT.709 ones (tagged, or untagged HD) each read with their own matrix, full-range files expanded, non-square pixels stretched to the display size, and HDR (PQ/HLG) sources tone-mapped to SDR BT.709 when the FFmpeg build has `zscale` (libzimg). Without `zscale` an HDR source is shown as its tags say, untone-mapped (flat and desaturated), and lint reports `HDR_UNSUPPORTED`. Timeline frames come from the preview render, which is BT.709. Analysis decodes luma only and is not colour-converted: sharpness of an HDR shot is measured on its untone-mapped picture.
+
+Pictures (D62) are read upright and in sRGB by Cinecut itself: EXIF orientations and HEIF's turns and crops, ICC profiles (Display P3, Adobe RGB, grey), PNG's and HEIF's own descriptions of colour, HDR pictures tone-mapped as footage is. Measured against macOS's own conversion (ColorSync): within half a level on average for real photos of an iPhone, at most 0.40 % of values more than 2 levels apart.
 
 ## Proxies
 

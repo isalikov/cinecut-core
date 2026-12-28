@@ -414,8 +414,10 @@ struct Taps {
 
 impl Taps {
     /// The output's pixel `o` shows source position `(o + 0.5 - shift) / scale - 0.5` (pixel
-    /// centres at whole numbers), through a tent of half-width `max(1, 1 / |scale|)`.
-    fn build(&mut self, n_out: usize, n_src: usize, scale: f64, shift: f64) {
+    /// centres at whole numbers), through a tent of half-width `max(1, 1 / |scale|)`. With
+    /// `repeat`, taps outside the source take its edge's sample instead of being left out (the
+    /// source goes on beyond its edges as it is there).
+    fn build(&mut self, n_out: usize, n_src: usize, scale: f64, shift: f64, repeat: bool) {
         self.first.clear();
         self.range.clear();
         self.weights.clear();
@@ -426,7 +428,7 @@ impl Taps {
             let lo = (s - r).floor() as i64 + 1;
             let hi = (s + r).ceil() as i64 - 1;
             let start = self.weights.len() as u32;
-            if hi < 0 || lo >= n_src as i64 || hi < lo {
+            if (!repeat && (hi < 0 || lo >= n_src as i64)) || hi < lo || n_src == 0 {
                 self.first.push(0);
                 self.range.push((start, start));
                 continue;
@@ -449,6 +451,20 @@ impl Taps {
             }
             let from = lo.max(0);
             let to = hi.min(n_src as i64 - 1);
+            if repeat {
+                // Every tap counts, at the edge sample nearest to it.
+                let (from, to) = (from.min(n_src as i64 - 1), to.max(0));
+                for i in from..=to {
+                    let w: u32 = (lo..=hi)
+                        .filter(|&j| j.clamp(0, n_src as i64 - 1) == i)
+                        .map(|j| fixed[(j - lo) as usize])
+                        .sum();
+                    self.weights.push(w);
+                }
+                self.first.push(from as usize);
+                self.range.push((start, self.weights.len() as u32));
+                continue;
+            }
             for i in from..=to {
                 self.weights.push(fixed[(i - lo) as usize]);
             }
@@ -465,29 +481,54 @@ impl Taps {
 /// are not rounded to whole pixels (no shimmer in a slow move), transparent samples weigh in
 /// premultiplied (no dark edges), and a move by whole pixels copies them as they are.
 pub(crate) fn resample(px: &mut Vec<u8>, size: (u32, u32), m: &Affine, s: &mut Scratch) {
+    let mut copy = std::mem::take(&mut s.copy);
+    resample_from(px, size, &mut copy, size, m, s, false);
+    std::mem::swap(px, &mut copy);
+    s.copy = copy;
+}
+
+/// [`resample`] from `src` of `from` pixels into `out` of `size` (overwritten): a picture larger
+/// than the frame (a photo) drawn moved by `m` in one resampling, so a zoom shows its own detail.
+/// With `repeat` the source goes on beyond its edges as it is there (the caller cuts it), so its
+/// edges are not lighter.
+pub(crate) fn resample_from(
+    src: &[u8],
+    from: (u32, u32),
+    out: &mut Vec<u8>,
+    size: (u32, u32),
+    m: &Affine,
+    s: &mut Scratch,
+    repeat: bool,
+) {
     let Scratch {
-        copy,
         taps_x,
         taps_y,
         wide,
         ..
     } = s;
-    copy.clear();
-    copy.resize(px.len(), 0);
+    out.clear();
+    out.resize(size.0 as usize * size.1 as usize * 4, 0);
     if let Some(inv) = m.invert() {
         if m.is_axis_aligned() {
-            taps_x.build(size.0 as usize, size.0 as usize, m.a, m.e);
-            taps_y.build(size.1 as usize, size.1 as usize, m.d, m.f);
-            separable(px, size.0 as usize, (taps_x, taps_y), copy, wide);
+            taps_x.build(size.0 as usize, from.0 as usize, m.a, m.e, repeat);
+            taps_y.build(size.1 as usize, from.1 as usize, m.d, m.f, repeat);
+            let widths = (from.0 as usize, size.0 as usize);
+            separable(src, widths, (taps_x, taps_y), out, wide);
         } else {
-            turned(px, size, &inv, copy);
+            turned(src, from, &inv, out, size, repeat);
         }
     }
-    std::mem::swap(px, copy);
 }
 
-/// [`resample`] without rotation: across, then down, by taps computed once per column and row.
-fn separable(src: &[u8], w: usize, (tx, ty): (&Taps, &Taps), out: &mut [u8], wide: &mut Vec<u16>) {
+/// [`resample_from`] without rotation: across, then down, by taps computed once per column and
+/// row. `(sw, w)`: the widths of the source and the output.
+fn separable(
+    src: &[u8],
+    (sw, w): (usize, usize),
+    (tx, ty): (&Taps, &Taps),
+    out: &mut [u8],
+    wide: &mut Vec<u16>,
+) {
     // A move by whole pixels: each output pixel is one source pixel, as the arithmetic below
     // would give it, only sooner.
     let copies = |t: &Taps| {
@@ -499,7 +540,7 @@ fn separable(src: &[u8], w: usize, (tx, ty): (&Taps, &Taps), out: &mut [u8], wid
             if a == b {
                 continue;
             }
-            let row = &src[ty.first[y] * w * 4..(ty.first[y] + 1) * w * 4]
+            let row = &src[ty.first[y] * sw * 4..(ty.first[y] + 1) * sw * 4]
                 .as_chunks::<4>()
                 .0;
             for (x, o) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -526,7 +567,7 @@ fn separable(src: &[u8], w: usize, (tx, ty): (&Taps, &Taps), out: &mut [u8], wid
     wide.clear();
     wide.resize((hi - lo) * w * 4, 0);
     for (r, line) in wide.chunks_exact_mut(w * 4).enumerate() {
-        let row = &src[(lo + r) * w * 4..(lo + r + 1) * w * 4];
+        let row = &src[(lo + r) * sw * 4..(lo + r + 1) * sw * 4];
         for (x, o) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (a, b) = tx.range[x];
             if a == b {
@@ -565,10 +606,18 @@ fn separable(src: &[u8], w: usize, (tx, ty): (&Taps, &Taps), out: &mut [u8], wid
     }
 }
 
-/// [`resample`] with a rotation or skew: each output pixel from the point it comes from
+/// [`resample_from`] with a rotation or skew: each output pixel from the point it comes from
 /// (`inv`), bilinear in 1/256 of a pixel, or by a tent when the picture is made smaller.
-fn turned(src: &[u8], (w, h): (u32, u32), inv: &Affine, out: &mut [u8]) {
+fn turned(
+    src: &[u8],
+    (w, h): (u32, u32),
+    inv: &Affine,
+    out: &mut [u8],
+    (ow, oh): (u32, u32),
+    repeat: bool,
+) {
     let (w, h) = (w as usize, h as usize);
+    let (ow, oh) = (ow as usize, oh as usize);
     let rx = hypot([inv.a, inv.b]).max(1.0);
     let ry = hypot([inv.c, inv.d]).max(1.0);
     // Output pixels that can see the source: the box around the source canvas, mapped.
@@ -580,9 +629,13 @@ fn turned(src: &[u8], (w, h): (u32, u32), inv: &Affine, out: &mut [u8]) {
     };
     let [bx0, by0, bx1, by1] = q.bounds();
     let clampu = |v: f64, n: usize| (v.max(0.0) as usize).min(n);
-    let (x0, x1) = (clampu(bx0.floor() - 1.0, w), clampu(bx1.ceil() + 1.0, w));
-    let (y0, y1) = (clampu(by0.floor() - 1.0, h), clampu(by1.ceil() + 1.0, h));
+    let (x0, x1) = (clampu(bx0.floor() - 1.0, ow), clampu(bx1.ceil() + 1.0, ow));
+    let (y0, y1) = (clampu(by0.floor() - 1.0, oh), clampu(by1.ceil() + 1.0, oh));
     let px = |x: i64, y: i64| -> [u32; 4] {
+        let (x, y) = match repeat {
+            true => (x.clamp(0, w as i64 - 1), y.clamp(0, h as i64 - 1)),
+            false => (x, y),
+        };
         if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
             return [0; 4];
         }
@@ -598,7 +651,7 @@ fn turned(src: &[u8], (w, h): (u32, u32), inv: &Affine, out: &mut [u8]) {
         for x in x0..x1 {
             let [sx, sy] = inv.apply([x as f64 + 0.5, y as f64 + 0.5]);
             let (sx, sy) = (sx - 0.5, sy - 0.5);
-            let o = &mut out[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            let o = &mut out[(y * ow + x) * 4..(y * ow + x) * 4 + 4];
             if rx == 1.0 && ry == 1.0 {
                 let (fx, fy) = (sx.floor(), sy.floor());
                 if fx < -1.0 || fy < -1.0 || fx >= w as f64 || fy >= h as f64 {
@@ -1535,14 +1588,14 @@ mod tests {
     #[test]
     fn taps_of_a_whole_pixel_move_copy() {
         let mut t = Taps::default();
-        t.build(8, 8, 1.0, 3.0);
+        t.build(8, 8, 1.0, 3.0, false);
         for o in 3..8 {
             let (a, b) = t.range[o];
             assert_eq!(&t.weights[a as usize..b as usize], &[16_384], "{o}");
             assert_eq!(t.first[o], o - 3);
         }
         // Halfway: two halves.
-        t.build(4, 4, 1.0, 0.5);
+        t.build(4, 4, 1.0, 0.5, false);
         let (a, b) = t.range[1];
         assert_eq!(&t.weights[a as usize..b as usize], &[8_192, 8_192]);
     }

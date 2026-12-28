@@ -1742,6 +1742,23 @@ impl Ev<'_> {
             kw: a.kw.clone(),
         };
         let rest = shift(&a);
+        if let Some(c) = &cv
+            && matches!(op.name.as_str(), "speed" | "freeze")
+            && self.asset(&c.clip.asset).is_picture()
+        {
+            return Err(LangError::new(
+                span,
+                format!(
+                    "'{}' is a picture: it has no time to {}; trim gives its length",
+                    c.clip.asset,
+                    if op.name == "speed" {
+                        "speed up"
+                    } else {
+                        "freeze"
+                    }
+                ),
+            ));
+        }
         match op.name.as_str() {
             "trim" => {
                 rest.check(2, &["from", "to", "dur"])?;
@@ -1775,6 +1792,11 @@ impl Ev<'_> {
                         from.checked_add(d)
                             .ok_or_else(|| LangError::new(sp, "time out of range"))?
                     }
+                    // A picture has no end: without one, a clip of it lasts as long as one
+                    // of the whole picture.
+                    (None, None) if template.is_none() && self.asset(&asset_id).is_picture() => {
+                        from.saturating_add(limit)
+                    }
                     (None, None) => limit.saturating_sub(origin),
                 };
                 if to <= from {
@@ -1785,7 +1807,8 @@ impl Ev<'_> {
                 }
                 let src_in = origin.saturating_add(from);
                 let src_out = origin.saturating_add(to);
-                if src_in < origin || src_out > limit {
+                let endless = template.is_none() && self.asset(&asset_id).is_picture();
+                if src_in < origin || (src_out > limit && !endless) {
                     let what = if template.is_some() { "clip" } else { "source" };
                     return Err(LangError::new(
                         span,
@@ -2198,6 +2221,10 @@ impl Ev<'_> {
 
     fn load(&mut self, path: &str, bind: Option<&str>, sp: Span) -> Result<Val, LangError> {
         let mut asset = self.host.import(path).map_err(|e| LangError::new(sp, e))?;
+        if let Some(p) = &asset.picture {
+            asset.media =
+                cinecut_model::project::picture_media(&self.p.settings, p, asset.media.size_bytes);
+        }
         if let Some(existing) = self
             .p
             .assets
@@ -2230,6 +2257,16 @@ impl Ev<'_> {
             None => self.fresh("asset"),
         };
         asset.id = id.clone();
+        if let Some(p) = &asset.picture {
+            self.notes.push(format!(
+                "'{id}' is a picture ({} {}x{}{}): no length and no sound of its own; a clip of it lasts {}, trimmed any length: {id} | trim(0s, 3s)",
+                p.kind,
+                p.width,
+                p.height,
+                if p.alpha { ", transparent" } else { "" },
+                cinecut_model::project::PICTURE_LENGTH
+            ));
+        }
         self.p.assets.insert(id.clone(), asset);
         Ok(Val::Asset(id))
     }
@@ -3105,6 +3142,14 @@ impl Ev<'_> {
             }
             None => {
                 let mut c = self.p.clips[&first].clone();
+                if self.asset(&c.asset).is_picture() {
+                    return Err(LangError::new(
+                        a.span,
+                        format!(
+                            "'{first}' shows a picture, which has no time to slip; trim_in, trim_out and roll change its length"
+                        ),
+                    ));
+                }
                 let pace = c.pace(fps);
                 c.src_in = pace.shift_src(c.src_in, d);
                 c.src_out = pace.shift_src(c.src_out, d);

@@ -29,7 +29,7 @@ Layout and dependency rules (acyclic; enforced by Cargo):
 
 - `cinecut-model` — time, project model, history, validation, render plans. No I/O, no processes.
 - `cinecut-lang` — Cine-Pipe. Depends on the model only; media access goes through the `Host` trait.
-- `cinecut-perception` — pure analysis/imaging algorithms. Depends on the model only.
+- `cinecut-perception` — pure analysis/imaging algorithms; also reads HEIF containers, EXIF and ICC profiles of pictures (bytes in, no I/O). Depends on the model only.
 - `cinecut-effects` — drawings of effects: strict SVG check, `resvg` rendering, layers of a frame over the clip's picture, what lint reads from frames (texts, what they show, brightness for flashes). Pure (no I/O, no processes, no system fonts); depends on model, lang and perception.
 - `cinecut-media` — the only crate that spawns FFmpeg/FFprobe and the optional whisper.cpp CLI (`process.rs`: no shell, timeouts, cancellation).
 - `cinecut-engine` — the single API used by every interface. Business logic lives here or below, never in CLI/MCP.
@@ -42,7 +42,7 @@ Non-negotiables:
 3. Never report success without verifying output (renders are probed against the plan).
 4. No fake perception: semantic information comes from the agent (`annotate`) or a named, optional model — never invented.
 5. Paths go through `FsPolicy`; FFmpeg arguments are vectors with `file:` inputs.
-6. Keep the MCP schema compact (currently 1,464 o200k tokens, `benchmarks/schema_tokens.py`); put detail in `inspect q=spec topic=...`.
+6. Keep the MCP schema compact (currently 1,469 o200k tokens, `benchmarks/schema_tokens.py`); put detail in `inspect q=spec topic=...`.
 7. Document only what exists; mark planned features as planned (ROADMAP.md, docs/STATUS.md).
 
 The remaining work, with designs and acceptance criteria, is in [docs/PLAN.md](docs/PLAN.md). Before ending a session, tick the item there and update [docs/STATUS.md](docs/STATUS.md) so the next session can resume.

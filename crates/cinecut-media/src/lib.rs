@@ -22,6 +22,7 @@ pub mod probe;
 pub mod process;
 pub mod proxy;
 pub mod render;
+pub mod still;
 pub mod stretched;
 mod tmp;
 pub mod transcribe;

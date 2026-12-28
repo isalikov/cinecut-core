@@ -42,6 +42,11 @@ pub struct ImageFile {
     /// Size in pixels.
     pub width: u32,
     pub height: u32,
+    /// Drawn from a copy prepared upright and in sRGB, as the pixels it stores are not those
+    /// (turned, a colour profile other than sRGB, 16 bits, ...; omitted when false, as recorded
+    /// before 0.8.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prepared: bool,
 }
 
 /// A `.cube` LUT file, as it was when it was chosen.
@@ -69,6 +74,7 @@ mod tests {
                 fingerprint: "ab".into(),
                 width: 64,
                 height: 32,
+                prepared: false,
             }),
             FxValue::Font(FontFile {
                 path: "/a/x.ttf".into(),

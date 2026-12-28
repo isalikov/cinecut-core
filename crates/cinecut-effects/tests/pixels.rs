@@ -26,6 +26,7 @@ fn picture() -> ImageFile {
         fingerprint: "0000000000000c0c-60".into(),
         width: 8,
         height: 8,
+        prepared: false,
     }
 }
 
@@ -35,6 +36,7 @@ fn photo() -> ImageFile {
         fingerprint: "00000000000003a8-398".into(),
         width: 48,
         height: 32,
+        prepared: false,
     }
 }
 

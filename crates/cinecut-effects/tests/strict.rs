@@ -42,6 +42,7 @@ fn picture() -> ImageFile {
         fingerprint: "00000000000000cd-2e".into(),
         width: 4,
         height: 4,
+        prepared: false,
     }
 }
 
@@ -715,6 +716,7 @@ fn limits_on_pictures() {
         fingerprint: "00000000000000ef-3".into(),
         width: 1024,
         height: 1024,
+        prepared: false,
     };
     lib.add_image(&big, png(1024, 1024)).unwrap();
     let r = image_ref(&big);

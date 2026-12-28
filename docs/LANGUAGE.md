@@ -43,7 +43,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | function | effect |
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
-| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`), with one of the extensions `mp4 mov m4v mkv webm avi mts m2ts ts mxf mpg mpeg wmv flv 3gp wav mp3 m4a aac flac ogg opus aif aiff dv qt caf oga wma`. A picture (PNG, JPEG) is shown through a drawing: `draw(svg, dur=3s, img=image("logo.png"))` ([EFFECTS.md](EFFECTS.md#a-logo-over-the-whole-film)) |
+| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`), with one of the extensions `mp4 mov m4v mkv webm avi mts m2ts ts mxf mpg mpeg wmv flv 3gp wav mp3 m4a aac flac ogg opus aif aiff dv qt caf oga wma`, or a picture `png jpg jpeg heic heif avif webp tif tiff` ([Pictures](#pictures)) |
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`, an effect that shows `from`/`to` with `dur=`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
@@ -68,7 +68,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `draw(svg, dur=, name=value...)` | a clip without sound over a drawing (inline SVG or an `.svg` file); see [Drawings and effects](#drawings-and-effects) |
 | `effect NAME(param=default, ...) { ... }` / `NAME(args, dur=)` | define an effect / make a clip of an effect that does not show `picture` |
 | `import("file.cine")` | read effect definitions from a pack |
-| `image("file.png")`, `font("file.ttf", face=)` | a picture or a font, as a value for `draw()` and effects |
+| `image("photo.jpg")`, `font("file.ttf", face=)` | a picture or a font, as a value for `draw()` and effects |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes); `dur()` is the film's length when it runs |
 | `min(a, b, …)`, `max(…)` | the smallest / largest of two or more times or numbers (bare numbers are seconds next to times), or of one list: `max([dur(a), dur(b)])`; an empty list is an error |
@@ -296,6 +296,21 @@ sb = music(hall | trim(1.9s, 5.6s), at=start(b) - 0.5s, volume=0db, fade_in=1s, 
 
 The fades are linear in amplitude: two unrelated sounds are each at −6 dB half way, together about 3 dB below either alone, so a long overlap dips audibly in the middle (one operation for this is an idea in ROADMAP.md, not planned).
 
+## Pictures
+
+```python
+photo = load("IMG_0042.heic")                  # a picture: no length and no sound of its own
+timeline(photo | trim(0s, 3s), dissolve(1s), beach | trim(0s, 8s), photo)   # 3 s, 8 s and 5 s (untrimmed)
+logo = place(load("logo.png") | trim(0s, 20s) | transform(scale=0.12, pos=(0.9, 0.1)), at=0s, track="V3")
+```
+
+- `load()` of a `png jpg jpeg heic heif avif webp tif tiff` file gives a picture. The reply and `inspect q=asset` say what it is (`picture heic 3024x4032 upright`): its size as it is shown, turned as the camera held it (EXIF orientation, HEIF's turns and crops), its colour profile when it is not sRGB (converted to sRGB: Display P3, Adobe RGB, grey; a profile Cinecut cannot convert is named with "read as sRGB"), and whether it is transparent.
+- What is read: HEIC and AVIF of one picture or of tiles, with alpha, of 8 or 10 bits, HDR ones tone-mapped as footage is; JPEG; PNG of 8 or 16 bits (an APNG's first picture); TIFF (a file of pages gives its first); WebP (not animated). Refused, with the reason: CMYK JPEG and TIFF, CIELab TIFF, animated WebP, GIF, pictures above 200 MP, files read whole above 1 GiB, and damaged files. For one of these, convert it to PNG or JPEG first (a video of it loads as footage).
+- A clip of it lasts 5 s untrimmed and any length trimmed (`trim(0s, 40s)`); what it shows does not depend on the times. It is a clip like any other: V1, V2..V9, sequences, transitions, `grade`, `lut`, fades, `transform` and its keys, effects, clips shown by effects, `split`, `trim_in`/`trim_out`, `roll`. It does not move, so `speed()`, `freeze()` and `slip()` are errors; it has no sound, so `music()` of it is an error and no lint says it is silent.
+- On V1 a transparent picture is over black; on V2..V9 and in effects it stays transparent. A picture on V2..V9 with keys on `scale` or `pos` is placed exactly, not rounded to even pixels, so a slow move over a photo has no steps; the first effect on a clip of a photo draws `picture | transform(…)` from the photo itself, so a slow zoom shows its own detail ([a slow push-in](EFFECTS.md#a-slow-push-in)).
+- `watch` of a picture or of a clip of it without effects shows its one frame (`mode="audio"` is an error); `inspect q=asset analyze=true` gives one shot, its brightness and sharpness, and no transcript.
+- Renders read a copy prepared once (upright, sRGB, covering 2, 4 or 8 times the frame, the first its clips need: the largest scale over the part the crop leaves, twice that under effects; never above the picture's own size) and kept in the cache (2 GiB at most); a picture changed on disk is noticed as footage is. A project with pictures is written as format version 4 ([PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-4-pictures)). OTIO, FCPXML and EDL exports name the file (FCPXML as a still).
+
 ## Overlay tracks (V2–V9)
 
 ```python
@@ -307,7 +322,7 @@ remove(pip)                                                                     
 ```
 
 - Overlay clips are drawn over the joined V1 picture in track order (V3 over V2), titles and subtitles over all of them. They are **positioned**: `at` is a timeline time rounded to the nearest frame, the item lasts the clip's frame count, and V1 edits never move it.
-- The picture: `crop=(left, top, right, bottom)` cuts those fractions of the source; the rest is fitted into the frame keeping its aspect ratio, multiplied by `scale` (1 = fitted, 0.01..4), and centred at `pos=(x, y)` fractions of the frame (default `(0.5, 0.5)`); `opacity` is 0..1. Sizes and positions are rounded to even pixels for each render's size, so the 640 px preview and the export show the same composition. Without a transform a clip is fitted like V1, and V1 shows where it does not cover the frame.
+- The picture: `crop=(left, top, right, bottom)` cuts those fractions of the source; the rest is fitted into the frame keeping its aspect ratio, multiplied by `scale` (1 = fitted, 0.01..4), and centred at `pos=(x, y)` fractions of the frame (default `(0.5, 0.5)`); `opacity` is 0..1. Sizes and positions are rounded to even pixels for each render's size, so the 640 px preview and the export show the same composition (a picture file with keys on `scale` or `pos` is placed exactly instead, [Pictures](#pictures)). Without a transform a clip is fitted like V1, and V1 shows where it does not cover the frame.
 - `transform()` sets only the values it is given and keeps the clip's others; `transform()` with no arguments removes it. V1 clips cannot have a transform (`BAD_TRANSFORM`); a V1 clip's picture is zoomed or moved by an effect ([a slow push-in](EFFECTS.md#a-slow-push-in), [zoom into a point](EFFECTS.md#a-zoom-into-a-point-and-a-punch-in)).
 - `fade_in`/`fade_out` on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
 - Sound: the clip's source audio is mixed with the V1 audio like an A2 bed, at sample positions that follow its frames, with the clip's `volume()` and fades; `| mute` silences it.
@@ -548,7 +563,7 @@ effect strap(name, role="") {
 
 - `import("file.cine")` reads a pack: effect definitions and comments, nothing else (anything else is an error with the file's line). Imports do not nest.
 - Paths in a pack, and in the SVG files it names, are relative to the pack's folder; in a script they are relative to the project folder. Drawing and pack files are UTF-8, at most 256 KiB.
-- `image("file.png")` (PNG or JPEG) and `font("file.ttf", face=)` (`.ttf`, `.otf`, `.ttc`; `face="Medium"` or a number from 0) are values for `draw()` and effects; they cannot be stored in a name.
+- `image("file.png")` (any picture `load()` takes: a PNG or JPEG file of at most 16.8 megapixels and 32 MB stored upright in sRGB is drawn as it is, any other from a copy prepared once, upright, in sRGB and within 4096 x 4096 pixels) and `font("file.ttf", face=)` (`.ttf`, `.otf`, `.ttc`; `face="Medium"` or a number from 0) are values for `draw()` and effects; they cannot be stored in a name.
 
 ### The language inside effects
 

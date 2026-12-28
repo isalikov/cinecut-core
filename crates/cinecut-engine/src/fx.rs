@@ -9,6 +9,7 @@
 //! - [`Compiled`]: definitions compiled once, by content.
 //! - `inspect q=effects`.
 
+use crate::cache::STILL_VERSION;
 use crate::fs::FsPolicy;
 use crate::host::MAX_LUT_FILE;
 use crate::{Engine, InspectReq, Reply, page};
@@ -17,12 +18,12 @@ use cinecut_lang::fx::{Bound, Effect, Files, FxError, Place, font_ref, image_ref
 use cinecut_media::probe;
 use cinecut_model::effect::EffectDef;
 use cinecut_model::fx::{ImageFile, LutFile};
-use cinecut_model::plan::Paint;
+use cinecut_model::plan::{Paint, PreparedStill};
 use cinecut_model::project::{PlacedKind, fnv1a64};
 use cinecut_model::text::FontFile;
 use cinecut_model::time::Time;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,14 +43,11 @@ fn extension(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `load()` of a picture or a drawing says how one gets into the film.
-pub fn refuse_picture(path: &str) -> Result<(), String> {
+/// `load()` of a drawing says how one gets into the film.
+pub fn refuse_drawing(path: &str) -> Result<(), String> {
     match extension(Path::new(path)).as_str() {
-        "png" | "jpg" | "jpeg" => Err(format!(
-            "'{path}' is a picture; load() takes video and sound. A drawing shows it: draw(\"\"\"<svg viewBox=\"0 0 {{w}} {{h}}\"><image href=\"{{img}}\" width=\"{{w}}\" height=\"{{h}}\"/></svg>\"\"\", dur=3s, img=image(\"{path}\"))"
-        )),
         "svg" => Err(format!(
-            "'{path}' is a drawing; load() takes video and sound: draw(\"{path}\", dur=3s)"
+            "'{path}' is a drawing; load() takes video, sound and pictures: draw(\"{path}\", dur=3s)"
         )),
         _ => Ok(()),
     }
@@ -94,6 +92,58 @@ pub fn read_text(
     String::from_utf8(bytes).map_err(|e| format!("'{path}' is not UTF-8 text: {e}"))
 }
 
+/// [`read_image`], and with a media backend any picture file `load()` takes: a PNG or JPEG
+/// file drawings take as it is is recorded as before (its pixels and fingerprint do not change)
+/// when its stored pixels are the picture (`StillInfo::as_stored`: upright, sRGB values); any
+/// other (turned, of another colour profile, HEIC, larger, ...) by its upright size, drawn from a
+/// copy prepared upright in sRGB ([`Shelf::with_pictures`]). Only headers are read here.
+pub fn read_picture(
+    fs: &FsPolicy,
+    base: &Path,
+    path: &str,
+    backend: Option<&cinecut_media::Backend>,
+    cancel: &cinecut_media::CancelToken,
+) -> Result<ImageFile, String> {
+    let plain = read_image(fs, base, path);
+    let Some(backend) = backend else {
+        return plain;
+    };
+    if let Ok(f) = &plain {
+        return match cinecut_media::still::info(backend, Path::new(&f.path), cancel) {
+            Ok(info) if !info.as_stored => Ok(ImageFile {
+                width: info.width,
+                height: info.height,
+                prepared: true,
+                ..f.clone()
+            }),
+            _ => plain,
+        };
+    }
+    let p = fs.input(base, path)?;
+    if !cinecut_media::still::is_still(&p) {
+        return Err(format!(
+            "'{path}' is not a picture drawings show ({})",
+            cinecut_media::still::STILL_EXTENSIONS
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    match cinecut_media::still::info(backend, &p, cancel) {
+        Ok(info) => Ok(ImageFile {
+            fingerprint: probe::fingerprint(&p).map_err(|e| e.to_string())?,
+            path: p.to_string_lossy().into_owned(),
+            width: info.width,
+            height: info.height,
+            prepared: false,
+        }),
+        // A PNG or JPEG file that cannot be read either: what drawings found wrong with it.
+        Err(_) if ["png", "jpg", "jpeg"].contains(&extension(&p).as_str()) => plain,
+        Err(e) => Err(format!("'{path}': {e}")),
+    }
+}
+
 /// A picture a drawing or an effect shows: PNG or JPEG, allowed by the policy, at most
 /// [`MAX_IMAGE_FILE`] bytes and the pixels `cinecut_effects::image_size` accepts. Its canonical
 /// path, fingerprint and size.
@@ -122,7 +172,32 @@ pub fn read_image(fs: &FsPolicy, base: &Path, path: &str) -> Result<ImageFile, S
         path: p.to_string_lossy().into_owned(),
         width,
         height,
+        prepared: false,
     })
+}
+
+/// The pixels drawings show of a picture file they do not take as it is (turned, larger than
+/// `limits::IMAGE_PIXELS`, HEIC, ...): a PNG of it upright and within those limits, prepared once
+/// into the cache (`still::prepare`) and found again by the file's fingerprint `fp`.
+fn prepared_image(
+    backend: &cinecut_media::Backend,
+    cache: &crate::cache::Cache,
+    path: &Path,
+    fp: &str,
+    cancel: &cinecut_media::CancelToken,
+) -> Result<Vec<u8>, String> {
+    let within = (4096, 4096);
+    let file = cache.still_file(fp, within)?;
+    if !file.is_file() {
+        cinecut_media::still::prepare(backend, path, Some(within), &file, cancel)
+            .map_err(|e| format!("cannot prepare it for drawings: {e}"))?;
+        cache.trim_stills(crate::STILL_CACHE_BYTES);
+    } else {
+        crate::cache::touch(&file);
+    }
+    // Its rows, barely compressed, may take more than a file drawings take as it is.
+    let most = limits::IMAGE_PIXELS * 4 + (1 << 20);
+    read_at_most(&file, &file.to_string_lossy(), most)
 }
 
 /// A file a library holds, by the reference drawings use for it.
@@ -167,6 +242,11 @@ pub struct Shelf {
     lib: Arc<Library>,
     /// Reference → fingerprint of the bytes loaded under it.
     loaded: HashMap<String, String>,
+    /// Reads pictures drawings could not take as they are (turned, large, HEIC and the other
+    /// formats `load()` takes) from a copy prepared by FFmpeg.
+    pictures: Option<(cinecut_media::Backend, crate::cache::Cache)>,
+    /// Stops such a preparation: the token of the call that loads ([`Shelf::cancel_with`]).
+    cancel: cinecut_media::CancelToken,
 }
 
 impl Default for Shelf {
@@ -180,6 +260,23 @@ impl Shelf {
         Shelf {
             lib: Arc::new(Library::new()),
             loaded: HashMap::new(),
+            pictures: None,
+            cancel: cinecut_media::CancelToken::new(),
+        }
+    }
+
+    /// Preparations of pictures stop when `cancel` is cancelled; `None` gives the shelf a token of
+    /// its own again (a call sets its token before it loads and takes it back after).
+    pub fn cancel_with(&mut self, cancel: Option<&cinecut_media::CancelToken>) {
+        self.cancel = cancel.cloned().unwrap_or_default();
+    }
+
+    /// A shelf that reads any picture file FFmpeg reads (`still::prepare`), not only the PNG
+    /// and JPEG files drawings take as they are.
+    pub fn with_pictures(backend: cinecut_media::Backend, cache: crate::cache::Cache) -> Shelf {
+        Shelf {
+            pictures: Some((backend, cache)),
+            ..Shelf::new()
         }
     }
 
@@ -238,8 +335,26 @@ impl Shelf {
             let (p, fp) = &now[i];
             let w = &wants[i];
             let added = match w {
-                Want::Image(f) => read_at_most(p, &f.path, MAX_IMAGE_FILE)
-                    .and_then(|bytes| lib.add_image(f, bytes)),
+                // A file whose stored pixels are not the picture is drawn from a copy.
+                Want::Image(f) if f.prepared && self.pictures.is_some() => match &self.pictures {
+                    Some((backend, cache)) => prepared_image(backend, cache, p, fp, &self.cancel)
+                        .and_then(|bytes| lib.add_image(f, bytes)),
+                    None => Err(String::new()),
+                },
+                Want::Image(f) => match read_at_most(p, &f.path, MAX_IMAGE_FILE)
+                    .and_then(|bytes| lib.add_image(f, bytes))
+                {
+                    // Drawings take the file as it is, as they always did; others from a copy.
+                    Ok(()) => Ok(()),
+                    Err(e) => match &self.pictures {
+                        Some((backend, cache)) => {
+                            prepared_image(backend, cache, p, fp, &self.cancel)
+                                .and_then(|bytes| lib.add_image(f, bytes))
+                                .map_err(|p| format!("{e}; {p}"))
+                        }
+                        None => Err(e),
+                    },
+                },
                 Want::Font(f) => read_at_most(p, &f.path, limits::FONT_BYTES as u64)
                     .and_then(|bytes| lib.add_font(f, bytes)),
                 Want::Lut(f) => read_at_most(p, &f.path, MAX_LUT_FILE)
@@ -300,20 +415,34 @@ impl Prepared {
 /// library its paints were prepared with.
 pub struct FxPainters {
     prepared: Prepared,
+    /// The picture files of the render prepared for it, by the path of the picture
+    /// (`RenderPlan::stills`): a clip of one is painted from it.
+    stills: BTreeMap<String, PreparedStill>,
 }
 
 impl FxPainters {
-    pub fn new(prepared: Prepared) -> FxPainters {
-        FxPainters { prepared }
+    pub fn new(prepared: Prepared, stills: BTreeMap<String, PreparedStill>) -> FxPainters {
+        FxPainters { prepared, stills }
     }
 
     /// The key of the pictures of `paint` (`Prepared::key`); one that was not prepared gets a
-    /// key no picture has.
+    /// key no picture has. A clip of a picture file is painted from the file prepared for it.
     pub fn key(&self, paint: &Paint) -> String {
+        let photo = match self.photo(paint) {
+            Some(st) => format!("-photo{}-{}x{}", STILL_VERSION, st.size.0, st.size.1),
+            None => String::new(),
+        };
         match self.prepared.key(paint) {
-            Some(k) => format!("fx-{k}"),
+            Some(k) => format!("fx-{k}{photo}"),
             None => format!("unprepared-{}", fnv1a64(paint.key().as_bytes())),
         }
+    }
+
+    /// The prepared file of the picture a clip of a picture file shows.
+    fn photo(&self, paint: &Paint) -> Option<&PreparedStill> {
+        let input = paint.inputs.first().filter(|i| i.picture.still > 0)?;
+        let key = cinecut_model::plan::still_key(&input.path, input.picture.still);
+        self.stills.get(&key)
     }
 }
 
@@ -325,7 +454,15 @@ impl cinecut_media::Painters for FxPainters {
         alpha: bool,
     ) -> Result<Box<dyn cinecut_media::Painter + '_>, String> {
         let library = Arc::clone(&self.prepared.library);
-        let composer = Composer::new(paint, library, size, alpha).map_err(|e| fx_text(&e))?;
+        let mut composer = Composer::new(paint, library, size, alpha).map_err(|e| fx_text(&e))?;
+        if let Some(st) = self.photo(paint) {
+            let data = std::fs::read(&st.file)
+                .map_err(|e| format!("the prepared picture {}: {e}", st.file.display()))?;
+            let canvas = cinecut_effects::still_canvas(&data)?;
+            composer = composer
+                .with_photo(paint, canvas)
+                .map_err(|e| fx_text(&e))?;
+        }
         Ok(Box::new(FxPainter(composer)))
     }
 

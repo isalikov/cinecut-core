@@ -21,6 +21,8 @@
 //!   `cinecut.drawing`, with the drawing's arguments as `parameters` and what it draws (template
 //!   file or effect) in its `metadata.cinecut`. Effects on a clip go to the clip's
 //!   `metadata.cinecut.fx` as Cinecut stores them.
+//! - A picture file is an `ExternalReference.1` without an `available_range`: it has no length
+//!   of its own, and a clip of it any.
 
 use crate::fx::FxValue;
 use crate::pace::Pace;
@@ -115,6 +117,16 @@ fn plain(v: &FxValue) -> Value {
 /// The media reference of an asset: its file, or the generator of a drawing.
 fn media_reference(a: &Asset, fps: Rate) -> Value {
     let available = range(rt(Time::ZERO, fps), rt(a.media.duration, fps));
+    // A picture has no length of its own: any range of it is available.
+    if a.is_picture() {
+        return json!({
+            "OTIO_SCHEMA": "ExternalReference.1",
+            "name": a.file_name(),
+            "target_url": file_url(&a.path),
+            "available_range": null,
+            "metadata": {}
+        });
+    }
     let Some(d) = &a.drawing else {
         return json!({
             "OTIO_SCHEMA": "ExternalReference.1",
@@ -477,6 +489,7 @@ mod tests {
                 path: "/m/my clip.mp4".into(),
                 fingerprint: "f".into(),
                 drawing: None,
+                picture: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),

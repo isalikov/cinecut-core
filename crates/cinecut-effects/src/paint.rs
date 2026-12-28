@@ -457,6 +457,10 @@ impl Stack {
     /// twice, or not at all). Returns the rect the result covers whole as far as filters of the
     /// next effect are concerned: the picture's when only pictures that kept their rect are
     /// shown, else the frame (or a placed source's clip).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a frame and what it is drawn from"
+    )]
     pub fn compose(
         &self,
         layers: &[Layer],
@@ -465,6 +469,7 @@ impl Stack {
         out: &mut Canvas,
         mut touched: Option<&mut Touched>,
         looks: &Looks,
+        still: Option<&Still>,
     ) -> Result<Rect, FxError> {
         let n = self.size.0 as usize * self.size.1 as usize * 4;
         out.w = self.size.0;
@@ -503,7 +508,8 @@ impl Stack {
             let is_picture = matches!(layer.kind, LayerKind::Picture(0));
             if ops.treats {
                 let s = scratch.get_or_insert_with(|| self.scratch());
-                let (px, rect, changed) = self.treated(layer, &ops, picture, inputs, looks, s)?;
+                let (px, rect, changed) =
+                    self.treated(layer, &ops, (picture, still), inputs, looks, s)?;
                 if let Some(t) = touched.as_deref_mut() {
                     if !is_picture {
                         t.cover_px(&px).map_err(fault)?;
@@ -646,13 +652,19 @@ impl Stack {
         &self,
         layer: &Layer,
         ops: &Ops,
-        picture: Option<(&Canvas, Rect)>,
+        (picture, still): (Option<(&Canvas, Rect)>, Option<&Still>),
         inputs: &[Option<(&Canvas, Rect)>],
         looks: &Looks,
         s: &mut treat::Scratch,
     ) -> Result<(Vec<u8>, Option<Rect>, bool), FxError> {
         let (w, h) = self.size;
         let n = w as usize * h as usize * 4;
+        // The clip's own picture moved first: drawn from the picture file it shows, when it
+        // shows one, in one resampling with the moves.
+        let mut still = still.filter(|_| {
+            matches!(layer.kind, LayerKind::Picture(0))
+                && matches!(ops.steps.first(), Some(LayerOp::Transform(_)))
+        });
         let (mut px, rect) = match &layer.kind {
             LayerKind::Fill(rgba) => {
                 let c = premultiply(*rgba);
@@ -672,7 +684,9 @@ impl Stack {
                 let (p, rect) = self.picture(*i, picture, inputs, &layer.place)?;
                 let mut b = self.buffer();
                 b.clear();
-                b.extend_from_slice(&p.px);
+                if still.is_none() {
+                    b.extend_from_slice(&p.px);
+                }
                 (b, rect)
             }
         };
@@ -687,7 +701,10 @@ impl Stack {
         let mut changed = false;
         for op in &ops.steps {
             if !matches!(op, LayerOp::Transform(_)) {
-                settle(&mut px, self.size, &mut moving, &shape, s);
+                match still.take() {
+                    Some(st) => st.draw(&mut px, self.size, &mut moving, &shape, s),
+                    None => settle(&mut px, self.size, &mut moving, &shape, s),
+                }
             }
             let d = shape.domain(self.size);
             match op {
@@ -740,7 +757,10 @@ impl Stack {
             }
             changed = true;
         }
-        settle(&mut px, self.size, &mut moving, &shape, s);
+        match still.take() {
+            Some(st) => st.draw(&mut px, self.size, &mut moving, &shape, s),
+            None => settle(&mut px, self.size, &mut moving, &shape, s),
+        }
         Ok((px, shape.hard, changed))
     }
 
@@ -878,6 +898,42 @@ fn colour(op: &LayerOp, looks: &Looks, place: &Place) -> Result<Colour, FxError>
         LayerOp::Grade(g) => Ok(Colour::Grade(Box::new(GradeTable::new(g)))),
         LayerOp::Lut(lut) => Ok(Colour::Cube(looks.lut(lut, place)?)),
         _ => Err(fault("an operation on pixels was taken for a colour")),
+    }
+}
+
+/// A picture file a clip shows (a photo), larger than the frame: a clip's own picture that is
+/// moved is drawn from it rather than from its picture at the frame's size, so a zoom shows the
+/// photo's own detail. Drawn without moves, it gives the clip's picture as the composer made it.
+pub(crate) struct Still {
+    /// Premultiplied RGBA at its own size.
+    pub canvas: Arc<Canvas>,
+    /// Where its pixels land in the output: what the clip shows of it onto its picture's rect
+    /// (`inside`), which cuts it, moved or not.
+    pub to_out: Affine,
+}
+
+impl Still {
+    /// Into `px` (the output's size): the picture moved by `moving`, cut to `shape`.
+    fn draw(
+        &self,
+        px: &mut Vec<u8>,
+        size: (u32, u32),
+        moving: &mut Option<(Affine, bool)>,
+        shape: &Shape,
+        s: &mut treat::Scratch,
+    ) {
+        let map = moving.take().map_or(Affine::IDENTITY, |m| m.0);
+        let c = &self.canvas;
+        treat::resample_from(
+            &c.px,
+            (c.w, c.h),
+            px,
+            size,
+            &self.to_out.then(&map),
+            s,
+            true,
+        );
+        treat::mask_quad(px, size, &shape.quad, 0.0, false);
     }
 }
 
@@ -1118,7 +1174,7 @@ impl Painter {
         sizes(self.stack.frame, self.stack.size).map_err(fault)?;
         let layers = self.bound.frame(at, &*self.stack.library)?;
         (self.stack)
-            .compose(&layers, None, &[], out, None, &self.looks)
+            .compose(&layers, None, &[], out, None, &self.looks, None)
             .map(|_| ())
     }
 }
