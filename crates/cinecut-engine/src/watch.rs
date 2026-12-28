@@ -329,11 +329,19 @@ impl WatchReq {
 impl Engine {
     pub fn watch(&mut self, req: &WatchReq, cancel: &CancelToken) -> Reply {
         self.shelf.cancel_with(Some(cancel));
+        self.stopped = None;
         let r = self.watch_inner(req, cancel);
         self.shelf.cancel_with(None);
         match r {
             Ok(r) => r,
-            Err(e) => Reply::err(format!("ERR {e}")),
+            Err(e) => {
+                let r = Reply::err(format!("ERR {e}"));
+                // A render of the timeline that lint stopped says why in the data too.
+                match self.stopped.take() {
+                    Some(d) => r.with_data(crate::diagnostics_data(&d)),
+                    None => r,
+                }
+            }
         }
     }
 

@@ -1,0 +1,547 @@
+# The stable interface of Cinecut Core, one fact a line (docs/API.md). Tests compare it with the
+# program: cinecut-mcp `contract` (tool, arg, reply, version), cinecut-model `codes` (diag) and the
+# unit tests of cinecut-core (cli, exit).
+#
+#   tool NAME                    an MCP tool
+#   arg TOOL.NAME TYPE [required] [enum A|B]   one of its arguments, as tools/list gives it
+#   reply CALL PATH TYPES        a field of structuredContent: CALL names the kind of call
+#                                (stopped: lint stopped it); a[] is each element of array a;
+#                                integer and number apart, times in seconds; any field may be
+#                                null; a type of null only was null in the recorded session
+#   diag CODE SEVERITY           a code of a diagnostic
+#   cli COMMAND OPTION | args N  an option of a command (*: every command), arguments it reads;
+#                                cli --version: the version of the program
+#   exit CODE MEANING            an exit code of the CLI
+#   version mcp ...              where an MCP client reads the version of the program
+#
+# A test fails when a line here is no longer true (a breaking change: delete the line by hand
+# and say so under "Breaking" in CHANGELOG.md) and when something new is not here yet (add the
+# lines it prints, or run the test it names with CINECUT_RECORD=1).
+arg eval.code string
+arg eval.file string
+arg eval.preview boolean
+arg eval.replace boolean
+arg eval.strict boolean
+arg export.from string|number
+arg export.kind string enum final|preview|project|subtitles|otio|edl|fcpxml
+arg export.out string
+arg export.to string|number
+arg inspect.analyze boolean
+arg inspect.from string|number
+arg inspect.id string
+arg inspect.limit integer
+arg inspect.offset integer
+arg inspect.q string enum status|assets|asset|timeline|annotations|transcript|search|proxy|effects|lint|spec|doctor
+arg inspect.tag string
+arg inspect.text string
+arg inspect.to string|number
+arg inspect.topic string
+arg inspect.verify boolean
+arg tx.action string required enum checkpoint|rollback|undo|redo|save|open|new|status
+arg tx.name string
+arg tx.path string
+arg watch.format string enum jpeg|png
+arg watch.from string|number
+arg watch.mode string enum sheet|shots|frames|audio
+arg watch.n integer
+arg watch.size integer
+arg watch.target string required
+arg watch.times array<string|number>
+arg watch.to string|number
+cli * --cache
+cli * --help
+cli * --json
+cli * --read-root
+cli * --root
+cli --version
+cli doctor args 0
+cli eval --no-strict
+cli eval --preview
+cli eval --project
+cli eval --replace
+cli eval args 1
+cli export --from
+cli export --out
+cli export --to
+cli export args 1
+cli init --fps
+cli init --name
+cli init --size
+cli init args 1
+cli inspect --analyze
+cli inspect --from
+cli inspect --id
+cli inspect --limit
+cli inspect --offset
+cli inspect --tag
+cli inspect --text
+cli inspect --to
+cli inspect --verify
+cli inspect args 3
+cli lint args 1
+cli mcp --log
+cli mcp --project
+cli mcp --save-images
+cli mcp args 0
+cli preview --from
+cli preview --out
+cli preview --to
+cli preview args 1
+cli probe args any
+cli scan args any
+cli spec args 1
+cli watch --format
+cli watch --from
+cli watch --mode
+cli watch --n
+cli watch --out
+cli watch --size
+cli watch --target
+cli watch --times
+cli watch --to
+cli watch args 1
+diag ANCHOR_LOST warn
+diag AUDIO_CLIPPING warn
+diag AUDIO_OVERLAP error
+diag AUDIO_PAST_END info
+diag BAD_DUCK error
+diag BAD_EFFECT error
+diag BAD_FADE error
+diag BAD_FOLLOW error
+diag BAD_FPS error
+diag BAD_FREEZE error
+diag BAD_GAIN error
+diag BAD_GAP error
+diag BAD_GRADE error
+diag BAD_ITEM error
+diag BAD_KEYS error
+diag BAD_LEVEL error
+diag BAD_LOUDNESS error
+diag BAD_MARKER error
+diag BAD_PLACEMENT error
+diag BAD_RANGE error
+diag BAD_SAMPLE_RATE error
+diag BAD_SEQUENCE error
+diag BAD_SIZE error
+diag BAD_SPEED error
+diag BAD_SUBTITLES error
+diag BAD_TITLE error
+diag BAD_TRACK error
+diag BAD_TRANSFORM error
+diag BAD_TRANSITION error
+diag BLACK_FRAMES warn
+diag BLURRY_SHOT warn
+diag CUT_IN_SPEECH warn
+diag EFFECT_EMPTY warn
+diag EFFECT_UNKNOWN error
+diag EMPTY_RENDER error
+diag EMPTY_TIMELINE info
+diag FLASHING warn
+diag FOLLOW_CHECK info
+diag FOLLOW_LOST warn
+diag FONT_CHANGED warn
+diag FROZEN_FRAMES warn
+diag GAP info
+diag HDR_TONEMAPPED info
+diag HDR_UNSUPPORTED error
+diag HEAVY_SOURCE info
+diag IMAGE_CHANGED warn
+diag INPUT_HELD info
+diag LETTERBOX info
+diag LOUDNESS_OFF_TARGET warn
+diag LOUD_AUDIO warn
+diag LUT_CHANGED error
+diag MARKER_PAST_END info
+diag MISSING_ASSET error
+diag MISSING_FONT error
+diag MISSING_IMAGE error
+diag MISSING_LUT error
+diag MISSING_MEDIA error
+diag NO_AUDIO info
+diag NO_AUDIO_STREAM error
+diag NO_VIDEO error
+diag OUT_OF_RANGE error
+diag OVERLAY_OUTSIDE_FRAME warn
+diag QUIET_AUDIO warn
+diag RATE_CONVERSION info
+diag RENDER_TOO_COMPLEX error
+diag SHORT_CLIP warn
+diag SOURCE_CHANGED error
+diag SUBTITLE_OVERFLOW warn
+diag SUBTITLE_UNCHECKED info
+diag SUBTITLE_UNCONFIRMED warn
+diag TEXT_HEAVY warn
+diag TEXT_MISSING_GLYPHS warn
+diag TEXT_OUTSIDE_SAFE_AREA warn
+diag TEXT_TOO_SMALL warn
+diag TITLE_PAST_END info
+diag TOO_MANY_ASSETS error
+diag TOO_MANY_DRAWINGS error
+diag TOO_MANY_EFFECTS error
+diag TOO_MANY_ITEMS error
+diag TOO_SHORT error
+diag TRANSITION_TOO_LONG error
+diag UNKNOWN_CLIP error
+diag UNKNOWN_SEQUENCE error
+diag UNKNOWN_TITLE error
+diag VFR_SOURCE info
+diag VIDEO_OVERLAP error
+diag VIDEO_PAST_END info
+exit 0 ok
+exit 1 error
+exit 2 usage
+exit 3 invalid edit/lint errors
+exit 4 FFmpeg missing
+reply eval content_id string
+reply eval follows array
+reply eval follows[] object
+reply eval follows[].asset string
+reply eval follows[].check array
+reply eval follows[].disagree array
+reply eval follows[].followed array
+reply eval follows[].followed[] array
+reply eval follows[].followed[][] number
+reply eval follows[].from number
+reply eval follows[].lost array
+reply eval follows[].lost[] array
+reply eval follows[].lost[][] number
+reply eval follows[].name string
+reply eval follows[].outside array
+reply eval follows[].outside[] array
+reply eval follows[].outside[][] number
+reply eval follows[].to number
+reply eval rev integer
+reply eval(stopped) content_id string
+reply eval(stopped) diagnostics array
+reply eval(stopped) diagnostics[] object
+reply eval(stopped) diagnostics[].code string
+reply eval(stopped) diagnostics[].message string
+reply eval(stopped) diagnostics[].object string
+reply eval(stopped) diagnostics[].range array
+reply eval(stopped) diagnostics[].range[] number
+reply eval(stopped) diagnostics[].severity string
+reply eval(stopped) rev integer
+reply export(kind=final) duration number
+reply export(kind=final) elapsed_ms integer
+reply export(kind=final) encoder string
+reply export(kind=final) expected_duration number
+reply export(kind=final) expected_frames integer
+reply export(kind=final) frames integer
+reply export(kind=final) gain_db number
+reply export(kind=final) has_audio boolean
+reply export(kind=final) height integer
+reply export(kind=final) loudness number
+reply export(kind=final) parts integer
+reply export(kind=final) path string
+reply export(kind=final) peak_db number
+reply export(kind=final) problems array
+reply export(kind=final) profile string
+reply export(kind=final) proxies integer
+reply export(kind=final) reused object
+reply export(kind=final) reused.pictures integer
+reply export(kind=final) reused.sounds integer
+reply export(kind=final) sample_rate integer
+reply export(kind=final) size_bytes integer
+reply export(kind=final) width integer
+reply export(kind=preview) duration number
+reply export(kind=preview) elapsed_ms integer
+reply export(kind=preview) encoder string
+reply export(kind=preview) expected_duration number
+reply export(kind=preview) expected_frames integer
+reply export(kind=preview) frames integer
+reply export(kind=preview) gain_db number
+reply export(kind=preview) has_audio boolean
+reply export(kind=preview) height integer
+reply export(kind=preview) loudness number
+reply export(kind=preview) parts integer
+reply export(kind=preview) path string
+reply export(kind=preview) peak_db number
+reply export(kind=preview) problems array
+reply export(kind=preview) profile string
+reply export(kind=preview) proxies integer
+reply export(kind=preview) reused object
+reply export(kind=preview) reused.pictures integer
+reply export(kind=preview) reused.sounds integer
+reply export(kind=preview) sample_rate integer
+reply export(kind=preview) size_bytes integer
+reply export(kind=preview) width integer
+reply export(stopped) diagnostics array
+reply export(stopped) diagnostics[] object
+reply export(stopped) diagnostics[].code string
+reply export(stopped) diagnostics[].message string
+reply export(stopped) diagnostics[].object string
+reply export(stopped) diagnostics[].range array
+reply export(stopped) diagnostics[].range[] number
+reply export(stopped) diagnostics[].severity string
+reply inspect(q=asset) asset object
+reply inspect(q=asset) video_analysis object
+reply inspect(q=asset) video_analysis.black array
+reply inspect(q=asset) video_analysis.black[] array
+reply inspect(q=asset) video_analysis.black[][] number
+reply inspect(q=asset) video_analysis.duration number
+reply inspect(q=asset) video_analysis.frames integer
+reply inspect(q=asset) video_analysis.frozen array
+reply inspect(q=asset) video_analysis.frozen[] array
+reply inspect(q=asset) video_analysis.frozen[][] number
+reply inspect(q=asset) video_analysis.gradual array
+reply inspect(q=asset) video_analysis.shots array
+reply inspect(q=asset) video_analysis.shots[] object
+reply inspect(q=asset) video_analysis.shots[].end number
+reply inspect(q=asset) video_analysis.shots[].luma number
+reply inspect(q=asset) video_analysis.shots[].motion number
+reply inspect(q=asset) video_analysis.shots[].n integer
+reply inspect(q=asset) video_analysis.shots[].rep number
+reply inspect(q=asset) video_analysis.shots[].sharpness number
+reply inspect(q=asset) video_analysis.shots[].start number
+reply inspect(q=doctor) ffmpeg_min string
+reply inspect(q=doctor) ffmpeg_version_ok boolean
+reply inspect(q=doctor) ok boolean
+reply inspect(q=doctor) transcriber string
+reply inspect(q=doctor) version string
+reply inspect(q=effects) follows array
+reply inspect(q=effects) follows[] object
+reply inspect(q=effects) follows[].asset string
+reply inspect(q=effects) follows[].check array
+reply inspect(q=effects) follows[].disagree array
+reply inspect(q=effects) follows[].followed array
+reply inspect(q=effects) follows[].followed[] array
+reply inspect(q=effects) follows[].followed[][] number
+reply inspect(q=effects) follows[].from number
+reply inspect(q=effects) follows[].lost array
+reply inspect(q=effects) follows[].lost[] array
+reply inspect(q=effects) follows[].lost[][] number
+reply inspect(q=effects) follows[].name string
+reply inspect(q=effects) follows[].outside array
+reply inspect(q=effects) follows[].outside[] array
+reply inspect(q=effects) follows[].outside[][] number
+reply inspect(q=effects) follows[].to number
+reply inspect(q=effects,id=EFFECT) clips array
+reply inspect(q=effects,id=EFFECT) clips[] string
+reply inspect(q=effects,id=EFFECT) drawing_files object
+reply inspect(q=effects,id=EFFECT) drawings array
+reply inspect(q=effects,id=EFFECT) effect string
+reply inspect(q=effects,id=EFFECT) error null
+reply inspect(q=effects,id=EFFECT) params array
+reply inspect(q=effects,id=EFFECT) params[] object
+reply inspect(q=effects,id=EFFECT) params[].default string
+reply inspect(q=effects,id=EFFECT) params[].name string
+reply inspect(q=effects,id=EFFECT) source string
+reply inspect(q=effects,id=EFFECT) transitions array
+reply inspect(q=effects,id=FOLLOW) asset string
+reply inspect(q=effects,id=FOLLOW) check array
+reply inspect(q=effects,id=FOLLOW) disagree array
+reply inspect(q=effects,id=FOLLOW) followed array
+reply inspect(q=effects,id=FOLLOW) followed[] array
+reply inspect(q=effects,id=FOLLOW) followed[][] number
+reply inspect(q=effects,id=FOLLOW) from number
+reply inspect(q=effects,id=FOLLOW) lost array
+reply inspect(q=effects,id=FOLLOW) lost[] array
+reply inspect(q=effects,id=FOLLOW) lost[][] number
+reply inspect(q=effects,id=FOLLOW) name string
+reply inspect(q=effects,id=FOLLOW) outside array
+reply inspect(q=effects,id=FOLLOW) outside[] array
+reply inspect(q=effects,id=FOLLOW) outside[][] number
+reply inspect(q=effects,id=FOLLOW) to number
+reply inspect(q=lint) diagnostics array
+reply inspect(q=lint) diagnostics[] object
+reply inspect(q=lint) diagnostics[].code string
+reply inspect(q=lint) diagnostics[].message string
+reply inspect(q=lint) diagnostics[].object string
+reply inspect(q=lint) diagnostics[].range array
+reply inspect(q=lint) diagnostics[].range[] number
+reply inspect(q=lint) diagnostics[].severity string
+reply inspect(q=search) hits array
+reply inspect(q=search) hits[] object
+reply inspect(q=search) hits[].asset string
+reply inspect(q=search) hits[].end number
+reply inspect(q=search) hits[].kind string
+reply inspect(q=search) hits[].on_v1 array
+reply inspect(q=search) hits[].on_v1[] string
+reply inspect(q=search) hits[].start number
+reply inspect(q=search) query string
+reply inspect(q=timeline) audio array
+reply inspect(q=timeline) audio[] object
+reply inspect(q=timeline) audio[].clip string
+reply inspect(q=timeline) audio[].end number
+reply inspect(q=timeline) audio[].follows object
+reply inspect(q=timeline) audio[].follows.clip string
+reply inspect(q=timeline) audio[].follows.end boolean
+reply inspect(q=timeline) audio[].follows.offset number
+reply inspect(q=timeline) audio[].start number
+reply inspect(q=timeline) audio[].track string
+reply inspect(q=timeline) duration number
+reply inspect(q=timeline) overlays array
+reply inspect(q=timeline) overlays[] object
+reply inspect(q=timeline) overlays[].clip string
+reply inspect(q=timeline) overlays[].dur_follows object
+reply inspect(q=timeline) overlays[].dur_follows.clip string
+reply inspect(q=timeline) overlays[].dur_follows.end boolean
+reply inspect(q=timeline) overlays[].dur_follows.offset number
+reply inspect(q=timeline) overlays[].end number
+reply inspect(q=timeline) overlays[].follows object
+reply inspect(q=timeline) overlays[].follows.clip string
+reply inspect(q=timeline) overlays[].follows.end boolean
+reply inspect(q=timeline) overlays[].follows.offset number
+reply inspect(q=timeline) overlays[].start number
+reply inspect(q=timeline) overlays[].track string
+reply inspect(q=timeline) titles array
+reply inspect(q=timeline) titles[] object
+reply inspect(q=timeline) titles[].end number
+reply inspect(q=timeline) titles[].follows object
+reply inspect(q=timeline) titles[].follows.clip string
+reply inspect(q=timeline) titles[].follows.end boolean
+reply inspect(q=timeline) titles[].follows.offset number
+reply inspect(q=timeline) titles[].start number
+reply inspect(q=timeline) titles[].title string
+reply inspect(q=timeline) v1 array
+reply inspect(q=timeline) v1[] object
+reply inspect(q=timeline) v1[].asset string
+reply inspect(q=timeline) v1[].clip string
+reply inspect(q=timeline) v1[].end number
+reply inspect(q=timeline) v1[].kind string
+reply inspect(q=timeline) v1[].src_in number
+reply inspect(q=timeline) v1[].src_out number
+reply inspect(q=timeline) v1[].start number
+reply inspect(q=transcript) asset string
+reply inspect(q=transcript) language string
+reply inspect(q=transcript) model string
+reply inspect(q=transcript) words array
+reply inspect(q=transcript) words[] object
+reply inspect(q=transcript) words[].conf number
+reply inspect(q=transcript) words[].end number
+reply inspect(q=transcript) words[].start number
+reply inspect(q=transcript) words[].text string
+reply inspect(q=transcript,verify=true) asset string
+reply inspect(q=transcript,verify=true) confirmed integer
+reply inspect(q=transcript,verify=true) from number
+reply inspect(q=transcript,verify=true) heard integer
+reply inspect(q=transcript,verify=true) model string
+reply inspect(q=transcript,verify=true) passes array
+reply inspect(q=transcript,verify=true) passes[] object
+reply inspect(q=transcript,verify=true) passes[].dropped integer
+reply inspect(q=transcript,verify=true) passes[].name string
+reply inspect(q=transcript,verify=true) passes[].words array
+reply inspect(q=transcript,verify=true) passes[].words[] object
+reply inspect(q=transcript,verify=true) passes[].words[].conf number
+reply inspect(q=transcript,verify=true) passes[].words[].end number
+reply inspect(q=transcript,verify=true) passes[].words[].start number
+reply inspect(q=transcript,verify=true) passes[].words[].text string
+reply inspect(q=transcript,verify=true) reading string
+reply inspect(q=transcript,verify=true) slots array
+reply inspect(q=transcript,verify=true) slots[] object
+reply inspect(q=transcript,verify=true) slots[].agreed integer
+reply inspect(q=transcript,verify=true) slots[].confirmed string
+reply inspect(q=transcript,verify=true) slots[].end number
+reply inspect(q=transcript,verify=true) slots[].heard integer
+reply inspect(q=transcript,verify=true) slots[].start number
+reply inspect(q=transcript,verify=true) slots[].thin boolean
+reply inspect(q=transcript,verify=true) slots[].variants array
+reply inspect(q=transcript,verify=true) slots[].variants[] object
+reply inspect(q=transcript,verify=true) slots[].variants[].passes integer
+reply inspect(q=transcript,verify=true) slots[].variants[].text string
+reply inspect(q=transcript,verify=true) thin integer
+reply inspect(q=transcript,verify=true) to number
+reply inspect(q=transcript,verify=true) unconfirmed integer
+reply tx rev integer
+reply watch(mode=audio) clipped_windows integer
+reply watch(mode=audio) lufs number
+reply watch(mode=audio) mode string
+reply watch(mode=audio) peak_db number
+reply watch(mode=audio) rms_db number
+reply watch(mode=audio) silence array
+reply watch(mode=audio) silence[] array
+reply watch(mode=audio) silence[][] number
+reply watch(mode=audio) target string
+reply watch(mode=frames) frames array
+reply watch(mode=frames) frames[] object
+reply watch(mode=frames) frames[].clip string
+reply watch(mode=frames) frames[].clip_offset string
+reply watch(mode=frames) frames[].i integer
+reply watch(mode=frames) frames[].source string
+reply watch(mode=frames) frames[].src string
+reply watch(mode=frames) frames[].src_s number
+reply watch(mode=frames) mode string
+reply watch(mode=frames) target string
+reply watch(mode=sheet) follow object
+reply watch(mode=sheet) follow.asset string
+reply watch(mode=sheet) follow.check array
+reply watch(mode=sheet) follow.disagree array
+reply watch(mode=sheet) follow.followed array
+reply watch(mode=sheet) follow.followed[] array
+reply watch(mode=sheet) follow.followed[][] number
+reply watch(mode=sheet) follow.from number
+reply watch(mode=sheet) follow.lost array
+reply watch(mode=sheet) follow.lost[] array
+reply watch(mode=sheet) follow.lost[][] number
+reply watch(mode=sheet) follow.name string
+reply watch(mode=sheet) follow.outside array
+reply watch(mode=sheet) follow.outside[] array
+reply watch(mode=sheet) follow.outside[][] number
+reply watch(mode=sheet) follow.to number
+reply watch(mode=sheet) frames array
+reply watch(mode=sheet) frames[] object
+reply watch(mode=sheet) frames[].asset string
+reply watch(mode=sheet) frames[].check boolean
+reply watch(mode=sheet) frames[].clip string
+reply watch(mode=sheet) frames[].clip_offset string
+reply watch(mode=sheet) frames[].disagree null
+reply watch(mode=sheet) frames[].drawing string
+reply watch(mode=sheet) frames[].effect string
+reply watch(mode=sheet) frames[].follow string
+reply watch(mode=sheet) frames[].frame integer
+reply watch(mode=sheet) frames[].given array
+reply watch(mode=sheet) frames[].given[] number
+reply watch(mode=sheet) frames[].i integer
+reply watch(mode=sheet) frames[].item integer
+reply watch(mode=sheet) frames[].overlays array
+reply watch(mode=sheet) frames[].overlays[] string
+reply watch(mode=sheet) frames[].place array
+reply watch(mode=sheet) frames[].place[] number
+reply watch(mode=sheet) frames[].shot integer
+reply watch(mode=sheet) frames[].source string
+reply watch(mode=sheet) frames[].src string
+reply watch(mode=sheet) frames[].src_s number
+reply watch(mode=sheet) frames[].state string
+reply watch(mode=sheet) frames[].t string
+reply watch(mode=sheet) frames[].t_s number
+reply watch(mode=sheet) mode string
+reply watch(mode=sheet) target string
+reply watch(mode=shots) frames array
+reply watch(mode=shots) frames[] object
+reply watch(mode=shots) frames[].asset string
+reply watch(mode=shots) frames[].clip string
+reply watch(mode=shots) frames[].frame integer
+reply watch(mode=shots) frames[].from string
+reply watch(mode=shots) frames[].i integer
+reply watch(mode=shots) frames[].item integer
+reply watch(mode=shots) frames[].luma number
+reply watch(mode=shots) frames[].motion number
+reply watch(mode=shots) frames[].overlays array
+reply watch(mode=shots) frames[].overlays[] string
+reply watch(mode=shots) frames[].sharpness number
+reply watch(mode=shots) frames[].shot integer
+reply watch(mode=shots) frames[].shot_end string
+reply watch(mode=shots) frames[].shot_start string
+reply watch(mode=shots) frames[].source string
+reply watch(mode=shots) frames[].src string
+reply watch(mode=shots) frames[].src_s number
+reply watch(mode=shots) frames[].t string
+reply watch(mode=shots) frames[].t_s number
+reply watch(mode=shots) frames[].to string
+reply watch(mode=shots) frames[].transition string
+reply watch(mode=shots) mode string
+reply watch(mode=shots) target string
+reply watch(stopped) diagnostics array
+reply watch(stopped) diagnostics[] object
+reply watch(stopped) diagnostics[].code string
+reply watch(stopped) diagnostics[].message string
+reply watch(stopped) diagnostics[].object string
+reply watch(stopped) diagnostics[].range array
+reply watch(stopped) diagnostics[].range[] number
+reply watch(stopped) diagnostics[].severity string
+tool eval
+tool export
+tool inspect
+tool tx
+tool watch
+version mcp initialize serverInfo.version

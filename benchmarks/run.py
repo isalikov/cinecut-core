@@ -85,7 +85,7 @@ def main():
         # 2. Full structural + audio analysis (cold), then cached.
         shutil.rmtree(cache, ignore_errors=True)
         dt, rss, out = timed(base + ["scan", "--json"] + files, work, env)
-        frames = sum(d["video_analysis"]["frames"] for d in json.loads(out)["data"] if "video_analysis" in d)
+        frames = sum(d["video_analysis"]["frames"] for d in json.loads(out)["data"]["assets"] if "video_analysis" in d)
         results["scan_cold_s"] = dt
         results["scan_frames"] = frames
         results["scan_peak_rss"] = rss

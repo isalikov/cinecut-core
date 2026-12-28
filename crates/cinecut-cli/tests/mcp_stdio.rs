@@ -151,6 +151,40 @@ fn handshake_tools_and_errors() {
     assert!(text(&r).contains("requires 'code'"), "{r}");
     let r = c.call("inspect", json!({ "q": "spec", "topic": "time" }));
     assert!(text(&r).contains("flicks"), "{r}");
+    // An argument a tool does not know is refused, named with the nearest known one, and
+    // nothing is done (D68): the edit stays at its revision. `null` is not given.
+    let rev = |c: &mut Client| {
+        c.call("tx", json!({ "action": "status" }))["structuredContent"]["rev"].clone()
+    };
+    let before = rev(&mut c);
+    let r = c.call("eval", json!({ "code": "x = 2s", "stirct": false }));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(
+        text(&r).contains("unknown argument 'stirct' for eval (did you mean 'strict'?)"),
+        "{r}"
+    );
+    assert_eq!(rev(&mut c), before);
+    let r = c.call(
+        "watch",
+        json!({ "target": "timeline", "sampling": "shots" }),
+    );
+    assert!(
+        text(&r).contains("unknown argument 'sampling' for watch"),
+        "{r}"
+    );
+    let r = c.call("tx", json!({ "action": "checkpoint", "name": 7 }));
+    assert!(text(&r).contains("'name' of tx must be a string"), "{r}");
+    let r = c.call(
+        "eval",
+        json!({ "code": "x = 2s", "strict": null, "preview": null }),
+    );
+    assert_eq!(r["isError"], false, "{r}");
+    // Lint reaches the client as an object (an array was dropped: structuredContent is one).
+    let r = c.call("inspect", json!({ "q": "lint" }));
+    let codes = r["structuredContent"]["diagnostics"]
+        .as_array()
+        .map(|d| d.iter().map(|d| d["code"].clone()).collect::<Vec<_>>());
+    assert_eq!(codes, Some(vec![json!("EMPTY_TIMELINE")]), "{r}");
     // Malformed JSON gets a parse error with a null id; the server keeps running.
     c.send(&json!("not an object"));
     assert_eq!(c.recv()["error"]["code"], -32600);

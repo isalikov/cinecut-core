@@ -94,9 +94,6 @@ impl Args {
         while i < raw.len() {
             let s = &raw[i];
             if let Some((k, v)) = s.split_once('=').filter(|(k, _)| k.starts_with("--")) {
-                if !VALUE_FLAGS.contains(&k) {
-                    return Err(format!("unknown option '{k}'"));
-                }
                 a.flags.push((k.to_string(), Some(v.to_string())));
             } else if VALUE_FLAGS.contains(&s.as_str()) {
                 let v = raw
@@ -104,10 +101,9 @@ impl Args {
                     .ok_or_else(|| format!("option '{s}' needs a value"))?;
                 a.flags.push((s.clone(), Some(v.clone())));
                 i += 1;
-            } else if BOOL_FLAGS.contains(&s.as_str()) {
+            } else if BOOL_FLAGS.contains(&s.as_str()) || s.starts_with("--") {
+                // An unknown option is refused once the command is known (`check`).
                 a.flags.push((s.clone(), None));
-            } else if s.starts_with("--") {
-                return Err(format!("unknown option '{s}'"));
             } else {
                 a.pos.push(s.clone());
             }
@@ -135,7 +131,97 @@ impl Args {
     fn has(&self, k: &str) -> bool {
         self.flags.iter().any(|(f, _)| f == k)
     }
+
+    /// Refuse what `cmd` does not use (D68): an option it does not take, a value given to an
+    /// option that takes none, or more arguments than it reads. Such a word was once ignored,
+    /// so a script that mistyped one got another result without a word.
+    fn check(&self, cmd: &str) -> Result<(), String> {
+        let Some(&(_, own, most)) = COMMANDS.iter().find(|c| c.0 == cmd) else {
+            return Ok(()); // `run` answers an unknown command
+        };
+        let takes = |f: &str| own.contains(&f) || GLOBAL_FLAGS.contains(&f);
+        for (f, v) in &self.flags {
+            if !takes(f) {
+                let mut known: Vec<&str> = own.to_vec();
+                known.extend(GLOBAL_FLAGS);
+                return Err(format!(
+                    "'{cmd}' has no option '{f}'{} ({})",
+                    cinecut_lang::error::suggest(f, known.iter().copied()),
+                    if own.is_empty() {
+                        "it takes only the global options".to_string()
+                    } else {
+                        format!("its options: {}", own.join(" "))
+                    }
+                ));
+            }
+            if v.is_some() && !VALUE_FLAGS.contains(&f.as_str()) {
+                return Err(format!("option '{f}' takes no value"));
+            }
+        }
+        if let Some(extra) = most.and_then(|n| self.pos.get(n)) {
+            return Err(format!(
+                "'{cmd}' takes at most {} argument{}, not '{extra}'",
+                most.unwrap_or(0),
+                if most == Some(1) { "" } else { "s" }
+            ));
+        }
+        Ok(())
+    }
 }
+
+/// Exit codes and what they mean (stable, docs/API.md): the recorded list and the end of `USAGE`
+/// are checked against it.
+#[cfg(test)]
+const EXITS: &[(u8, &str)] = &[
+    (0, "ok"),
+    (1, "error"),
+    (2, "usage"),
+    (3, "invalid edit/lint errors"),
+    (4, "FFmpeg missing"),
+];
+
+/// Options every command takes.
+const GLOBAL_FLAGS: &[&str] = &["--root", "--read-root", "--cache", "--json", "--help", "-h"];
+
+/// Each command, the options of its own and how many arguments it reads (`None`: any number).
+const COMMANDS: &[(&str, &[&str], Option<usize>)] = &[
+    ("doctor", &[], Some(0)),
+    ("spec", &[], Some(1)),
+    ("init", &["--fps", "--size", "--name"], Some(1)),
+    ("probe", &[], None),
+    ("scan", &[], None),
+    (
+        "watch",
+        &[
+            "--out", "--target", "--mode", "--from", "--to", "--n", "--size", "--times", "--format",
+        ],
+        Some(1),
+    ),
+    (
+        "eval",
+        &["--project", "--no-strict", "--replace", "--preview"],
+        Some(1),
+    ),
+    (
+        "inspect",
+        &[
+            "--id",
+            "--tag",
+            "--text",
+            "--from",
+            "--to",
+            "--verify",
+            "--analyze",
+            "--limit",
+            "--offset",
+        ],
+        Some(3),
+    ),
+    ("lint", &[], Some(1)),
+    ("preview", &["--out", "--from", "--to"], Some(1)),
+    ("export", &["--out", "--from", "--to"], Some(1)),
+    ("mcp", &["--project", "--save-images", "--log"], Some(0)),
+];
 
 enum Fail {
     Usage(String),
@@ -175,6 +261,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let cmd = args.pos.remove(0);
+    if let Err(e) = args.check(&cmd) {
+        eprintln!("error: {e}\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let result = run(&cmd, &args);
     clear_line();
     match result {
@@ -347,6 +437,21 @@ fn finish(args: &Args, reply: Reply, images: &[PathBuf], invalid_is_3: bool) -> 
     } else {
         Err(Fail::Error(String::new()))
     }
+}
+
+/// The reply holds an ERROR diagnostic: lint found one, or stopped the call with it.
+fn lint_errors(r: &Reply) -> bool {
+    (r.data["diagnostics"].as_array()).is_some_and(|d| d.iter().any(|d| d["severity"] == "error"))
+}
+
+/// A whole number given to `flag`, refused when it is not one.
+fn count(args: &Args, flag: &str) -> Result<Option<usize>, Fail> {
+    (args.get(flag))
+        .map(|v| {
+            v.parse()
+                .map_err(|_| Fail::Usage(format!("{flag} must be a whole number, not '{v}'")))
+        })
+        .transpose()
 }
 
 fn time_value(s: Option<&str>) -> Option<Value> {
@@ -533,7 +638,7 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 text.push(r.text.clone());
                 data.push(r.data);
             }
-            let reply = Reply::ok(text.join("\n\n")).with_data(json!(data));
+            let reply = Reply::ok(text.join("\n\n")).with_data(json!({ "assets": data }));
             finish(args, reply, &[], false)
         }
         "watch" => {
@@ -614,6 +719,7 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 .pos
                 .first()
                 .ok_or_else(|| Fail::Usage(format!("{cmd} needs a project file")))?;
+            let (limit, offset) = (count(args, "--limit")?, count(args, "--offset")?);
             let mut e = engine(args, Some(path))?;
             let q = if cmd == "lint" {
                 Some("lint".to_string())
@@ -630,11 +736,11 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 to: time_value(args.get("--to")),
                 verify: args.has("--verify"),
                 analyze: args.has("--analyze"),
-                limit: args.get("--limit").and_then(|v| v.parse().ok()),
-                offset: args.get("--offset").and_then(|v| v.parse().ok()),
+                limit,
+                offset,
             };
             let r = e.inspect(&req, &cancel);
-            let has_errors = cmd == "lint" && r.text.lines().any(|l| l.starts_with("ERROR "));
+            let has_errors = cmd == "lint" && lint_errors(&r);
             emit(args, &r, &[]);
             if !r.ok {
                 Err(Fail::Error(String::new()))
@@ -682,7 +788,7 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 to: time_value(args.get("--to")),
             };
             let r = e.export(&req, &cancel);
-            let invalid = r.text.contains("timeline has errors");
+            let invalid = lint_errors(&r);
             finish(args, r, &[], invalid)
         }
         "mcp" => {
@@ -699,9 +805,48 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
     }
 }
 
+/// The recorded list of the stable interface, shared with the tests of the other crates.
+#[cfg(test)]
+#[path = "../../cinecut-mcp/tests/recorded/mod.rs"]
+mod recorded;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Commands, their options and arguments, exit codes and `--version` against the recorded
+    /// list of the stable interface (docs/schema/contract.txt).
+    #[test]
+    fn commands_are_as_recorded() {
+        let mut found = std::collections::BTreeSet::new();
+        found.insert("cli --version".to_string());
+        for f in GLOBAL_FLAGS.iter().filter(|f| **f != "-h") {
+            found.insert(format!("cli * {f}"));
+        }
+        for (cmd, own, most) in COMMANDS {
+            let n = most.map_or("any".to_string(), |n| n.to_string());
+            found.insert(format!("cli {cmd} args {n}"));
+            for f in *own {
+                found.insert(format!("cli {cmd} {f}"));
+                assert!(USAGE.contains(f), "{f} of {cmd} is not in USAGE");
+            }
+            assert!(USAGE.contains(&format!("cinecut-core {cmd}")), "{cmd}");
+        }
+        let said: Vec<String> = EXITS.iter().map(|(c, m)| format!("{c} {m}")).collect();
+        assert!(
+            USAGE.contains(&format!("Exit codes: {}.", said.join(", "))),
+            "USAGE and EXITS differ"
+        );
+        for (c, m) in EXITS {
+            found.insert(format!("exit {c} {m}"));
+        }
+        crate::recorded::check(
+            env!("CARGO_MANIFEST_DIR"),
+            &["cli", "exit"],
+            &found,
+            "cargo test -p cinecut-cli --bin cinecut-core commands_are_as_recorded",
+        );
+    }
 
     #[test]
     fn media_names_are_names_a_script_may_assign() {

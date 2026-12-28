@@ -125,10 +125,20 @@ fn previews_in_parts_report_every_step_and_keep_their_parts() {
     // Parts made with a listener are the parts made without one (the same keys), and the other
     // way round.
     let r = export(&mut e, "preview", "preview.mp4", &CancelToken::new());
-    assert_eq!(r.data["reused"], serde_json::json!([n, n]), "{}", r.data);
+    assert_eq!(
+        r.data["reused"],
+        serde_json::json!({ "pictures": n, "sounds": n }),
+        "{}",
+        r.data
+    );
     let (token, heard) = listening();
     let r = export(&mut e, "preview", "preview.mp4", &token);
-    assert_eq!(r.data["reused"], serde_json::json!([n, n]), "{}", r.data);
+    assert_eq!(
+        r.data["reused"],
+        serde_json::json!({ "pictures": n, "sounds": n }),
+        "{}",
+        r.data
+    );
     steady(&heard);
 }
 

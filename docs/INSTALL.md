@@ -100,7 +100,7 @@ close   = alpha | trim(16.5s, 20s) | fade_out(1s)
 timeline(open, calm, texture, close)
 ```
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg missing. `--json` gives machine-readable output.
+Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg missing. `--json` gives machine-readable output. An option a command does not use is refused (exit 2). What stays the same between releases: [API.md](API.md).
 
 ## Uninstalling
 

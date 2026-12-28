@@ -349,6 +349,7 @@ fn a_length_that_follows_the_film_is_shown() {
     );
     assert_eq!(t.data["overlays"][0]["dur_follows"]["clip"], "");
     assert_eq!(t.data["overlays"][0]["dur_follows"]["end"], true);
+    assert_eq!(t.data["overlays"][0]["dur_follows"]["offset"], 0.0);
 
     // The film grows: so does the bar.
     let r = e.eval(&card(6), &EvalOpts::default(), &c);

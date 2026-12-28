@@ -251,6 +251,8 @@ pub struct Engine {
     /// The clocks of the video of sources (by fingerprint) and of their proxies (by path), D58:
     /// learnt once, kept here (shared with snapshots) and in the cache.
     clocks: Arc<std::sync::Mutex<std::collections::HashMap<String, Clock>>>,
+    /// The diagnostics of the last render that lint stopped (`render_to`), for the reply.
+    stopped: Option<Vec<Diagnostic>>,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -629,6 +631,7 @@ impl Engine {
             fx_lint: fx_lint::Answers::default(),
             entries: Default::default(),
             clocks: Default::default(),
+            stopped: None,
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -697,6 +700,7 @@ impl Engine {
             fx_lint: self.fx_lint.clone(),
             entries: Arc::clone(&self.entries),
             clocks: Arc::clone(&self.clocks),
+            stopped: None,
         }
     }
 
@@ -1045,18 +1049,8 @@ impl Engine {
         };
         let diags = self.lint_now(&outcome.project);
         if opts.strict && validate::has_errors(&diags) {
-            let mut t = format!(
-                "ERR invalid result; rolled back: rev={} unchanged",
-                self.rev()
-            );
-            for d in diags
-                .iter()
-                .filter(|d| d.severity == Severity::Error)
-                .take(8)
-            {
-                t.push_str(&format!("\n{d}"));
-            }
-            return Reply::err(t);
+            let what = format!("invalid result; rolled back: rev={} unchanged", self.rev());
+            return stopped_by_lint(&diags, &what, "");
         }
         let follows: Vec<Value> = (outcome.follows.iter())
             .filter_map(|n| (outcome.project.follows.get(n)).map(|f| follow::data(n, f)))
@@ -1091,9 +1085,14 @@ impl Engine {
                 reply.text.push_str(&format!("\n{}", self.sync_line()));
             } else {
                 reply.ok = false;
+                reply.data = r.data;
             }
         }
-        reply.data = json!({ "rev": self.rev(), "content_id": self.project().content_id() });
+        let mut data = json!({ "rev": self.rev(), "content_id": self.project().content_id() });
+        if let Some(d) = reply.data.get("diagnostics") {
+            data["diagnostics"] = d.clone();
+        }
+        reply.data = data;
         if !follows.is_empty() {
             reply.data["follows"] = Value::Array(follows);
         }
@@ -1647,17 +1646,10 @@ impl Engine {
             }
         };
         if validate::has_errors(&flashing) {
-            let lines: Vec<String> = (flashing.iter())
-                .filter(|d| d.severity == Severity::Error)
-                .take(6)
-                .map(|d| d.to_string())
-                .collect();
-            return Reply::err(format!(
-                "ERR timeline has errors:\n{}\n(no file was written to {})",
-                lines.join("\n"),
-                out.display()
-            ));
+            let after = format!("\n(no file was written to {})", out.display());
+            return stopped_by_lint(&flashing, "timeline has errors:", &after);
         }
+        self.stopped = None;
         match self.render_to(profile, range, &out, &cancel.reporting(steps[1].clone())) {
             Ok(report) => {
                 progress.finish();
@@ -1665,13 +1657,18 @@ impl Engine {
                 for d in flashing {
                     text.push_str(&format!("\n{d}"));
                 }
-                let data = serde_json::to_value(&report).unwrap_or(Value::Null);
-                Reply::ok(text).with_data(data)
+                Reply::ok(text).with_data(report_data(&report))
             }
-            Err(e) => Reply::err(format!(
-                "ERR {e}\n(no file was written to {})",
-                out.display()
-            )),
+            Err(e) => {
+                let r = Reply::err(format!(
+                    "ERR {e}\n(no file was written to {})",
+                    out.display()
+                ));
+                match self.stopped.take() {
+                    Some(d) => r.with_data(diagnostics_data(&d)),
+                    None => r,
+                }
+            }
         }
     }
 
@@ -1852,6 +1849,7 @@ impl Engine {
                 .take(6)
                 .map(|d| d.to_string())
                 .collect();
+            self.stopped = Some(diags);
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
         let cache = (profile == Profile::Preview).then(|| {
@@ -2376,11 +2374,15 @@ impl Engine {
                         v
                     })
                     .collect();
+                // Anchors in seconds, `end` always there.
+                let anchor = |a: Option<&cinecut_model::project::Anchor>| {
+                    a.map(|a| json!({ "clip": a.clip, "end": a.end, "offset": a.offset.as_secs_f64() }))
+                };
                 let data = json!({
                     "v1": v1,
-                    "overlays": overlays.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": secs(x.start), "end": secs(x.end()), "follows": p.anchors.get(&x.clip), "dur_follows": p.length_anchor(&x.clip)})).collect::<Vec<_>>(),
-                    "audio": audio.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": x.start.as_secs_f64(), "end": x.end.as_secs_f64(), "follows": p.anchors.get(&x.clip)})).collect::<Vec<_>>(),
-                    "titles": titles.iter().map(|x| json!({"title": x.title, "start": secs(x.start), "end": secs(x.start + x.frames), "follows": p.anchors.get(&x.title)})).collect::<Vec<_>>(),
+                    "overlays": overlays.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": secs(x.start), "end": secs(x.end()), "follows": anchor(p.anchors.get(&x.clip)), "dur_follows": anchor(p.length_anchor(&x.clip))})).collect::<Vec<_>>(),
+                    "audio": audio.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": x.start.as_secs_f64(), "end": x.end.as_secs_f64(), "follows": anchor(p.anchors.get(&x.clip))})).collect::<Vec<_>>(),
+                    "titles": titles.iter().map(|x| json!({"title": x.title, "start": secs(x.start), "end": secs(x.start + x.frames), "follows": anchor(p.anchors.get(&x.title))})).collect::<Vec<_>>(),
                     "duration": p.duration().as_secs_f64(),
                 });
                 Reply {
@@ -2515,7 +2517,7 @@ impl Engine {
                     .trim_end()
                     .to_string(),
                 )
-                .with_data(serde_json::to_value(&diags).unwrap_or(Value::Null))
+                .with_data(diagnostics_data(&diags))
             }
             "spec" => match req.topic.as_deref() {
                 None => Reply::ok(cinecut_lang::SPEC),
@@ -2648,7 +2650,7 @@ impl Engine {
                 if !v.frozen.is_empty() {
                     t.push_str(&format!("\nfrozen: {}", ranges(&v.frozen)));
                 }
-                data["video_analysis"] = serde_json::to_value(&v).unwrap_or(Value::Null);
+                data["video_analysis"] = analysis_data(&v);
             }
             None => {
                 t.push_str("\nshots: not analyzed (inspect with analyze=true, or watch mode=shots)")
@@ -2778,15 +2780,11 @@ impl Engine {
         if !uses.is_empty() {
             t.push_str(&format!("\nclips: {}", uses.join(", ")));
         }
-        let mut drawing = json!(d);
-        if let Some(text) = drawing.pointer_mut("/source/text") {
+        // The asset object as the file has it, but the text of its drawing.
+        let mut data = json!({ "asset": a });
+        if let Some(text) = data.pointer_mut("/asset/drawing/source/text") {
             *text = json!(format!("({} bytes)", text.as_str().map_or(0, str::len)));
         }
-        let data = json!({ "asset": {
-            "id": a.id,
-            "duration": a.media.duration,
-            "drawing": drawing,
-        }});
         Reply::ok(t).with_data(data)
     }
 
@@ -3527,6 +3525,91 @@ pub fn asset_line(a: &cinecut_model::Asset) -> String {
         v,
         au
     )
+}
+
+/// Diagnostics as replies give them (`inspect q=lint`, and a call that lint stopped): times in
+/// seconds, as everywhere in replies but the asset object.
+pub fn diagnostics_data(diags: &[Diagnostic]) -> Value {
+    let list: Vec<Value> = (diags.iter())
+        .map(|d| {
+            json!({
+                "severity": d.severity,
+                "code": d.code,
+                "object": d.object,
+                "range": d.range.map(|(a, b)| [a.as_secs_f64(), b.as_secs_f64()]),
+                "message": d.message,
+            })
+        })
+        .collect();
+    json!({ "diagnostics": list })
+}
+
+/// The error of a call that lint stopped before it did anything: the first errors in the text,
+/// every diagnostic in the data, so that a client need not read the text.
+fn stopped_by_lint(diags: &[Diagnostic], what: &str, after: &str) -> Reply {
+    let lines: Vec<String> = (diags.iter())
+        .filter(|d| d.severity == Severity::Error)
+        .take(8)
+        .map(|d| d.to_string())
+        .collect();
+    Reply::err(format!("ERR {what}\n{}{after}", lines.join("\n")))
+        .with_data(diagnostics_data(diags))
+}
+
+/// The cached analysis of a video as `inspect q=asset` gives it: its own shape, times in
+/// seconds (the cache's type may change with the analysis).
+fn analysis_data(v: &cinecut_perception::video::VideoAnalysis) -> Value {
+    let spans = |r: &[(Time, Time)]| -> Vec<[f64; 2]> {
+        r.iter()
+            .map(|(a, b)| [a.as_secs_f64(), b.as_secs_f64()])
+            .collect()
+    };
+    json!({
+        "frames": v.frames,
+        "duration": v.duration.as_secs_f64(),
+        "shots": v.shots.iter().map(|s| json!({
+            "n": s.n,
+            "start": s.start.as_secs_f64(),
+            "end": s.end.as_secs_f64(),
+            "rep": s.rep.as_secs_f64(),
+            "motion": s.motion,
+            "luma": s.luma,
+            "sharpness": s.sharpness,
+        })).collect::<Vec<_>>(),
+        "black": spans(&v.black),
+        "frozen": spans(&v.frozen),
+        "gradual": v.gradual.iter().map(|g| json!({
+            "kind": g.kind,
+            "start": g.start.as_secs_f64(),
+            "end": g.end.as_secs_f64(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A render report as `export` gives it: times in seconds.
+pub fn report_data(r: &RenderReport) -> Value {
+    json!({
+        "path": r.path,
+        "profile": r.profile,
+        "width": r.width,
+        "height": r.height,
+        "expected_frames": r.expected_frames,
+        "frames": r.frames,
+        "expected_duration": r.expected_duration.as_secs_f64(),
+        "duration": r.duration.map(Time::as_secs_f64),
+        "has_audio": r.has_audio,
+        "sample_rate": r.sample_rate,
+        "size_bytes": r.size_bytes,
+        "encoder": r.encoder,
+        "elapsed_ms": r.elapsed_ms,
+        "problems": r.problems,
+        "loudness": r.loudness,
+        "peak_db": r.peak_db,
+        "gain_db": r.gain_db,
+        "parts": r.parts,
+        "reused": { "pictures": r.reused.0, "sounds": r.reused.1 },
+        "proxies": r.proxies,
+    })
 }
 
 pub fn report_line(r: &RenderReport) -> String {

@@ -30,6 +30,100 @@ impl Severity {
     }
 }
 
+/// Every code a diagnostic may have, with its severity, sorted. Codes are part of the stable
+/// interface (docs/API.md): projects name them in `settings.lint.ignore` and clients act on them.
+/// `Diagnostic::new` refuses another in debug builds, so the tests catch a code made without
+/// being listed here (and in docs/schema/contract.txt).
+pub const CODES: &[(&str, Severity)] = &[
+    ("ANCHOR_LOST", Severity::Warn),
+    ("AUDIO_CLIPPING", Severity::Warn),
+    ("AUDIO_OVERLAP", Severity::Error),
+    ("AUDIO_PAST_END", Severity::Info),
+    ("BAD_DUCK", Severity::Error),
+    ("BAD_EFFECT", Severity::Error),
+    ("BAD_FADE", Severity::Error),
+    ("BAD_FOLLOW", Severity::Error),
+    ("BAD_FPS", Severity::Error),
+    ("BAD_FREEZE", Severity::Error),
+    ("BAD_GAIN", Severity::Error),
+    ("BAD_GAP", Severity::Error),
+    ("BAD_GRADE", Severity::Error),
+    ("BAD_ITEM", Severity::Error),
+    ("BAD_KEYS", Severity::Error),
+    ("BAD_LEVEL", Severity::Error),
+    ("BAD_LOUDNESS", Severity::Error),
+    ("BAD_MARKER", Severity::Error),
+    ("BAD_PLACEMENT", Severity::Error),
+    ("BAD_RANGE", Severity::Error),
+    ("BAD_SAMPLE_RATE", Severity::Error),
+    ("BAD_SEQUENCE", Severity::Error),
+    ("BAD_SIZE", Severity::Error),
+    ("BAD_SPEED", Severity::Error),
+    ("BAD_SUBTITLES", Severity::Error),
+    ("BAD_TITLE", Severity::Error),
+    ("BAD_TRACK", Severity::Error),
+    ("BAD_TRANSFORM", Severity::Error),
+    ("BAD_TRANSITION", Severity::Error),
+    ("BLACK_FRAMES", Severity::Warn),
+    ("BLURRY_SHOT", Severity::Warn),
+    ("CUT_IN_SPEECH", Severity::Warn),
+    ("EFFECT_EMPTY", Severity::Warn),
+    ("EFFECT_UNKNOWN", Severity::Error),
+    ("EMPTY_RENDER", Severity::Error),
+    ("EMPTY_TIMELINE", Severity::Info),
+    ("FLASHING", Severity::Warn),
+    ("FOLLOW_CHECK", Severity::Info),
+    ("FOLLOW_LOST", Severity::Warn),
+    ("FONT_CHANGED", Severity::Warn),
+    ("FROZEN_FRAMES", Severity::Warn),
+    ("GAP", Severity::Info),
+    ("HDR_TONEMAPPED", Severity::Info),
+    ("HDR_UNSUPPORTED", Severity::Error),
+    ("HEAVY_SOURCE", Severity::Info),
+    ("IMAGE_CHANGED", Severity::Warn),
+    ("INPUT_HELD", Severity::Info),
+    ("LETTERBOX", Severity::Info),
+    ("LOUDNESS_OFF_TARGET", Severity::Warn),
+    ("LOUD_AUDIO", Severity::Warn),
+    ("LUT_CHANGED", Severity::Error),
+    ("MARKER_PAST_END", Severity::Info),
+    ("MISSING_ASSET", Severity::Error),
+    ("MISSING_FONT", Severity::Error),
+    ("MISSING_IMAGE", Severity::Error),
+    ("MISSING_LUT", Severity::Error),
+    ("MISSING_MEDIA", Severity::Error),
+    ("NO_AUDIO", Severity::Info),
+    ("NO_AUDIO_STREAM", Severity::Error),
+    ("NO_VIDEO", Severity::Error),
+    ("OUT_OF_RANGE", Severity::Error),
+    ("OVERLAY_OUTSIDE_FRAME", Severity::Warn),
+    ("QUIET_AUDIO", Severity::Warn),
+    ("RATE_CONVERSION", Severity::Info),
+    ("RENDER_TOO_COMPLEX", Severity::Error),
+    ("SHORT_CLIP", Severity::Warn),
+    ("SOURCE_CHANGED", Severity::Error),
+    ("SUBTITLE_OVERFLOW", Severity::Warn),
+    ("SUBTITLE_UNCHECKED", Severity::Info),
+    ("SUBTITLE_UNCONFIRMED", Severity::Warn),
+    ("TEXT_HEAVY", Severity::Warn),
+    ("TEXT_MISSING_GLYPHS", Severity::Warn),
+    ("TEXT_OUTSIDE_SAFE_AREA", Severity::Warn),
+    ("TEXT_TOO_SMALL", Severity::Warn),
+    ("TITLE_PAST_END", Severity::Info),
+    ("TOO_MANY_ASSETS", Severity::Error),
+    ("TOO_MANY_DRAWINGS", Severity::Error),
+    ("TOO_MANY_EFFECTS", Severity::Error),
+    ("TOO_MANY_ITEMS", Severity::Error),
+    ("TOO_SHORT", Severity::Error),
+    ("TRANSITION_TOO_LONG", Severity::Error),
+    ("UNKNOWN_CLIP", Severity::Error),
+    ("UNKNOWN_SEQUENCE", Severity::Error),
+    ("UNKNOWN_TITLE", Severity::Error),
+    ("VFR_SOURCE", Severity::Info),
+    ("VIDEO_OVERLAP", Severity::Error),
+    ("VIDEO_PAST_END", Severity::Info),
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -48,6 +142,10 @@ impl Diagnostic {
         object: impl Into<String>,
         message: impl Into<String>,
     ) -> Diagnostic {
+        debug_assert!(
+            CODES.contains(&(code, severity)),
+            "diagnostic {code} ({severity:?}) is not in validate::CODES"
+        );
         Diagnostic {
             severity,
             code: code.into(),
@@ -1201,14 +1299,29 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                         let src_ar = v.display_width as u64 * s.height as u64;
                         let dst_ar = v.display_height as u64 * s.width as u64;
                         if src_ar.abs_diff(dst_ar) * 100 > dst_ar {
+                            // Effects or a zoom may fill the frame: then bars are not certain.
+                            let filled = p.clips.get(clip).is_some_and(|c| {
+                                !c.fx.is_empty()
+                                    || c.transform.is_some()
+                                    || !c.keys.scale.is_empty()
+                                    || !c.keys.pos.is_empty()
+                            });
                             out.push(
                                 Diagnostic::new(
                                     Severity::Info,
                                     "LETTERBOX",
                                     clip.clone(),
                                     format!(
-                                        "{}x{} source is fitted into {}x{} with black bars",
-                                        v.display_width, v.display_height, s.width, s.height
+                                        "{}x{} source is fitted into {}x{} {}",
+                                        v.display_width,
+                                        v.display_height,
+                                        s.width,
+                                        s.height,
+                                        if filled {
+                                            "with black bars unless its effects or zoom fill the frame"
+                                        } else {
+                                            "with black bars"
+                                        }
                                     ),
                                 )
                                 .at(start, end),
@@ -2342,6 +2455,22 @@ mod tests {
             codes.contains(&"LETTERBOX") && codes.contains(&"RATE_CONVERSION"),
             "{codes:?}"
         );
+        let letterbox = |p: &Project| {
+            (validate(p).into_iter())
+                .find(|d| d.code == "LETTERBOX")
+                .map(|d| d.message)
+                .unwrap_or_default()
+        };
+        assert!(letterbox(&p).ends_with("into 1080x1920 with black bars"));
+        // A zoom or an effect may fill the frame: the bars are not certain.
+        let mut zoomed = p.clone();
+        zoomed.clips.get_mut("c").unwrap().keys.scale =
+            vec![crate::project::Key::new(Time::ZERO, 2.0)];
+        assert!(letterbox(&zoomed).ends_with("unless its effects or zoom fill the frame"));
+        let mut treated = p.clone();
+        treated.clips.get_mut("c").unwrap().fx =
+            vec![crate::effect::EffectUse::new("fill", BTreeMap::new())];
+        assert!(letterbox(&treated).ends_with("unless its effects or zoom fill the frame"));
     }
 
     #[test]

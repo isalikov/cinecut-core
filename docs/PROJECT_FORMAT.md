@@ -2,7 +2,7 @@
 
 ## File
 
-A project is one UTF-8 JSON file (`.cinecut`), written atomically. It references media by absolute canonical path and content fingerprint; media is never copied or modified.
+A project is one UTF-8 JSON file (`.cinecut`), written atomically. It references media by absolute canonical path and content fingerprint; media is never copied or modified. Every field of every version is described by the JSON Schema [schema/project.schema.json](schema/project.schema.json) (2020-12), which allows only what this release writes; [API.md](API.md#project-files) says which release reads which version.
 
 ```json
 {

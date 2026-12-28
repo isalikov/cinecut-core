@@ -1,0 +1,783 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/isalikov/cinecut-core/master/docs/schema/project.schema.json",
+  "title": "Cinecut Core project file (.cinecut), format versions 1 to 5",
+  "description": "What Cinecut Core writes (docs/PROJECT_FORMAT.md). Times are integer flicks. A file is written with the lowest version its content needs; a newer release reads every older version. Readers ignore fields they do not know; this schema does not allow them.",
+  "type": "object",
+  "properties": {
+    "format": {"const": "cinecut-project"},
+    "version": {"type": "integer", "minimum": 1, "maximum": 5},
+    "name": {"type": "string"},
+    "settings": {"$ref": "#/$defs/settings"},
+    "assets": {"type": "object", "additionalProperties": {"$ref": "#/$defs/asset"}},
+    "clips": {"type": "object", "additionalProperties": {"$ref": "#/$defs/clip"}},
+    "timeline": {"$ref": "#/$defs/timeline"},
+    "annotations": {"type": "object", "additionalProperties": {"$ref": "#/$defs/annotation"}},
+    "titles": {"type": "object", "additionalProperties": {"$ref": "#/$defs/title"}},
+    "subtitles": {"$ref": "#/$defs/subtitles"},
+    "markers": {"type": "array", "items": {"$ref": "#/$defs/marker"}},
+    "sequences": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+    },
+    "effects": {"type": "object", "additionalProperties": {"$ref": "#/$defs/effect_def"}},
+    "follows": {"type": "object", "additionalProperties": {"$ref": "#/$defs/follow"}},
+    "values": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
+    "anchors": {"type": "object", "additionalProperties": {"$ref": "#/$defs/anchor"}},
+    "counters": {"$ref": "#/$defs/counters"},
+    "saved_rev": {"type": "integer", "minimum": 0}
+  },
+  "required": ["format", "version", "name", "settings", "timeline"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"version": {"maximum": 4}}},
+      "then": {"properties": {"follows": false}}
+    },
+    {
+      "if": {"properties": {"version": {"maximum": 3}}},
+      "then": {"properties": {"assets": {"additionalProperties": {"properties": {"picture": false}}}}}
+    },
+    {
+      "if": {"properties": {"version": {"maximum": 2}}},
+      "then": {
+        "properties": {
+          "clips": {"additionalProperties": {"properties": {"speed_keys": false, "freezes": false}}},
+          "timeline": {
+            "properties": {
+              "tracks": {"items": {"properties": {"items": {"items": {"properties": {"effect": false}}}}}}
+            }
+          },
+          "sequences": {"additionalProperties": {"items": {"properties": {"effect": false}}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"version": {"const": 1}}},
+      "then": {
+        "properties": {
+          "effects": false,
+          "assets": {"additionalProperties": {"properties": {"drawing": false}}},
+          "clips": {"additionalProperties": {"properties": {"fx": false}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "time": {"type": "integer", "description": "flicks: 1/705,600,000 of a second"},
+    "rate": {
+      "type": "object",
+      "description": "a frame rate num/den",
+      "properties": {"num": {"type": "integer", "minimum": 0}, "den": {"type": "integer", "minimum": 0}},
+      "required": ["num", "den"],
+      "additionalProperties": false
+    },
+    "speed": {
+      "type": "object",
+      "description": "a playback speed num/den",
+      "properties": {"num": {"type": "integer", "minimum": 0}, "den": {"type": "integer", "minimum": 0}},
+      "required": ["num", "den"],
+      "additionalProperties": false
+    },
+    "span": {
+      "type": "array",
+      "prefixItems": [{"$ref": "#/$defs/time"}, {"$ref": "#/$defs/time"}],
+      "items": false,
+      "minItems": 2,
+      "description": "[start, end) in source time"
+    },
+    "color": {
+      "type": "array",
+      "items": {"type": "integer", "minimum": 0, "maximum": 255},
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "RGBA"
+    },
+    "rect": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+    "settings": {
+      "type": "object",
+      "properties": {
+        "fps": {"$ref": "#/$defs/rate"},
+        "width": {"type": "integer", "minimum": 0},
+        "height": {"type": "integer", "minimum": 0},
+        "sample_rate": {"type": "integer", "minimum": 0},
+        "lint": {"$ref": "#/$defs/lint_policy"},
+        "loudness": {"type": "number"},
+        "look": {"$ref": "#/$defs/look"}
+      },
+      "required": ["fps", "width", "height", "sample_rate"],
+      "additionalProperties": false
+    },
+    "lint_policy": {
+      "type": "object",
+      "properties": {
+        "min_clip": {"$ref": "#/$defs/time"},
+        "ignore": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "diagnostic codes (warnings and infos)"
+        }
+      },
+      "required": ["min_clip"],
+      "additionalProperties": false
+    },
+    "counters": {
+      "type": "object",
+      "properties": {
+        "clip": {"type": "integer", "minimum": 0},
+        "asset": {"type": "integer", "minimum": 0},
+        "annotation": {"type": "integer", "minimum": 0},
+        "title": {"type": "integer", "minimum": 0},
+        "drawing": {"type": "integer", "minimum": 0}
+      },
+      "required": ["clip", "asset", "annotation"],
+      "additionalProperties": false
+    },
+    "look": {
+      "type": "object",
+      "properties": {"grade": {"$ref": "#/$defs/grade"}, "lut": {"$ref": "#/$defs/lut"}},
+      "additionalProperties": false
+    },
+    "grade": {
+      "type": "object",
+      "properties": {
+        "exposure": {"type": "number"},
+        "contrast": {"type": "number"},
+        "saturation": {"type": "number"},
+        "temp": {"type": "number"},
+        "tint": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "lut": {
+      "type": "object",
+      "properties": {"path": {"type": "string"}, "fingerprint": {"type": "string"}, "mix": {"type": "number"}},
+      "required": ["path", "fingerprint"],
+      "additionalProperties": false
+    },
+    "asset": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "path": {"type": "string"},
+        "fingerprint": {"type": "string"},
+        "media": {"$ref": "#/$defs/media"},
+        "drawing": {"$ref": "#/$defs/drawing"},
+        "picture": {"$ref": "#/$defs/picture"}
+      },
+      "required": ["id", "path", "fingerprint", "media"],
+      "additionalProperties": false
+    },
+    "picture": {
+      "type": "object",
+      "description": "version 4",
+      "properties": {
+        "kind": {"type": "string"},
+        "width": {"type": "integer", "minimum": 0},
+        "height": {"type": "integer", "minimum": 0},
+        "alpha": {"type": "boolean"},
+        "profile": {"type": "string"}
+      },
+      "required": ["kind", "width", "height"],
+      "additionalProperties": false
+    },
+    "media": {
+      "type": "object",
+      "properties": {
+        "container": {"type": "string"},
+        "duration": {"$ref": "#/$defs/time"},
+        "start": {"$ref": "#/$defs/time"},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "bit_rate": {"type": ["integer", "null"], "minimum": 0},
+        "video": {"oneOf": [{"$ref": "#/$defs/video"}, {"type": "null"}]},
+        "audio": {"oneOf": [{"$ref": "#/$defs/audio"}, {"type": "null"}]},
+        "audio_streams": {"type": "integer", "minimum": 0}
+      },
+      "required": ["container", "duration", "start", "size_bytes", "bit_rate", "video", "audio"],
+      "additionalProperties": false
+    },
+    "video": {
+      "type": "object",
+      "properties": {
+        "codec": {"type": "string"},
+        "width": {"type": "integer", "minimum": 0},
+        "height": {"type": "integer", "minimum": 0},
+        "display_width": {"type": "integer", "minimum": 0},
+        "display_height": {"type": "integer", "minimum": 0},
+        "rotation": {"type": "integer"},
+        "rate": {"$ref": "#/$defs/rate"},
+        "vfr": {"type": "boolean"},
+        "duration": {"oneOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+        "frames": {"type": ["integer", "null"], "minimum": 0},
+        "pix_fmt": {"type": ["string", "null"]},
+        "color_space": {"type": ["string", "null"]},
+        "color_transfer": {"type": ["string", "null"]},
+        "color_primaries": {"type": ["string", "null"]},
+        "color_range": {"type": ["string", "null"]}
+      },
+      "required": [
+        "codec",
+        "width",
+        "height",
+        "display_width",
+        "display_height",
+        "rotation",
+        "rate",
+        "vfr",
+        "duration",
+        "frames",
+        "pix_fmt",
+        "color_space",
+        "color_transfer",
+        "color_primaries",
+        "color_range"
+      ],
+      "additionalProperties": false
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "codec": {"type": "string"},
+        "sample_rate": {"type": "integer", "minimum": 0},
+        "channels": {"type": "integer", "minimum": 0},
+        "layout": {"type": ["string", "null"]},
+        "duration": {"oneOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}
+      },
+      "required": ["codec", "sample_rate", "channels", "layout", "duration"],
+      "additionalProperties": false
+    },
+    "clip": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "asset": {"type": "string"},
+        "src_in": {"$ref": "#/$defs/time"},
+        "src_out": {"$ref": "#/$defs/time"},
+        "gain_db": {"type": "number"},
+        "mute": {"type": "boolean"},
+        "fade_in": {"$ref": "#/$defs/time"},
+        "fade_out": {"$ref": "#/$defs/time"},
+        "transform": {"$ref": "#/$defs/transform"},
+        "speed": {"$ref": "#/$defs/speed"},
+        "speed_keys": {"type": "array", "items": {"$ref": "#/$defs/speed_key"}, "description": "version 3"},
+        "freezes": {"type": "array", "items": {"$ref": "#/$defs/freeze"}, "description": "version 3"},
+        "keys": {"$ref": "#/$defs/keys"},
+        "look": {"$ref": "#/$defs/look"},
+        "duck": {"$ref": "#/$defs/duck"},
+        "level": {"type": "number"},
+        "fx": {"type": "array", "items": {"$ref": "#/$defs/effect_use"}, "description": "version 2"}
+      },
+      "required": ["id", "asset", "src_in", "src_out"],
+      "additionalProperties": false
+    },
+    "speed_key": {
+      "type": "object",
+      "properties": {"at": {"$ref": "#/$defs/time"}, "speed": {"$ref": "#/$defs/speed"}},
+      "required": ["at", "speed"],
+      "additionalProperties": false
+    },
+    "freeze": {
+      "type": "object",
+      "properties": {"dur": {"$ref": "#/$defs/time"}, "at": {"$ref": "#/$defs/time"}},
+      "required": ["dur"],
+      "additionalProperties": false
+    },
+    "duck": {
+      "type": "object",
+      "properties": {"db": {"type": "number"}, "fade": {"$ref": "#/$defs/time"}},
+      "required": ["db", "fade"],
+      "additionalProperties": false
+    },
+    "anchor": {
+      "type": "object",
+      "properties": {
+        "clip": {"type": "string"},
+        "offset": {"$ref": "#/$defs/time"},
+        "end": {"type": "boolean"}
+      },
+      "required": ["clip", "offset"],
+      "additionalProperties": false
+    },
+    "key": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/time"},
+        "v": {"type": "number"},
+        "ease": {"enum": ["ease", "ease_in", "ease_out", "hold"], "description": "linear when absent"},
+        "span": {
+          "type": "array",
+          "prefixItems": [{"type": "number"}, {"type": "number"}],
+          "items": false,
+          "minItems": 2
+        }
+      },
+      "required": ["at", "v"],
+      "additionalProperties": false
+    },
+    "pos_key": {
+      "type": "object",
+      "properties": {
+        "at": {"$ref": "#/$defs/time"},
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "ease": {"enum": ["ease", "ease_in", "ease_out", "hold"], "description": "linear when absent"},
+        "span": {
+          "type": "array",
+          "prefixItems": [{"type": "number"}, {"type": "number"}],
+          "items": false,
+          "minItems": 2
+        }
+      },
+      "required": ["at", "x", "y"],
+      "additionalProperties": false
+    },
+    "keys": {
+      "type": "object",
+      "properties": {
+        "volume": {"type": "array", "items": {"$ref": "#/$defs/key"}},
+        "scale": {"type": "array", "items": {"$ref": "#/$defs/key"}},
+        "pos": {"type": "array", "items": {"$ref": "#/$defs/pos_key"}},
+        "opacity": {"type": "array", "items": {"$ref": "#/$defs/key"}}
+      },
+      "additionalProperties": false
+    },
+    "transform": {
+      "type": "object",
+      "properties": {
+        "scale": {"type": "number"},
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "opacity": {"type": "number"},
+        "crop": {"$ref": "#/$defs/rect"}
+      },
+      "required": ["scale", "x", "y", "opacity", "crop"],
+      "additionalProperties": false
+    },
+    "timeline": {
+      "type": "object",
+      "properties": {"tracks": {"type": "array", "items": {"$ref": "#/$defs/track"}}},
+      "required": ["tracks"],
+      "additionalProperties": false
+    },
+    "track": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"enum": ["video", "audio", "text"]},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      },
+      "required": ["id", "kind", "items"],
+      "additionalProperties": false
+    },
+    "item": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"type": {"const": "clip"}, "clip": {"type": "string"}},
+          "required": ["type", "clip"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "gap"}, "duration": {"$ref": "#/$defs/time"}},
+          "required": ["type", "duration"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "placed"},
+            "clip": {"type": "string"},
+            "at": {"$ref": "#/$defs/time"}
+          },
+          "required": ["type", "clip", "at"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "transition"},
+            "kind": {
+              "enum": [
+                "dissolve",
+                "dip_black",
+                "dip_white",
+                "wipe_left",
+                "wipe_right",
+                "wipe_up",
+                "wipe_down",
+                "slide_left",
+                "slide_right",
+                "slide_up",
+                "slide_down"
+              ]
+            },
+            "duration": {"$ref": "#/$defs/time"},
+            "effect": {"$ref": "#/$defs/effect_use", "description": "version 3"}
+          },
+          "required": ["type", "kind", "duration"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "title"},
+            "title": {"type": "string"},
+            "at": {"$ref": "#/$defs/time"}
+          },
+          "required": ["type", "title", "at"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "sequence"}, "sequence": {"type": "string"}},
+          "required": ["type", "sequence"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "title_pos": {
+      "oneOf": [
+        {"enum": ["center", "top", "bottom"]},
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "object",
+              "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+              "required": ["x", "y"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["at"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "title": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "text": {"type": "string"},
+        "dur": {"$ref": "#/$defs/time"},
+        "pos": {"$ref": "#/$defs/title_pos"},
+        "size": {"type": "number"},
+        "color": {"$ref": "#/$defs/color"},
+        "bg": {"oneOf": [{"$ref": "#/$defs/color"}, {"type": "null"}]},
+        "style": {"enum": ["clean", "boxed"], "description": "preset; classic when absent"},
+        "weight": {"enum": ["regular", "medium", "semibold", "bold"]},
+        "font": {"$ref": "#/$defs/font_file"},
+        "outline": {"type": "number"},
+        "outline_color": {"$ref": "#/$defs/color"},
+        "shadow": {"$ref": "#/$defs/shadow"},
+        "radius": {"type": "number"},
+        "padding": {"type": "number"},
+        "line_height": {"type": "number"},
+        "margin": {"type": "number"},
+        "fade_in": {"$ref": "#/$defs/time"},
+        "fade_out": {"$ref": "#/$defs/time"}
+      },
+      "required": ["id", "text", "dur", "pos", "size", "color", "bg"],
+      "additionalProperties": false
+    },
+    "marker": {
+      "type": "object",
+      "properties": {"at": {"$ref": "#/$defs/time"}, "label": {"type": "string"}},
+      "required": ["at", "label"],
+      "additionalProperties": false
+    },
+    "annotation": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "asset": {"type": "string"},
+        "start": {"$ref": "#/$defs/time"},
+        "end": {"$ref": "#/$defs/time"},
+        "text": {"type": "string"},
+        "confidence": {"type": ["number", "null"]},
+        "method": {"type": "string"},
+        "model": {"type": ["string", "null"]},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/time"}}
+      },
+      "required": ["id", "asset", "start", "end", "text", "confidence", "method", "model"],
+      "additionalProperties": false
+    },
+    "scalar": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"type": {"const": "time"}, "value": {"$ref": "#/$defs/time"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "number"}, "value": {"type": "number"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "text"}, "value": {"type": "string"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "subtitles": {
+      "type": "object",
+      "properties": {
+        "source": {"$ref": "#/$defs/subtitle_source"},
+        "cues": {"type": "array", "items": {"$ref": "#/$defs/cue"}},
+        "burn": {"type": "boolean"},
+        "size": {"type": "number"},
+        "pos": {"$ref": "#/$defs/title_pos"},
+        "color": {"$ref": "#/$defs/color"},
+        "bg": {"oneOf": [{"$ref": "#/$defs/color"}, {"type": "null"}]},
+        "style": {"enum": ["clean", "boxed"], "description": "preset; classic when absent"},
+        "weight": {"enum": ["regular", "medium", "semibold", "bold"]},
+        "font": {"$ref": "#/$defs/font_file"},
+        "outline": {"type": "number"},
+        "outline_color": {"$ref": "#/$defs/color"},
+        "shadow": {"$ref": "#/$defs/shadow"},
+        "radius": {"type": "number"},
+        "padding": {"type": "number"},
+        "line_height": {"type": "number"},
+        "margin": {"type": "number"}
+      },
+      "required": ["source", "cues", "burn", "size", "pos", "color", "bg"],
+      "additionalProperties": false
+    },
+    "subtitle_source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "object",
+              "properties": {"path": {"type": "string"}, "offset": {"$ref": "#/$defs/time"}},
+              "required": ["path", "offset"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["file"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "transcripts": {
+              "type": "object",
+              "properties": {"assets": {"type": "array", "items": {"type": "string"}}},
+              "required": ["assets"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["transcripts"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "cue": {
+      "type": "object",
+      "properties": {
+        "start": {"$ref": "#/$defs/time"},
+        "end": {"$ref": "#/$defs/time"},
+        "text": {"type": "string"}
+      },
+      "required": ["start", "end", "text"],
+      "additionalProperties": false
+    },
+    "font_file": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string"},
+        "fingerprint": {"type": "string"},
+        "name": {"type": "string"},
+        "face": {"type": "integer", "minimum": 0}
+      },
+      "required": ["path", "fingerprint", "name"],
+      "additionalProperties": false
+    },
+    "shadow": {
+      "type": "object",
+      "properties": {"blur": {"type": "number"}, "dy": {"type": "number"}, "opacity": {"type": "number"}},
+      "required": ["blur", "dy", "opacity"],
+      "additionalProperties": false
+    },
+    "image_file": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string"},
+        "fingerprint": {"type": "string"},
+        "width": {"type": "integer", "minimum": 0},
+        "height": {"type": "integer", "minimum": 0},
+        "prepared": {"type": "boolean"}
+      },
+      "required": ["path", "fingerprint", "width", "height"],
+      "additionalProperties": false
+    },
+    "lut_file": {
+      "type": "object",
+      "properties": {"path": {"type": "string"}, "fingerprint": {"type": "string"}},
+      "required": ["path", "fingerprint"],
+      "additionalProperties": false
+    },
+    "effect_def": {
+      "type": "object",
+      "description": "version 2",
+      "properties": {
+        "source": {"type": "string"},
+        "drawings": {"type": "object", "additionalProperties": {"type": "string"}},
+        "images": {"type": "object", "additionalProperties": {"$ref": "#/$defs/image_file"}},
+        "fonts": {"type": "object", "additionalProperties": {"$ref": "#/$defs/font_file"}},
+        "luts": {"type": "object", "additionalProperties": {"$ref": "#/$defs/lut_file"}}
+      },
+      "required": ["source"],
+      "additionalProperties": false
+    },
+    "effect_use": {
+      "type": "object",
+      "properties": {
+        "effect": {"type": "string"},
+        "args": {"type": "object", "additionalProperties": {"$ref": "#/$defs/fx_value"}},
+        "part": {"$ref": "#/$defs/effect_part"}
+      },
+      "required": ["effect"],
+      "additionalProperties": false
+    },
+    "effect_part": {
+      "type": "object",
+      "properties": {"offset": {"$ref": "#/$defs/time"}, "total": {"$ref": "#/$defs/time"}},
+      "required": ["offset", "total"],
+      "additionalProperties": false
+    },
+    "drawing": {
+      "type": "object",
+      "description": "version 2",
+      "properties": {
+        "source": {"$ref": "#/$defs/drawing_source"},
+        "args": {"type": "object", "additionalProperties": {"$ref": "#/$defs/fx_value"}},
+        "follows": {"$ref": "#/$defs/anchor"}
+      },
+      "required": ["source"],
+      "additionalProperties": false
+    },
+    "drawing_source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "svg"},
+            "text": {"type": "string"},
+            "file": {"type": "string"},
+            "images": {"type": "object", "additionalProperties": {"$ref": "#/$defs/image_file"}},
+            "fonts": {"type": "object", "additionalProperties": {"$ref": "#/$defs/font_file"}}
+          },
+          "required": ["type", "text"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "effect"}, "name": {"type": "string"}},
+          "required": ["type", "name"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "fx_value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"type": {"const": "time"}, "value": {"$ref": "#/$defs/time"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "number"}, "value": {"type": "number"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "text"}, "value": {"type": "string"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "bool"}, "value": {"type": "boolean"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "list"},
+            "value": {"type": "array", "items": {"$ref": "#/$defs/fx_value"}}
+          },
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "image"}, "value": {"$ref": "#/$defs/image_file"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "font"}, "value": {"$ref": "#/$defs/font_file"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "clip"}, "value": {"type": "string"}},
+          "required": ["type", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "follow"},
+            "value": {
+              "type": "object",
+              "properties": {"name": {"type": "string"}, "smooth": {"$ref": "#/$defs/time"}},
+              "required": ["name"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "value"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "follow": {
+      "type": "object",
+      "description": "version 5",
+      "properties": {
+        "asset": {"type": "string"},
+        "fingerprint": {"type": "string"},
+        "from": {"$ref": "#/$defs/time"},
+        "to": {"$ref": "#/$defs/time"},
+        "boxes": {"type": "array", "items": {"$ref": "#/$defs/follow_box"}},
+        "size": {"type": "integer", "minimum": 0},
+        "version": {"type": "integer", "minimum": 0},
+        "places": {"type": "string", "description": "every frame read, packed (base64)"},
+        "check": {"type": "array", "items": {"$ref": "#/$defs/span"}},
+        "disagree": {"type": "array", "items": {"$ref": "#/$defs/span"}}
+      },
+      "required": ["asset", "fingerprint", "from", "to", "boxes", "size", "version", "places"],
+      "additionalProperties": false
+    },
+    "follow_box": {
+      "type": "object",
+      "properties": {"at": {"$ref": "#/$defs/time"}, "box": {"$ref": "#/$defs/rect"}},
+      "required": ["at", "box"],
+      "additionalProperties": false
+    }
+  }
+}

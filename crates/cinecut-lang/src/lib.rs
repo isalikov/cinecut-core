@@ -121,6 +121,7 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Source time 0 is where a file starts (container start offsets are removed): its first frame, or its sound where that starts first. Sound that starts later than the picture comes after silence.
 - All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set). With speed keys or freezes, see below.
 - 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
+- Replies give times in seconds, except the asset object (inspect q=asset), which is in flicks as the project file holds it.
 - Times add, subtract, multiply and divide by numbers: start(c) + 1s, dur(a) / 2. min(x, y, ...) and max(...) take times or numbers, or one list: max([dur(a), dur(b)]). dur(x) is a length; dur() the film's, at the moment it is computed.
 - Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length.

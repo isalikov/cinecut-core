@@ -1001,7 +1001,7 @@ dropped (the owner, 2026-12-28: not needed).
     CAF sought with `-ss`; WMA within a millisecond, as ASF times it), on FFmpeg 6.1.1, 8.0.1 and
     9.1. Proxies of H.264 and HEVC decoded with VideoToolbox:
     1.9 to 3.7x faster for 4K on an M2 Pro (1.1x for 1080p H.264), the same bytes.
-- [ ] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
+- [x] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
   They cannot show how far an export is (nothing reports progress today) and no document says which
   parts of the interface will not change.
   - Progress. `cinecut-media` reads FFmpeg's `-progress` (a pipe, not stderr text) in the runs of a
@@ -1027,8 +1027,17 @@ dropped (the owner, 2026-12-28: not needed).
   - Done (progress, D64): `Progress` carried by the cancel token; `-progress pipe:1` only with a
     listener (arguments and part keys unchanged without one); the steps of a render weighted in
     `render::cost`; MCP notifications in both eras, the CLI line; proxies, analysis, transcription.
-    Within 0.04 to 0.08 of the time passed on three films; FFmpeg +0.4 % CPU. The contract part is
-    still to do.
+    Within 0.04 to 0.08 of the time passed on three films; FFmpeg +0.4 % CPU.
+  - Done (contract, D68, for 0.10.0): `docs/API.md`, `CHANGELOG.md` (0.7.0 on, 0.10.0 "Breaking");
+    `docs/schema/project.schema.json` for versions 1 to 5, checked by a checker in the tests
+    (`cinecut-model/tests/schema.rs`: a project with every field and variant written out, the files
+    of the tests and of PROJECT_FORMAT.md, the version gates against `format_version()`, broken
+    files; the project of the MCP session below); `docs/schema/contract.txt` checked by
+    `cinecut-mcp/tests/contract.rs` (tools, arguments, `structuredContent` of a session with every
+    query, mode, target and kind), `cinecut-model/tests/codes.rs` (`validate::CODES`) and the CLI's
+    unit tests. Changed before promising: lint data `{diagnostics}`, seconds in every reply but the
+    asset object, the analysis's own shape, `reused` an object, errors stopped by lint carry
+    their diagnostics, `probe`/`scan` data `{assets}`. The engine's Rust types are not promised.
 - [x] **P14.1b Following an object.** The first item after 0.8.0. Why: hiding a face or a number plate, a
   label that stays at a person, keeping a subject in the frame of a vertical film. Today the agent
   watches frames and writes keys by hand, which is slow and drifts between them.
@@ -1097,11 +1106,14 @@ dropped (the owner, 2026-12-28: not needed).
     and search the caches of 1,000 sources); if not worth it, close both roadmap lines with the
     measurement.
 - [ ] **P14.6 Small things found by the check of the documents.**
-  - MCP tools ignore arguments they do not know (`watch {"target":"a","sampling":"shots"}` answers
+  - [x] MCP tools ignore arguments they do not know (`watch {"target":"a","sampling":"shots"}` answers
     as if it were not there). An agent that mistypes an argument gets a wrong answer without a word:
     refuse, or say in the reply which argument was ignored and which exist. All five tools; clients
-    that add keys of their own (`_meta` is outside `arguments`) checked first.
-  - INFO LETTERBOX says "with black bars" also when an effect on the clip fills the frame.
+    that add keys of their own (`_meta` is outside `arguments`) checked first. Done (D68): refused
+    with the nearest name when close, wrong types too, `null` is not given; the CLI refuses options
+    a command does not use.
+  - [x] INFO LETTERBOX says "with black bars" also when an effect on the clip fills the frame. Done:
+    with effects, a transform or zoom keys it says "unless its effects or zoom fill the frame".
   - Frames read for `watch` are 1 to 3 levels of 255 too dark on every FFmpeg version: `decode.rs`
     converts YUV to `rgb24` without `accurate_rnd+full_chroma_int` (exact with them). Films are
     exact. Needs a new key of kept frames. After 0.8.0.

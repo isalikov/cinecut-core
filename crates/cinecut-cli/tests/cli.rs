@@ -46,6 +46,27 @@ fn usage_and_spec_exit_codes() {
         cinecut(&dir, &["eval", "--bogus"], None).status.code(),
         Some(2)
     );
+    // An option or an argument the command does not use is refused, not ignored (D68),
+    // before anything is done: `init` would write the project.
+    let refused = |args: &[&str]| {
+        let out = cinecut(&dir, args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = refused(&["init", "never.cinecut", "--fsp", "25"]);
+    assert!(
+        err.contains("'init' has no option '--fsp' (did you mean '--fps'?)"),
+        "{err}"
+    );
+    assert!(!dir.join("never.cinecut").exists());
+    let err = refused(&["lint", "p.cinecut", "--fps", "30"]);
+    assert!(err.contains("'lint' has no option '--fps'"), "{err}");
+    let err = refused(&["lint", "a.cinecut", "b.cinecut"]);
+    assert!(err.contains("at most 1 argument, not 'b.cinecut'"), "{err}");
+    let err = refused(&["spec", "time", "--json=yes"]);
+    assert!(err.contains("'--json' takes no value"), "{err}");
+    let err = refused(&["inspect", "p.cinecut", "assets", "--limit", "ten"]);
+    assert!(err.contains("--limit must be a whole number"), "{err}");
     // Global options may come before the command.
     let root = dir.to_string_lossy().into_owned();
     assert_eq!(
@@ -156,6 +177,46 @@ fn init_eval_export_with_relative_paths() {
     let lint = cinecut(&dir, &["lint", "proj/edit.cinecut"], None);
     assert_eq!(lint.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&lint.stdout).contains("GAP"));
+    // Media inventory: the data is an object of assets.
+    let probe = cinecut(&dir, &["probe", "proj/red.mp4", "--json"], None);
+    let v: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(v["data"]["assets"][0]["asset"]["id"], "red", "{v}");
+    // An edit with an error (kept without strict): lint and export exit 3, as their data says.
+    let bad = cinecut(
+        &dir,
+        &["eval", "-", "--project", "proj/edit.cinecut", "--no-strict"],
+        Some("c = c | fade_in(5s)"),
+    );
+    assert_eq!(
+        bad.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&bad.stdout)
+    );
+    let lint = cinecut(&dir, &["lint", "proj/edit.cinecut", "--json"], None);
+    assert_eq!(lint.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&lint.stdout).unwrap();
+    assert!(
+        v["data"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "BAD_FADE"),
+        "{v}"
+    );
+    let ex = cinecut(
+        &dir,
+        &["export", "proj/edit.cinecut", "--out", "bad.mp4", "--json"],
+        None,
+    );
+    assert_eq!(ex.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&ex.stdout).unwrap();
+    assert_eq!(
+        (&v["ok"], &v["data"]["diagnostics"][0]["code"]),
+        (&serde_json::json!(false), &serde_json::json!("BAD_FADE")),
+        "{v}"
+    );
+    assert!(!dir.join("bad.mp4").exists());
 }
 
 /// `inspect … transcript --verify` with a stub whisper.cpp.
@@ -195,7 +256,11 @@ fn verify_checks_a_line_of_speech() {
     .concat());
     assert_eq!(no_range.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&no_range.stdout).contains("needs both from= and to="));
+    // `lint` reads no speech: the option is refused before anything is done.
     let wrong = run(&["lint", "p.cinecut", "--verify"]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("'lint' has no option '--verify'"));
+    let wrong = run(&["inspect", "p.cinecut", "lint", "--verify"]);
     assert_eq!(wrong.status.code(), Some(1));
     let help = run(&["--help"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("--verify"));

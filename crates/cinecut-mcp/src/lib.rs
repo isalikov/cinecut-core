@@ -358,10 +358,88 @@ fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
+/// The arguments of a call as the tool reads them, or the error that refuses them (D68).
+/// `arguments` must be an object whose keys the tool's schema names, each of its type; a
+/// `null` counts as not given. A mistyped name would otherwise be answered as if it were not
+/// there, so nothing is done and the reply names it, the nearest known name and the rest.
+/// Values of enums are left to the engine, which accepts a few aliases.
+fn checked_args(tool: &str, args: &Value) -> Result<Value, String> {
+    let known = TOOL_LIST
+        .get_or_init(tools)
+        .as_array()
+        .and_then(|t| t.iter().find(|t| t["name"] == tool))
+        .and_then(|t| t.pointer("/inputSchema/properties"))
+        .and_then(|p| p.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let names: Vec<&str> = known.keys().map(String::as_str).collect();
+    let given = match args {
+        Value::Null => return Ok(json!({})),
+        Value::Object(m) => m,
+        other => {
+            return Err(format!(
+                "ERR the arguments of {tool} must be an object, got {other}"
+            ));
+        }
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in given {
+        let Some(prop) = known.get(k) else {
+            return Err(format!(
+                "ERR unknown argument '{k}' for {tool}{}; nothing was done ({tool} takes: {})",
+                cinecut_lang::error::suggest(k, names.iter().copied()),
+                names.join(", ")
+            ));
+        };
+        if v.is_null() {
+            continue;
+        }
+        if !of_type(v, &prop["type"]) {
+            let want = match &prop["type"] {
+                Value::Array(t) => t
+                    .iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+                t => t.as_str().unwrap_or("value").to_string(),
+            };
+            return Err(format!(
+                "ERR argument '{k}' of {tool} must be a {want}, got {v}; nothing was done"
+            ));
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(Value::Object(out))
+}
+
+/// Whether `v` is of the schema type `ty` (a name or a list of names).
+fn of_type(v: &Value, ty: &Value) -> bool {
+    match ty {
+        Value::Array(list) => list.iter().any(|t| of_type(v, t)),
+        Value::String(t) => match t.as_str() {
+            "string" => v.is_string(),
+            "boolean" => v.is_boolean(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "array" => v.is_array(),
+            "object" => v.is_object(),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// `tools()`, made once.
+static TOOL_LIST: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+
 /// Run a tool call against an engine. Invalid arguments are tool errors (`isError`), so the
 /// model can read and correct them.
 fn run(engine: &mut Engine, call: &Call) -> Reply {
-    let args = &call.args;
+    let args = match checked_args(&call.name, &call.args) {
+        Ok(a) => a,
+        Err(e) => return Reply::err(e),
+    };
+    let args = &args;
     let bad =
         |e: serde_json::Error| Reply::err(format!("invalid arguments for {}: {e}", call.name));
     let token = &call.token;
@@ -796,6 +874,39 @@ mod tests {
         assert!(!read_only("eval", &json!({ "code": "x = 1s" })));
         assert!(!read_only("export", &json!({ "kind": "preview" })));
         assert!(keeps_project("export") && !keeps_project("eval") && !keeps_project("tx"));
+    }
+
+    #[test]
+    fn unknown_and_mistyped_arguments_are_refused() {
+        let e = checked_args("watch", &json!({ "target": "a", "sampling": "shots" })).unwrap_err();
+        assert!(
+            e.contains("unknown argument 'sampling' for watch") && e.contains("target, "),
+            "{e}"
+        );
+        let e = checked_args("watch", &json!({ "target": "a", "mdoe": "shots" })).unwrap_err();
+        assert!(e.contains("did you mean 'mode'?"), "{e}");
+        let e = checked_args("tx", &json!({ "action": "save", "path": 5 })).unwrap_err();
+        assert!(e.contains("'path' of tx must be a string"), "{e}");
+        let e = checked_args("inspect", &json!({ "from": true })).unwrap_err();
+        assert!(e.contains("string or number"), "{e}");
+        assert!(checked_args("eval", &json!(["x = 1s"])).is_err());
+        // `null` is not given; no arguments at all are none.
+        assert_eq!(
+            checked_args(
+                "inspect",
+                &json!({ "q": "lint", "verify": null, "limit": 3 })
+            ),
+            Ok(json!({ "q": "lint", "limit": 3 }))
+        );
+        assert_eq!(checked_args("tx", &Value::Null), Ok(json!({})));
+        // Every argument of every tool passes as itself.
+        for t in tools().as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            for k in t["inputSchema"]["properties"].as_object().unwrap().keys() {
+                let r = checked_args(name, &json!({ k: null }));
+                assert_eq!(r, Ok(json!({})), "{name}.{k}");
+            }
+        }
     }
 
     #[test]

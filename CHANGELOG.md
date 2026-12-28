@@ -1,0 +1,58 @@
+# Changelog
+
+What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
+
+## Unreleased (0.10.0)
+
+### Breaking
+
+Replies now follow two rules: data is always an object, and times are seconds (except the asset object, which is as the project file holds it, in flicks).
+
+- `inspect q=lint`: the data was a list of diagnostics, which MCP did not send as `structuredContent`, each `range` in flicks. Now `{"diagnostics": [{"severity", "code", "object", "range", "message"}]}`, `range` `[from, to]` in seconds or `null`.
+- `export`: `expected_duration` and `duration` were integer flicks, now seconds. `reused` was `[pictures, sounds]`, now `{"pictures": N, "sounds": N}`.
+- `inspect q=asset analyze=true`: `video_analysis` was the analysis as the cache keeps it (with `version`, times in flicks). Now `{"frames", "duration", "shots": [{"n", "start", "end", "rep", "motion", "luma", "sharpness"}], "black": [[from, to]], "frozen": [[from, to]], "gradual": [{"kind", "start", "end"}]}`, times in seconds, no `version`.
+- `inspect q=asset` of a drawn asset: was `{"asset": {"id", "duration" (flicks), "drawing"}}`, now `{"asset": ...}` with the whole asset object as for other assets (its drawing's text shortened as before).
+- `inspect q=timeline`: `follows` and `dur_follows` of overlays, audio items and titles were the anchor as the file holds it (`offset` in flicks, `end` left out when false). Now `{"clip", "end": true|false, "offset": seconds}`.
+- MCP: an argument a tool does not know, or one of the wrong type, was ignored; now the call is refused (`isError`) and nothing runs, naming the argument, the nearest known one when it is close, and those the tool takes (D68). `null` counts as not given for every argument (`"verify": null` was an error, `"id": null` was not).
+- CLI: an option the command does not use (`lint edit.cinecut --fps 30`) and arguments beyond those it reads were ignored; now they exit with 2, naming the nearest option. `--limit` and `--offset` that are not numbers were ignored, now they exit with 2. `lint --verify` exits with 2 (it was ignored).
+- CLI `--json`: the data of `probe` and `scan` was a list, now `{"assets": [...]}`.
+
+### New
+
+- [docs/API.md](docs/API.md): what is stable, the units, how a change is announced. [docs/schema/project.schema.json](docs/schema/project.schema.json): the project file in JSON Schema 2020-12, every format version. [docs/schema/contract.txt](docs/schema/contract.txt): the tools, arguments, reply fields, diagnostic codes, commands and exit codes, checked by tests.
+- When lint stops a call (`eval` in strict mode, `export`, `watch target=timeline`), the error carries `structuredContent.diagnostics`. The CLI decides exit code 3 from them, no longer from the text.
+
+### Fixed
+
+- The info `LETTERBOX` said "with black bars" also where an effect or a zoom on the clip may fill the frame; there it now says so.
+
+## 0.9.1 — a fix for watching single clips
+
+- Fixed: `watch` of a single clip with effects failed with `BAD_FOLLOW` when the project followed something in another file.
+- Intel Macs are not supported any more: no program for them in releases, and the installer says so.
+
+## 0.9.0 — following a face or a thing through footage
+
+- New: `face = follow(talk, box=(...), at=12.3s, from=10s, to=20s)` finds what the box holds in the frames around it; effects read where it is (`obj.x`, `.y`, `.w`, `.h`, `obj.seen`), so a face stays hidden, a label stays beside someone, a vertical film keeps them in the middle (`face | smooth(1s)`). Works on trimmed, sped, frozen and overlay clips, in transitions and on footage of a variable frame rate.
+- New: more boxes where it goes wrong (`follow(face, box=..., at=...)`); the reply names two boxes that lead to different places. `watch target="face"` draws the places; `FOLLOW_LOST` and `FOLLOW_CHECK` say where it was lost or looks different.
+- It does not find faces by itself, and a box does not turn with the object. A wrong place can pass as followed: watch a hidden face through before a film is given away.
+- Fixed: a project written by a newer version is refused by its version number, whatever it holds.
+- Projects with a follow are written in format 5, which older versions refuse; others stay readable by 0.8.0.
+
+## 0.8.0 — photos are clips, and progress for applications
+
+- New: pictures are clips (PNG, JPEG, HEIC/HEIF, AVIF, WebP, TIFF): any length, upright as the camera held them, colour profiles converted; on the main track, overlays, transitions, effects, `watch`, analysis and the interchange exports. `image()` in drawings takes the same files.
+- New: progress of exports, previews, proxies, analysis and transcription, one rising number with the stage: MCP `notifications/progress` for a request with a progress token, a line on a terminal for the CLI.
+- New: `.dv`, `.qt`, `.caf`, `.oga`, `.wma`; on a Mac, proxies of 4K H.264 and HEVC 2 to 4 times faster, the same bytes.
+- For applications: the server ends with its client, and FFmpeg, whisper.cpp and temporary files with it (on Windows a killed server leaves its FFmpeg running). A client that reads answers after closing stdin must accept spaces before a line of JSON.
+- Fixed: films with clips of one frame in a row were refused or could shift frames; a turned JPEG or a picture with a profile other than sRGB was drawn wrongly by `image()`; a slow computer no longer stops the painting of an effect still at work; the installer fetches the skill of its version.
+- Exports made before are `stale`; only films with one-frame clips differ. Projects with a picture are written in format 4, which older versions refuse.
+
+## 0.7.0 — speed ramps, split screens, and sound that stays with its picture
+
+- Renamed to Cinecut Core: the program, the MCP server and the skill are `cinecut-core` (the installer moves an old install). Project files, settings and caches keep their names; scripts and permission rules that name `cinecut` or `mcp__cinecut__*` need the new one.
+- New: speed ramps and freeze frames (`speed(keys=...)`, `freeze(at=, dur=)`) with the sound stretched along; effects that move, mask, blur, blend (13 modes) and add grain over time, show other clips (split screen, picture in picture) or are transitions.
+- New for agents: `end()`, `min`/`max` of times; every reply says whether the export on disk is of the current state (`stale` after a fix of the renderer); errors name their place; checked SKILL.md and help topics.
+- Faster: long clips under effects decoded once per render; footage at another frame rate starts near its frames. Previews are kept under 2 GiB.
+- Fixed (export again if a film uses it): sound early in footage whose sound and picture start apart, and in some Matroska/WebM clips; the first 20 to 45 ms of AAC and MP3 music; clips from MPEG-TS, AVCHD, MPEG-PS and Ogg that started late or with sound out of place; neighbouring frames in AVI, MXF and similar footage; overlays stuck at their first size; fades restarting in ranges and parts; `shot(n)` early when the clock does not start at 0; flashes at cuts at 59.94 fps; with FFmpeg 6 to 8, clips after the end of the source's sound; with FFmpeg 9.1, slow proxies of single-microphone footage.
+- Projects with speed keys, freezes, clips shown by effects or drawn transitions are written in format 3, which older versions refuse. HDR footage is converted to SDR; there is no HDR output.

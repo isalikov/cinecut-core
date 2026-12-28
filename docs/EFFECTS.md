@@ -302,7 +302,7 @@ upright = talk | trim(0s, 3s) | fill_frame()
 timeline(upright)
 ```
 
-In a 9:16 frame, 16:9 footage is fitted with black bars above and below (the info `LETTERBOX`, which stays). Scaled by (16/9)², the picture fills the frame's height and the frame shows its middle; `x` moves it sideways (above 0.5 the frame shows more of its left part). Titles in an upright frame: [LANGUAGE.md: Titles](LANGUAGE.md#titles).
+In a 9:16 frame, 16:9 footage is fitted with black bars above and below (the info `LETTERBOX`, which stays and says that the effect may fill the frame). Scaled by (16/9)², the picture fills the frame's height and the frame shows its middle; `x` moves it sideways (above 0.5 the frame shows more of its left part). Titles in an upright frame: [LANGUAGE.md: Titles](LANGUAGE.md#titles).
 
 To keep someone in the middle as they move, a follow gives the position:
 

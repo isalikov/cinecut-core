@@ -144,6 +144,7 @@ dependencies = [
  "cinecut-engine",
  "cinecut-lang",
  "cinecut-media",
+ "cinecut-model",
  "cinecut-perception",
  "serde_json",
 ]

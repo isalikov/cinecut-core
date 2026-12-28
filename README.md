@@ -58,6 +58,7 @@ cinecut-core export edit.cinecut --out final.mp4
 | [docs/LANGUAGE.md](docs/LANGUAGE.md) | Cine-Pipe, the editing language |
 | [docs/EFFECTS.md](docs/EFFECTS.md) | making drawings and effects, with examples to copy |
 | [docs/MCP.md](docs/MCP.md) | the five MCP tools |
+| [docs/API.md](docs/API.md), [CHANGELOG.md](CHANGELOG.md) | for applications built on it: what stays from release to release, what changed |
 | [docs/PERCEPTION.md](docs/PERCEPTION.md) | what Cinecut measures and shows |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | what the tests check, measured benchmarks |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md) | design, security model, decisions |

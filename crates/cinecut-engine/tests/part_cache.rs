@@ -90,12 +90,16 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
     let (first, t1) = preview(&mut e);
     let n = first["parts"].as_u64().unwrap();
     assert!(n >= 3, "content-defined parts: {first}");
-    assert_eq!(first["reused"], serde_json::json!([0, 0]), "{first}");
+    assert_eq!(
+        first["reused"],
+        serde_json::json!({ "pictures": 0, "sounds": 0 }),
+        "{first}"
+    );
     let (again, t2) = preview(&mut e);
     assert_eq!(again["parts"].as_u64().unwrap(), n);
     assert_eq!(
         again["reused"],
-        serde_json::json!([n, n]),
+        serde_json::json!({ "pictures": n, "sounds": n }),
         "nothing changed: {again}"
     );
 
@@ -108,7 +112,7 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
     assert!(r.ok, "{}", r.text);
     let (edited, t3) = preview(&mut e);
     let m = edited["parts"].as_u64().unwrap();
-    let reused = edited["reused"][0].as_u64().unwrap();
+    let reused = edited["reused"]["pictures"].as_u64().unwrap();
     assert!(
         reused >= 1 && reused + 2 >= m,
         "pictures reused after a local edit: {edited}"

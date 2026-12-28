@@ -62,6 +62,11 @@ timeline(r1, b1)
     assert!(out.ok, "{}", out.text);
     assert_eq!(out.data["frames"], json!(60), "{}", out.text);
     assert!(out.text.contains("verified"));
+    // Times in replies are seconds; the parts from the cache are named.
+    assert_eq!(out.data["expected_duration"], json!(2.0), "{}", out.data);
+    let d = out.data["duration"].as_f64().unwrap();
+    assert!((d - 2.0).abs() < 0.05, "{}", out.data);
+    assert_eq!(out.data["reused"], json!({ "pictures": 0, "sounds": 0 }));
     let file = dir.join("out.mp4");
     let backend = e.backend().unwrap().clone();
     // Golden frames: timeline frame k shows the expected source frame of the expected file.
@@ -301,9 +306,18 @@ fn invalid_edits_roll_back() {
         "{}",
         r.text
     );
-    // Strict validation: a fade longer than the clip.
+    // Strict validation: a fade longer than the clip. The diagnostics that stopped it are in the
+    // data too.
     let r = e.eval("r1 = r1 | fade_in(5s)", &EvalOpts::default(), &c);
     assert!(!r.ok && r.text.contains("BAD_FADE"), "{}", r.text);
+    let bad = (r.data["diagnostics"].as_array().unwrap().iter())
+        .find(|d| d["code"] == "BAD_FADE")
+        .unwrap_or_else(|| panic!("{}", r.data));
+    assert_eq!(
+        (&bad["severity"], &bad["object"], &bad["range"]),
+        (&json!("error"), &json!("r1"), &json!(null)),
+        "{bad}"
+    );
     // Paths outside the roots are refused.
     let r = e.eval("x = load(\"/etc/hosts.mp4\")", &EvalOpts::default(), &c);
     assert!(!r.ok, "{}", r.text);
@@ -335,6 +349,49 @@ fn invalid_edits_roll_back() {
         !r.ok && r.text.contains("refusing to overwrite"),
         "{}",
         r.text
+    );
+    // Without strict the edit is kept, and a render of it is refused with the same data.
+    let loose = EvalOpts {
+        strict: false,
+        ..EvalOpts::default()
+    };
+    assert!(e.eval("r1 = r1 | fade_in(5s)", &loose, &c).ok);
+    let w = e.watch(
+        &WatchReq {
+            target: "timeline".into(),
+            ..Default::default()
+        },
+        &c,
+    );
+    assert!(
+        !w.ok && w.text.contains("timeline has errors"),
+        "{}",
+        w.text
+    );
+    assert_eq!(w.data["diagnostics"][0]["code"], "BAD_FADE", "{}", w.data);
+    let x = e.export(
+        &ExportReq {
+            kind: Some("final".into()),
+            out: Some("never.mp4".into()),
+            ..Default::default()
+        },
+        &c,
+    );
+    assert!(!x.ok && !dir.join("never.mp4").exists(), "{}", x.text);
+    assert_eq!(x.data["diagnostics"][0]["code"], "BAD_FADE", "{}", x.data);
+    let l = e.inspect(
+        &InspectReq {
+            q: Some("lint".into()),
+            ..Default::default()
+        },
+        &c,
+    );
+    assert!(
+        l.ok && l.data["diagnostics"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|d| d["code"] == "BAD_FADE")),
+        "{}",
+        l.data
     );
 }
 
@@ -408,6 +465,19 @@ fn perception_sheets_shots_audio_and_timeline() {
         "{}",
         info.text
     );
+    // The analysis in seconds; the asset as the project file has it (flicks).
+    let v = &info.data["video_analysis"];
+    assert_eq!(
+        (&v["black"], &v["frozen"]),
+        (&json!([[2.0, 3.0]]), &json!([[3.0, 5.0]])),
+        "{v}"
+    );
+    assert_eq!(v["shots"][0]["start"], json!(0.0), "{v}");
+    assert!(v.get("version").is_none(), "{v}");
+    assert_eq!(
+        info.data["asset"]["media"]["duration"],
+        json!(e.project().assets["reel"].media.duration.0)
+    );
 
     let r = e.watch(
         &WatchReq {
@@ -446,6 +516,24 @@ fn perception_sheets_shots_audio_and_timeline() {
     let r = e.eval(script, &EvalOpts::default(), &c);
     assert!(r.ok, "{}", r.text);
     assert!(r.text.contains("FROZEN_FRAMES bars"), "{}", r.text);
+    // Lint in the data, timed in seconds of the timeline.
+    let l = e.inspect(
+        &InspectReq {
+            q: Some("lint".into()),
+            ..Default::default()
+        },
+        &c,
+    );
+    let frozen = (l.data["diagnostics"].as_array().unwrap().iter())
+        .find(|d| d["code"] == "FROZEN_FRAMES")
+        .unwrap_or_else(|| panic!("{}", l.data));
+    let range: Vec<f64> = (frozen["range"].as_array().unwrap().iter())
+        .map(|t| t.as_f64().unwrap())
+        .collect();
+    assert!(
+        range.len() == 2 && 0.0 <= range[0] && range[0] < range[1] && range[1] < 10.0,
+        "{frozen}"
+    );
     assert_eq!(e.project().clips["bars"].src_in, Time::from_secs(3));
     let r = e.watch(
         &WatchReq {
