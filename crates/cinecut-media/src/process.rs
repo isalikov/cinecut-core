@@ -9,6 +9,9 @@
 //! before them, terminated or killed included.
 
 pub(crate) mod keeper;
+pub mod progress;
+
+pub use progress::{Count, Progress};
 
 use crate::error::MediaError;
 use crate::lock::ModelLock;
@@ -22,9 +25,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Shared cancellation flag. Cloning shares the flag.
+/// Shared cancellation flag, and where the work reports its progress (none by default).
+/// Cloning shares the flag.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>, Progress);
 
 impl CancelToken {
     pub fn new() -> CancelToken {
@@ -37,6 +41,16 @@ impl CancelToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// The same flag, with work reported to `progress`: a step hands its runs a token of its
+    /// own span.
+    pub fn reporting(&self, progress: Progress) -> CancelToken {
+        CancelToken(self.0.clone(), progress)
+    }
+
+    pub fn progress(&self) -> &Progress {
+        &self.1
     }
 }
 
@@ -314,6 +328,43 @@ pub fn run(
     cancel: &CancelToken,
 ) -> Result<(Vec<u8>, Finished), MediaError> {
     collect(program, args, None, limits, cancel)
+}
+
+/// `run` of an FFmpeg run that writes files (nothing on stdout), reporting how far it is to the
+/// token's progress, counted in `count`: with a listener FFmpeg gets `-progress pipe:1` before
+/// its arguments and its reports are read as they come; without one this is `run`, with the same
+/// arguments.
+pub fn run_counted(
+    program: &Path,
+    args: &[OsString],
+    limits: Limits,
+    cancel: &CancelToken,
+    count: Count,
+) -> Result<(Vec<u8>, Finished), MediaError> {
+    let progress = cancel.progress();
+    if !progress.is_on() {
+        return run(program, args, limits, cancel);
+    }
+    progress.start();
+    let mut with: Vec<OsString> = vec!["-progress".into(), "pipe:1".into()];
+    with.extend(args.iter().cloned());
+    let mut reader = progress::Reader::new(progress, count);
+    // Small pieces: the reader hands on a piece only when it is full, and a report is a few
+    // hundred bytes every half second.
+    let fin = stream(
+        program,
+        &with,
+        None,
+        limits,
+        cancel,
+        32,
+        |_| None,
+        &mut |b| {
+            reader.feed(b);
+            true
+        },
+    )?;
+    Ok((Vec::new(), fin))
 }
 
 /// `run`, giving the process a handle of the lock file as its stdin (it reads end-of-file at
@@ -981,9 +1032,11 @@ fn pipe(
         drop((work_rx, out_free_rx, done_tx, in_free_tx));
 
         // Writer: in order.
+        let progress = cancel.progress().clone();
         s.spawn(move || {
             let mut waiting = std::collections::BTreeMap::new();
             let mut next = 0u64;
+            progress.start();
             let r = 'run: loop {
                 let Ok((n, r)) = done_rx.recv() else {
                     break End::Written(next);
@@ -1003,6 +1056,7 @@ fn pipe(
                     next += 1;
                     let _ = out_free_tx.send(buf);
                 }
+                progress.at(next as f64 / frames.count.max(1) as f64);
             };
             drop(enc_in); // end-of-file for the encoder
             let _ = end_tx.send(r);

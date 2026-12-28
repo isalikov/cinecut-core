@@ -10,7 +10,7 @@
 use crate::backend::Backend;
 use crate::entry::{self, Stream};
 use crate::error::MediaError;
-use crate::process::{self, CancelToken, Limits};
+use crate::process::{self, CancelToken, Count, Limits};
 use crate::render::{SDR709, convert, stretch, tonemap};
 use cinecut_model::entry::Entries;
 use cinecut_model::plan::SourcePicture;
@@ -153,7 +153,7 @@ pub fn make_proxy(
     ]));
     args.push(tmp.as_os_str().to_os_string());
     let secs = duration.as_secs_f64().max(1.0);
-    let run = process::run(
+    let run = process::run_counted(
         &backend.ffmpeg,
         &args,
         Limits {
@@ -161,6 +161,7 @@ pub fn make_proxy(
             max_stdout: 1 << 20,
         },
         cancel,
+        Count::Micros((duration.as_secs_f64() * 1e6) as i64),
     )
     .and_then(|(_, fin)| process::check(&fin, "proxy"));
     if let Err(e) = run {

@@ -476,3 +476,116 @@ fn speech_checks_over_mcp() {
     assert_eq!(r["result"]["isError"], false, "{r}");
     assert!(c.held.is_empty(), "no response: {:?}", c.held);
 }
+
+/// The `notifications/progress` sent for `token` before the response to `id` (which is
+/// returned), and every other message seen meanwhile.
+fn progress_until(c: &mut Client, id: i64, token: &Value) -> (Vec<Value>, Value, Vec<Value>) {
+    let (mut notes, mut other) = (Vec::new(), Vec::new());
+    let t0 = Instant::now();
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(120), "no response");
+        let m = c.recv();
+        if m["id"] == json!(id) {
+            return (notes, m, other);
+        }
+        if m["method"] == "notifications/progress" && m["params"]["progressToken"] == *token {
+            notes.push(m["params"].clone());
+        } else {
+            other.push(m);
+        }
+    }
+}
+
+#[test]
+fn progress_is_notified_for_a_token_in_both_eras() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("mcp-progress");
+    let mut c = Client::start(&dir, &[]);
+    c.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }));
+    // Long enough for several reports: 4K at 60 fps.
+    let script = "project(fps=60, size=(3840,2160))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\ntimeline(red | trim(0, 2s), blue | trim(0, 2s))";
+    assert_eq!(c.call("eval", json!({ "code": script }))["isError"], false);
+    for (id, meta, token) in [
+        (10, json!({ "progressToken": "p1" }), json!("p1")),
+        (
+            11,
+            {
+                let mut m = modern();
+                m["progressToken"] = json!(7);
+                m
+            },
+            json!(7),
+        ),
+    ] {
+        c.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "export", "arguments": { "kind": "final", "out": format!("p{id}.mp4") }, "_meta": meta } }));
+        let (notes, resp, other) = progress_until(&mut c, id, &token);
+        assert_eq!(resp["result"]["isError"], false, "{resp}");
+        assert!(other.is_empty(), "{other:?}");
+        assert!(notes.len() >= 3, "{notes:?}");
+        let values: Vec<f64> = notes
+            .iter()
+            .map(|n| n["progress"].as_f64().unwrap())
+            .collect();
+        assert!(
+            values.windows(2).all(|w| w[0] < w[1]),
+            "increasing: {values:?}"
+        );
+        assert_eq!(*values.last().unwrap(), 1.0, "{values:?}");
+        assert!(values[..values.len() - 1].iter().all(|v| *v < 1.0));
+        assert!(notes.iter().all(|n| n["total"] == json!(1.0)), "{notes:?}");
+        assert!(
+            notes.iter().any(|n| n["message"] == "picture"),
+            "stages named: {notes:?}"
+        );
+    }
+    // Without a token nothing is sent but the response.
+    c.send(
+        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {
+        "name": "export", "arguments": { "kind": "final", "out": "p13.mp4" } } }),
+    );
+    let (notes, resp, other) = progress_until(&mut c, 13, &json!(null));
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    assert!(notes.is_empty() && other.is_empty(), "{notes:?} {other:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cancelled_call_gets_no_more_progress() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("mcp-progress-cancel");
+    let mut c = Client::start(&dir, &[]);
+    c.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }));
+    let script = "project(fps=60, size=(3840,2160))\nred = load(\"red.mp4\")\nc = red | trim(0, 4s)\ntimeline(c, c, c, c, c, c, c, c)";
+    assert_eq!(c.call("eval", json!({ "code": script }))["isError"], false);
+    c.send(&json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {
+        "name": "export", "arguments": { "kind": "final", "out": "big.mp4" }, "_meta": { "progressToken": "c" } } }));
+    // Wait for the first report that the render moves, then cancel.
+    loop {
+        let m = c.recv();
+        if m["method"] == "notifications/progress" && m["params"]["progress"].as_f64() > Some(0.0) {
+            break;
+        }
+    }
+    c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 20 } }));
+    c.send(&json!({ "jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": { "name": "tx", "arguments": { "action": "status" } } }));
+    let (notes, resp, other) = progress_until(&mut c, 21, &json!("c"));
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    // What was on its way when the cancel came may still arrive; nothing reaches 1.
+    assert!(
+        notes.iter().all(|n| n["progress"].as_f64() < Some(1.0)),
+        "{notes:?}"
+    );
+    assert!(other.iter().all(|m| m["id"] != json!(20)), "{other:?}");
+    // And nothing after the call ended.
+    let r = c.request(
+        "tools/call",
+        json!({ "name": "tx", "arguments": { "action": "status" } }),
+    );
+    assert_eq!(r["result"]["isError"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}

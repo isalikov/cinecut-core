@@ -1009,6 +1009,11 @@ dropped (the owner, 2026-12-28: not needed).
   - Accept: a client of MCP over stdio sees monotonic progress of an export in parts, of one with
     painted pictures and of a cancelled one; exports are byte-identical with and without a listener;
     overhead under 1 %.
+  - Done (progress, D64): `Progress` carried by the cancel token; `-progress pipe:1` only with a
+    listener (arguments and part keys unchanged without one); the steps of a render weighted in
+    `render::cost`; MCP notifications in both eras, the CLI line; proxies, analysis, transcription.
+    Within 0.04 to 0.08 of the time passed on three films; FFmpeg +0.4 % CPU. The contract part is
+    still to do.
 - [ ] **P14.1b Following an object.** The first item after 0.8.0. Why: hiding a face or a number plate, a
   label that stays at a person, keeping a subject in the frame of a vertical film. Today the agent
   watches frames and writes keys by hand, which is slow and drifts between them.

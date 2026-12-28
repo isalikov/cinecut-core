@@ -392,7 +392,24 @@ impl Engine {
         }
         let entries = self.entries_of(&a, cancel)?;
         let t0 = std::time::Instant::now();
-        let (audio, _) = self.audio_analysis(&a, cancel)?;
+        // Progress: the analysis of the sound, then the transcription (D64).
+        let secs = a.audio_duration().as_secs_f64();
+        let analyzed = self
+            .cache
+            .audio(&a.fingerprint, self.sound_key_of(&a, cancel))
+            .is_some();
+        let steps = cancel.progress().steps(&[
+            (
+                "analyzing the sound",
+                if analyzed {
+                    0.0
+                } else {
+                    secs * crate::ANALYZE_SOUND
+                },
+            ),
+            ("transcribing", secs * 0.05),
+        ]);
+        let (audio, _) = self.audio_analysis(&a, &cancel.reporting(steps[0].clone()))?;
         // The analysis ends where the sound does, also where the asset was probed before its
         // length counted from source time 0.
         let regions = speech_regions(
@@ -406,7 +423,12 @@ impl Engine {
             .as_ref()
             .ok_or("transcription unavailable")?;
         let t = transcriber
-            .transcribe(Path::new(&a.path), entries.as_deref(), &regions, cancel)
+            .transcribe(
+                Path::new(&a.path),
+                entries.as_deref(),
+                &regions,
+                &cancel.reporting(steps[1].clone()),
+            )
             .map_err(|e| format!("transcription failed: {e}"))?;
         self.cache.put_transcript(&a.fingerprint, &key, &t)?;
         Ok((t, Some(t0.elapsed().as_millis())))

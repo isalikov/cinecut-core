@@ -255,6 +255,12 @@ pub struct Engine {
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
 /// Sample-peak ceiling of loudness-normalized renders.
 pub const PEAK_LIMIT_DB: f64 = -1.0;
+/// The share of an export with drawings or effects that the check of flashes takes before the
+/// render (measured, D64).
+const FLASH_CHECK: f64 = 0.02;
+/// Shares of an analysis, per second of footage: decoding the picture and the sound.
+const ANALYZE_PICTURE: f64 = 0.02;
+pub(crate) const ANALYZE_SOUND: f64 = 0.002;
 /// Inputs per FFmpeg run by default. Every input's video decoder runs about one thread per
 /// core (FFmpeg caps automatic decoder threads at 16) plus a few for demuxing and filters, and
 /// a macOS process gets at most 4096 threads: measured 15.3 threads per 4K HEVC input on 12
@@ -1327,7 +1333,18 @@ impl Engine {
         // Flashes are judged before an export: a warning does not stop it, a frame that cannot
         // be drawn does, before anything is written.
         let snapshot = Arc::clone(self.session.project());
-        let flashing = match self.lint_flashing(&snapshot, range, cancel) {
+        // Progress (D64): the check of flashes draws the painted frames once, as the render does.
+        let progress = cancel.progress().clone();
+        let painted = snapshot.assets.values().any(|a| a.is_drawn())
+            || snapshot.clips.values().any(|c| !c.fx.is_empty())
+            || snapshot.transition_effects().next().is_some();
+        let check = if painted { FLASH_CHECK } else { 0.0 };
+        let steps = progress.steps(&[("checking flashes", check), ("rendering", 1.0)]);
+        if painted {
+            steps[0].start();
+        }
+        let checking = cancel.reporting(steps[0].clone());
+        let flashing = match self.lint_flashing(&snapshot, range, &checking) {
             Ok(d) => d,
             Err(_) => {
                 return Reply::err(format!(
@@ -1348,8 +1365,9 @@ impl Engine {
                 out.display()
             ));
         }
-        match self.render_to(profile, range, &out, cancel) {
+        match self.render_to(profile, range, &out, &cancel.reporting(steps[1].clone())) {
             Ok(report) => {
+                progress.finish();
                 let mut text = format!("OK {}\n{}", report_line(&report), self.sync_line());
                 for d in flashing {
                     text.push_str(&format!("\n{d}"));
@@ -1549,10 +1567,11 @@ impl Engine {
         let backend = self.need_backend()?.clone();
         let backend = &backend;
         let target = snapshot.settings.loudness;
+        let progress = cancel.progress().clone();
         // A run that runs out of threads or memory (many heavy inputs) is planned again with
         // half as many inputs per run.
         let mut limit = self.render_inputs;
-        let (mut plan, mut parts, painters, mut report) = loop {
+        let (mut plan, mut parts, painters, mut report, measuring) = loop {
             let (mut plan, mut parts) = self.plans(
                 &snapshot,
                 range,
@@ -1561,10 +1580,35 @@ impl Engine {
                 Some(profile),
                 cancel,
             )?;
+            // Progress: the render and the measurements of loudness by their estimated costs.
+            let steps = match progress.is_on() {
+                false => vec![Default::default(); 3],
+                true => {
+                    let mix = match target {
+                        Some(_) if !self.mix_measured(&snapshot) => {
+                            cinecut_media::render::cost::estimate_mix(&parts)
+                        }
+                        _ => 0.0,
+                    };
+                    let measure = match target {
+                        Some(_) => cinecut_media::render::cost::estimate_measure(&plan),
+                        None => 0.0,
+                    };
+                    let render = cinecut_media::render::cost::estimate(&parts, profile);
+                    progress.rest().steps(&[
+                        ("measuring the mix", mix),
+                        ("rendering", render),
+                        ("measuring loudness", measure),
+                    ])
+                }
+            };
+            let measuring = cancel.reporting(steps[2].clone());
             // Loudness target: one gain from the measured mix of the whole timeline (so range
             // renders get the same gain), then a -1 dBFS sample-peak limiter.
             if let Some(t) = target
-                && let Some(l) = self.mix_loudness(&snapshot, cancel)?.lufs
+                && let Some(l) = self
+                    .mix_loudness(&snapshot, &cancel.reporting(steps[0].clone()))?
+                    .lufs
             {
                 let master = Some(plan::Master {
                     gain_db: t - l as f64,
@@ -1593,18 +1637,19 @@ impl Engine {
                 out,
                 cache.as_ref(),
                 &painters,
-                cancel,
+                &cancel.reporting(steps[1].clone()),
             ) {
                 Ok(mut r) => {
                     r.proxies = proxies;
-                    break (plan, parts, painters, r);
+                    break (plan, parts, painters, r, measuring);
                 }
                 Err(e) if out_of_resources(&e.to_string()) && limit > 8 => limit /= 2,
                 Err(e) => return Err(e.to_string()),
             }
         };
         if let Some(t) = target {
-            let measure = |plan: &plan::RenderPlan| {
+            let measure = |plan: &plan::RenderPlan, cancel: &CancelToken| {
+                cancel.progress().start();
                 cinecut_media::decode::analyze_audio(
                     backend,
                     out,
@@ -1616,7 +1661,7 @@ impl Engine {
                 )
                 .map_err(|e| format!("rendered, but measuring its loudness failed: {e}"))
             };
-            let mut measured = measure(&plan)?;
+            let mut measured = measure(&plan, &measuring)?;
             // The mix is measured before encoding; a codec that drops energy (AAC cuts the
             // highest frequencies, which K-weighting favours) can leave the export short.
             // One corrective pass for a full final render, unless the limiter is the cause.
@@ -1632,6 +1677,17 @@ impl Engine {
                     for p in &mut parts {
                         p.master = plan.master;
                     }
+                    // Work found on the way: it shares what is left of the call.
+                    let again = progress.rest().steps(&[
+                        (
+                            "rendering again",
+                            cinecut_media::render::cost::estimate(&parts, profile),
+                        ),
+                        (
+                            "measuring loudness",
+                            cinecut_media::render::cost::estimate_measure(&plan),
+                        ),
+                    ]);
                     report = render::render_parts_painted(
                         backend,
                         &plan,
@@ -1640,10 +1696,10 @@ impl Engine {
                         out,
                         cache.as_ref(),
                         &painters,
-                        cancel,
+                        &cancel.reporting(again[0].clone()),
                     )
                     .map_err(|e| e.to_string())?;
-                    measured = measure(&plan)?;
+                    measured = measure(&plan, &cancel.reporting(again[1].clone()))?;
                 }
             }
             report.loudness = measured.lufs;
@@ -1683,6 +1739,13 @@ impl Engine {
         let paints = parts.iter().flat_map(|p| p.paints());
         let prepared = self.shelf.prepare(&self.fs, &self.base_dir, paints)?;
         Ok(fx::FxPainters::new(prepared))
+    }
+
+    /// Whether the loudness of `p`'s mix is kept (`mix_loudness` then measures nothing).
+    fn mix_measured(&self, p: &Project) -> bool {
+        let mut keyed = p.clone();
+        keyed.settings.loudness = None;
+        self.cache.loudness("mix", &keyed.content_id()).is_some()
     }
 
     /// Loudness of the whole timeline's sound mix before the master stage, measured once per
@@ -2468,6 +2531,26 @@ impl Engine {
         }
         let mut parts = Vec::new();
         let t0 = std::time::Instant::now();
+        // Progress: the picture and the sound by the time their decoding takes (measured, D64).
+        let picture =
+            a.media.video.is_some() && self.cache.video(&a.fingerprint, analysis_key(&a)).is_none();
+        let sound = a.media.audio.is_some()
+            && self
+                .cache
+                .audio(&a.fingerprint, self.sound_key_of(&a, cancel))
+                .is_none();
+        let secs = a.media.duration.as_secs_f64();
+        let steps = cancel.progress().steps(&[
+            (
+                "analyzing the picture",
+                if picture { secs * ANALYZE_PICTURE } else { 0.0 },
+            ),
+            (
+                "analyzing the sound",
+                if sound { secs * ANALYZE_SOUND } else { 0.0 },
+            ),
+        ]);
+        let (cancel_all, cancel) = (cancel, &cancel.reporting(steps[0].clone()));
         if let Some(v) = &a.media.video
             && self.cache.video(&a.fingerprint, analysis_key(&a)).is_none()
         {
@@ -2522,6 +2605,8 @@ impl Engine {
             ));
         }
         if a.media.audio.is_some() {
+            let cancel = &cancel_all.reporting(steps[1].clone());
+            cancel.progress().start();
             let (r, computed) = self.audio_analysis(&a, cancel)?;
             if computed {
                 parts.push(format!(

@@ -11,6 +11,12 @@
 //! consuming stdin, so `notifications/cancelled` stops a running render, analysis or waiting
 //! call; a cancelled request gets no response.
 //!
+//! Progress (D64). A `tools/call` whose `_meta` has a `progressToken` (both eras) gets
+//! `notifications/progress` while it runs: `progress` from 0 to 1 (`total` 1) for the whole call,
+//! never going back, 1 only when its result is verified, and the stage at work as `message`; at
+//! most four a second, none after its response or its cancellation. Without a token nothing is
+//! measured.
+//!
 //! The end of input (D63). Scripts pipe requests in, close stdin and read the answers, so the end
 //! of stdin alone stops nothing: the calls already received run and are answered, then the
 //! server exits. A client that is gone, however it ended, cannot read them: when stdout can no
@@ -23,6 +29,7 @@
 
 use cinecut_engine::{Engine, EvalOpts, ExportReq, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
+use cinecut_media::process::Progress;
 use cinecut_perception::encode::base64;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -48,6 +55,8 @@ const PROBE_EVERY: Duration = Duration::from_millis(500);
 /// How long calls cancelled because the client is gone may take to end before the server exits
 /// (the keeper ends what is left).
 const WIND_DOWN: Duration = Duration::from_secs(10);
+/// Progress notifications of a call are at least this far apart (but the last, at 1).
+const PROGRESS_GAP: Duration = Duration::from_millis(250);
 
 pub struct Options {
     /// Also write every returned image to this directory and mention the path (for clients
@@ -192,6 +201,8 @@ struct Call {
 
 enum Event {
     Msg(Value),
+    /// A call (by key) is this far, in this stage.
+    Progress(String, f64, String),
     /// A message to write as is (parse errors).
     Write(Value),
     Done(Box<Finished>),
@@ -204,6 +215,13 @@ struct Finished {
     engine: Option<Box<Engine>>,
     reply: Reply,
     ms: u128,
+}
+
+/// The progress token of a call, and what was last sent for it.
+struct Sent {
+    token: Value,
+    progress: f64,
+    at: Option<Instant>,
 }
 
 /// The engine is with a running call. `base` is a snapshot for read-only calls beside it,
@@ -219,6 +237,8 @@ struct Server {
     /// Running calls by id (exclusive and snapshot reads).
     running: HashMap<String, CancelToken>,
     cancelled: HashSet<String>,
+    /// Calls that asked for progress: their token, and the last notification sent.
+    progress: HashMap<String, Sent>,
     opts: Options,
     version: &'static str,
     image_seq: u64,
@@ -258,6 +278,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(
         queue: VecDeque::new(),
         running: HashMap::new(),
         cancelled: HashSet::new(),
+        progress: HashMap::new(),
         opts,
         version: SUPPORTED_VERSIONS[0],
         image_seq: 0,
@@ -286,6 +307,10 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(
             Event::Write(v) => write_msg(&mut output, &v),
             Event::Msg(msg) => match server.handle(&msg, &tx) {
                 Some(resp) => write_msg(&mut output, &resp),
+                None => Ok(()),
+            },
+            Event::Progress(key, done, stage) => match server.progress_note(&key, done, &stage) {
+                Some(note) => write_msg(&mut output, &note),
                 None => Ok(()),
             },
             Event::Done(done) => {
@@ -490,8 +515,28 @@ impl Server {
                         format!("unknown tool '{name}' ({})", TOOLS.join(", ")),
                     ));
                 }
+                let key = id.to_string();
+                let mut token = CancelToken::new();
+                // A progress token is a string or an integer.
+                let asked = params
+                    .pointer("/_meta/progressToken")
+                    .filter(|t| t.is_string() || t.is_i64() || t.is_u64());
+                if let Some(asked) = asked {
+                    self.progress.insert(
+                        key.clone(),
+                        Sent {
+                            token: asked.clone(),
+                            progress: -1.0,
+                            at: None,
+                        },
+                    );
+                    let (tx, key) = (tx.clone(), key.clone());
+                    token = token.reporting(Progress::new(move |done, stage| {
+                        let _ = tx.send(Event::Progress(key.clone(), done, stage.to_string()));
+                    }));
+                }
                 let call = Call {
-                    key: id.to_string(),
+                    key,
                     id,
                     name: name.to_string(),
                     args: params
@@ -499,7 +544,7 @@ impl Server {
                         .cloned()
                         .unwrap_or_else(|| json!({})),
                     era,
-                    token: CancelToken::new(),
+                    token,
                 };
                 if self.queue.is_empty() {
                     self.start(call, tx);
@@ -533,6 +578,9 @@ impl Server {
                 let t0 = Instant::now();
                 let reply = run(&mut engine, &call);
                 let ms = t0.elapsed().as_millis();
+                if reply.ok {
+                    call.token.progress().finish();
+                }
                 let _ = tx.send(Event::Done(Box::new(Finished {
                     call,
                     engine: Some(engine),
@@ -552,6 +600,9 @@ impl Server {
                     let t0 = Instant::now();
                     let reply = run(&mut copy, &call);
                     let ms = t0.elapsed().as_millis();
+                    if reply.ok {
+                        call.token.progress().finish();
+                    }
                     let _ = tx.send(Event::Done(Box::new(Finished {
                         call,
                         engine: None,
@@ -581,12 +632,37 @@ impl Server {
 
     /// Stop a running call (its response is dropped) or drop a waiting one.
     fn cancel(&mut self, key: &str) {
+        self.progress.remove(key);
         if let Some(token) = self.running.get(key) {
             token.cancel();
             self.cancelled.insert(key.to_string());
         } else if let Some(i) = self.queue.iter().position(|c| c.key == key) {
             self.queue.remove(i);
         }
+    }
+
+    /// The notification of a call's progress, if one is due: the call runs, asked for progress,
+    /// is further than last sent, and the last was sent `PROGRESS_GAP` ago (1 is always sent).
+    fn progress_note(&mut self, key: &str, done: f64, stage: &str) -> Option<Value> {
+        if !self.running.contains_key(key) || self.cancelled.contains(key) {
+            return None;
+        }
+        let sent = self.progress.get_mut(key)?;
+        let now = Instant::now();
+        let due = done >= 1.0
+            || sent
+                .at
+                .is_none_or(|t| now.duration_since(t) >= PROGRESS_GAP);
+        if done <= sent.progress || !due {
+            return None;
+        }
+        sent.progress = done;
+        sent.at = Some(now);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": sent.token, "progress": done, "total": 1.0, "message": stage }
+        }))
     }
 
     fn finish(&mut self, done: Finished) -> Option<Value> {
@@ -601,6 +677,7 @@ impl Server {
             self.busy = None;
         }
         self.running.remove(&call.key);
+        self.progress.remove(&call.key);
         self.journal(&call.name, &call.args, &reply, ms);
         if self.cancelled.remove(&call.key) {
             return None;

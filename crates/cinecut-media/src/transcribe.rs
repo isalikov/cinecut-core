@@ -17,7 +17,7 @@ use crate::entry::{self, Stream};
 use crate::error::MediaError;
 use crate::lock::ModelLock;
 use crate::probe;
-use crate::process::{self, CancelToken, Limits};
+use crate::process::{self, CancelToken, Count, Limits};
 use crate::tmp::TempDir;
 use cinecut_model::entry::Entries;
 use cinecut_model::hearing::Pass;
@@ -82,6 +82,11 @@ const SOUNDS: [(&str, &str); 3] = [
 const CONTEXTS: [(&str, i64); 2] = [("+0.3s", 300), ("+2.5s", 2500)];
 /// Beam size for `hear`: wider than whisper.cpp's default 5, affordable on short ranges.
 const HEAR_BEAM: &str = "8";
+/// Shares of a transcription's progress, per second of speech: extracting it, and the model's
+/// run, which reports nothing while it works (the number waits at the start of that step until
+/// the run ends). Guesses, not measured: only their ratio matters.
+const EXTRACT_COST: f64 = 0.002;
+const MODEL_COST: f64 = 0.05;
 /// What one pass of `hear` listens to.
 #[derive(Debug, Clone, PartialEq)]
 struct Listen {
@@ -723,12 +728,19 @@ impl Transcriber for WhisperCpp {
             .sum();
         let dir = TempDir::new("whisper")?;
         let wav = dir.path().join("speech.wav");
-        let (_, fin) = process::run(
+        // Progress: the model's run says nothing while it works; its share is a guess.
+        let steps = cancel.progress().steps(&[
+            ("extracting speech", speech * EXTRACT_COST),
+            ("transcribing", speech * MODEL_COST),
+        ]);
+        let (_, fin) = process::run_counted(
             &self.ffmpeg,
             &extract_args(path, entries, regions, &wav),
             extract_limits(speech),
-            cancel,
+            &cancel.reporting(steps[0].clone()),
+            Count::Micros((speech * 1e6) as i64),
         )?;
+        steps[1].start();
         process::check(&fin, "speech audio extraction")?;
         let prefix = dir.path().join("words");
         let mut args = self.model_args();

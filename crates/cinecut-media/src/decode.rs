@@ -537,6 +537,9 @@ fn analyze_video_once(
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]));
     let mut an = VideoAnalyzer::new(ANALYSIS_W, ANALYSIS_H);
     let frame = ANALYSIS_W * ANALYSIS_H;
+    // Progress: frames read of those the length and rate promise.
+    let (progress, mut seen) = (cancel.progress(), 0.0);
+    let expected = (duration.as_secs_f64() * fallback_rate.as_f64()).max(1.0);
     let fin = process::run_stream(
         &backend.ffmpeg,
         &args,
@@ -548,6 +551,8 @@ fn analyze_video_once(
             if buf.len() == frame {
                 an.push(Time::ZERO, buf);
             }
+            seen += 1.0;
+            progress.at(seen / expected);
             true
         },
     )?;
@@ -594,6 +599,9 @@ pub fn analyze_audio(
     let mut an = AudioAnalyzer::new(sr, ch, AudioParams::default());
     let frame_bytes = 4 * ch as usize;
     let mut samples: Vec<f32> = Vec::with_capacity(4096 * ch as usize);
+    // Progress: samples read of those the length promises.
+    let (progress, mut seen) = (cancel.progress(), 0.0);
+    let expected = (duration.as_secs_f64() * f64::from(sr)).max(1.0);
     let fin = process::run_stream(
         &backend.ffmpeg,
         &args,
@@ -610,6 +618,8 @@ pub fn analyze_audio(
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             );
             an.push(&samples);
+            seen += (buf.len() / frame_bytes) as f64;
+            progress.at(seen / expected);
             true
         },
     )?;

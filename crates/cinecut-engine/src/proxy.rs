@@ -116,6 +116,8 @@ impl Engine {
             Err(e) => return Reply::err(format!("ERR {e}")),
         };
         let t0 = std::time::Instant::now();
+        let making = cancel.progress().named("making the proxy");
+        making.start();
         match make_proxy(
             backend,
             std::path::Path::new(&a.path),
@@ -125,7 +127,7 @@ impl Engine {
             a.media.audio.as_ref(),
             a.video_duration(),
             &out,
-            cancel,
+            &cancel.reporting(making),
         ) {
             Ok(()) => {
                 let mb = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as f64 / 1e6;

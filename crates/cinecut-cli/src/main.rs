@@ -4,10 +4,12 @@
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
+use cinecut_media::process::Progress;
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const USAGE: &str = "cinecut-core — agent-native headless video editing engine
 
@@ -172,7 +174,9 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let cmd = args.pos.remove(0);
-    match run(&cmd, &args) {
+    let result = run(&cmd, &args);
+    clear_line();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {
             eprintln!("error: {m}\n\n{USAGE}");
@@ -256,8 +260,38 @@ fn require_backend(e: &Engine) -> Result<(), Fail> {
     Ok(())
 }
 
+/// A progress line is on stderr now.
+static LINE: AtomicBool = AtomicBool::new(false);
+
+/// The progress of long work (D64) as a line on stderr that is drawn over, when stderr is a
+/// terminal; nothing otherwise.
+fn progress_line() -> Progress {
+    if !std::io::stderr().is_terminal() {
+        return Progress::default();
+    }
+    Progress::new(|done, stage| {
+        let mut err = std::io::stderr().lock();
+        if done >= 1.0 {
+            let _ = write!(err, "\r\x1b[2K");
+            LINE.store(false, Ordering::SeqCst);
+        } else {
+            let _ = write!(err, "\r\x1b[2K{:>3}% {stage}", (done * 100.0) as u32);
+            LINE.store(true, Ordering::SeqCst);
+        }
+        let _ = err.flush();
+    })
+}
+
+/// Clears the progress line before anything else is written.
+fn clear_line() {
+    if LINE.swap(false, Ordering::SeqCst) {
+        eprint!("\r\x1b[2K");
+    }
+}
+
 /// Print a reply (and write its images) according to `--json`.
 fn emit(args: &Args, reply: &Reply, image_paths: &[PathBuf]) {
+    clear_line();
     if args.has("--json") {
         let v = json!({
             "ok": reply.ok,
@@ -406,7 +440,7 @@ fn media_files(paths: &[String]) -> Result<Vec<PathBuf>, Fail> {
 }
 
 fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
-    let cancel = CancelToken::new();
+    let cancel = CancelToken::new().reporting(progress_line());
     match cmd {
         "doctor" => {
             let e = engine(args, None)?;

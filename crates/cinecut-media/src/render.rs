@@ -19,7 +19,9 @@ use crate::entry::{self, Shift, Stream};
 use crate::error::MediaError;
 use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
-use crate::process::{self, CancelToken, Limits};
+use crate::process::{self, CancelToken, Count, Limits};
+
+pub mod cost;
 use crate::stretched::{self, Of, StretchedFiles};
 use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::pace::Pace;
@@ -2361,6 +2363,7 @@ pub fn render_parts_painted(
     let mut picture_files: Vec<(PathBuf, i64)> = Vec::new();
     let mut sound_files: Vec<(PathBuf, i64)> = Vec::new();
     let mut painting = painted::Painting::new(parts, size, &looks)?;
+    let steps = cost::Steps::new(cancel, parts, &painting.jobs, profile);
     // A part's runs, picture then sound: their arguments, the files they write and, with a cache,
     // where the same run left its result; and where each of its painted pictures goes.
     type Runs = Vec<(Vec<OsString>, PathBuf, Option<PathBuf>)>;
@@ -2486,7 +2489,7 @@ pub fn render_parts_painted(
                         file,
                         cache,
                         painters,
-                        cancel,
+                        &steps.painted(cancel, (i, j)),
                         &needs,
                     )?;
                     if let (true, Some(c)) = (new, cache) {
@@ -2506,14 +2509,21 @@ pub fn render_parts_painted(
                 *last = tmp.as_os_str().to_os_string();
             }
             let into = target.as_ref().map_or(&file, |(tmp, _)| tmp);
-            let ran = process::run(
+            let count = match n {
+                0 => Count::Frames(part.total_frames),
+                _ => Count::Micros(
+                    part.total_samples * 1_000_000 / i64::from(part.sample_rate.max(1)),
+                ),
+            };
+            let ran = process::run_counted(
                 &backend.ffmpeg,
                 &args,
                 Limits {
                     timeout: render_timeout(part, profile),
                     max_stdout: 1 << 20,
                 },
-                cancel,
+                &steps.run(cancel, i, n),
+                count,
             )
             .and_then(|(_, fin)| {
                 let what = format!("render of part {} of {}", i + 1, parts.len());
@@ -2613,14 +2623,15 @@ pub fn render_parts_painted(
             .map(OsString::from),
     );
     args.push(tmp.as_os_str().to_os_string());
-    let joined = process::run(
+    let joined = process::run_counted(
         &backend.ffmpeg,
         &args,
         Limits {
             timeout: render_timeout(whole, Profile::Preview),
             max_stdout: 1 << 20,
         },
-        cancel,
+        &steps.join(cancel),
+        Count::Frames(whole.total_frames),
     )
     .and_then(|(_, fin)| process::writing(process::check(&fin, "joining the parts"), &tmp));
     // Only now: the join reads this render's parts (and painted pictures) from the cache.
@@ -2632,7 +2643,10 @@ pub fn render_parts_painted(
         return Err(e);
     }
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    match verify(backend, whole, profile, &tmp, &encoder, elapsed_ms, cancel) {
+    let checking = steps.verify(cancel);
+    match verify(
+        backend, whole, profile, &tmp, &encoder, elapsed_ms, &checking,
+    ) {
         Ok(mut r) => {
             if let Err(e) = std::fs::rename(&tmp, out) {
                 let _ = std::fs::remove_file(&tmp);
