@@ -12,6 +12,15 @@ pub enum MediaError {
         secs: u64,
         stderr: String,
     },
+    /// A run whose work Cinecut sees (frames it reads, paints or hands on) made nothing for
+    /// `secs` seconds: `what` it was doing (empty for a bare pipe), and the last frame it made
+    /// where it counts frames (of the clip, for painted pictures; none before the first).
+    Stalled {
+        what: String,
+        secs: u64,
+        last: Option<i64>,
+        stderr: String,
+    },
     Cancelled,
     Failed {
         what: String,
@@ -38,6 +47,24 @@ impl fmt::Display for MediaError {
             MediaError::Spawn { program, reason } => write!(f, "cannot start {program}: {reason}"),
             MediaError::Timeout { secs, stderr } => {
                 write!(f, "timed out after {secs}s")?;
+                if !stderr.is_empty() {
+                    write!(f, ": {}", last_line(stderr))?;
+                }
+                Ok(())
+            }
+            MediaError::Stalled {
+                what,
+                secs,
+                last,
+                stderr,
+            } => {
+                if !what.is_empty() {
+                    write!(f, "{what}: ")?;
+                }
+                write!(f, "nothing came for {secs}s")?;
+                if let Some(n) = last {
+                    write!(f, " after frame {n}")?;
+                }
                 if !stderr.is_empty() {
                     write!(f, ": {}", last_line(stderr))?;
                 }

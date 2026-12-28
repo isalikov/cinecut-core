@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,6 +86,10 @@ const CHANNEL_DEPTH: usize = 4;
 const STDERR_GRACE: Duration = Duration::from_secs(10);
 const STDERR_GRACE_KILLED: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(20);
+/// How long a run whose work Cinecut sees may make nothing before it is ended (D64): painted
+/// pictures and the frames a decoder passes between them. Such a run is not bound by a total
+/// time: one that is slow but goes on, on a loaded machine, is not ended like one that hangs.
+pub const STALL: Duration = Duration::from_secs(120);
 
 enum Chunk {
     Data(Vec<u8>),
@@ -122,7 +126,9 @@ fn kill_tree(child: &mut Child) {
 
 /// Run a program, streaming stdout to `on_chunk` in pieces of exactly `chunk` bytes (the last
 /// piece may be shorter). `on_chunk` returns `false` to stop early, which terminates the
-/// process. Stderr lines for which `keep` returns `Some` are collected (mapped).
+/// process. Stderr lines for which `keep` returns `Some` are collected (mapped). The limit
+/// counts from the last piece read (`MediaError::Stalled`): what it reads is the work, so a run
+/// that is slow but goes on is not ended.
 pub fn run_stream(
     program: &Path,
     args: &[OsString],
@@ -132,9 +138,14 @@ pub fn run_stream(
     keep: fn(&str) -> Option<String>,
     on_chunk: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Finished, MediaError> {
-    stream(program, args, None, limits, cancel, chunk, keep, on_chunk)
+    stream(
+        program, args, None, limits, cancel, chunk, keep, on_chunk, true,
+    )
 }
 
+/// With `moving` the limit counts from the last piece of output (`run_stream`: what it reads is
+/// the work); otherwise from the start (`run`, `run_counted`, whose output says nothing of how
+/// far the work is, or only with a listener, D64).
 #[allow(clippy::too_many_arguments, reason = "`run_stream` plus the lock")]
 fn stream(
     program: &Path,
@@ -145,6 +156,7 @@ fn stream(
     chunk: usize,
     keep: fn(&str) -> Option<String>,
     on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    moving: bool,
 ) -> Result<Finished, MediaError> {
     let stdin = held.map_or_else(|| Ok(Stdio::null()), ModelLock::stdin)?;
     let mut cmd = Command::new(program);
@@ -224,7 +236,7 @@ fn stream(
         }
     });
 
-    let deadline = Instant::now() + limits.timeout;
+    let mut deadline = Instant::now() + limits.timeout;
     let mut stop = Stop::Natural;
     let mut io_error = None;
     loop {
@@ -242,6 +254,9 @@ fn stream(
                 if !on_chunk(&b) {
                     stop = Stop::Early;
                     break;
+                }
+                if moving {
+                    deadline = Instant::now() + limits.timeout;
                 }
             }
             Ok(Chunk::Eof) | Err(RecvTimeoutError::Disconnected) => break,
@@ -290,6 +305,15 @@ fn stream(
         return Err(MediaError::Io(e));
     }
     match stop {
+        Stop::Timeout if moving => Err(MediaError::Stalled {
+            what: program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            secs: limits.timeout.as_secs(),
+            last: None,
+            stderr: stderr_tail,
+        }),
         Stop::Timeout => Err(MediaError::Timeout {
             secs: limits.timeout.as_secs(),
             stderr: stderr_tail,
@@ -363,6 +387,7 @@ pub fn run_counted(
             reader.feed(b);
             true
         },
+        false,
     )?;
     Ok((Vec::new(), fin))
 }
@@ -405,6 +430,7 @@ fn collect(
             out.extend_from_slice(b);
             true
         },
+        false,
     )?;
     if too_large {
         return Err(MediaError::TooLarge(format!("output exceeded {max} bytes")));
@@ -482,8 +508,10 @@ pub struct Piped {
 }
 
 /// Runs FFmpeg as an encoder whose stdin gets `frames.count` frames that `paint` makes from
-/// nothing. The guarantees of [`run_stream`] hold: argument vectors, own process group, one
-/// deadline, cancellation, no orphan and no hang after an error.
+/// nothing. The guarantees of [`run_stream`] hold: argument vectors, own process group, a limit,
+/// cancellation, no orphan and no hang after an error. The limit counts from the last frame
+/// read, painted or written (`MediaError::Stalled`, naming the last frame made), not from the
+/// start: a pipe that is slow but goes on is not ended (D64).
 pub fn run_fed(
     program: &Path,
     encode: &[OsString],
@@ -533,7 +561,7 @@ pub fn run_piped(
 
 /// [`run_piped`] with a decoder that outlives the pipe: its next `frames.count` frames are
 /// painted and encoded. With `last` the decoder must end after them, as in `run_piped`; otherwise
-/// it gives more for a later pipe and is left running, blocked on its full output. The deadline
+/// it gives more for a later pipe and is left running, blocked on its full output. The limit
 /// counts this pipe's work only. An error ends the decoder too.
 #[allow(
     clippy::too_many_arguments,
@@ -644,8 +672,9 @@ impl Drop for Decoder {
 
 /// Reads and drops the next `count` frames of `bytes` each from `decoder`, which goes on to a
 /// later pipe: a part whose painted picture is cached needs none of them, but the decoder has to
-/// pass them. The deadline counts this work only; a cancel, the deadline or a decoder that ends
-/// early ends it, and its status explains an early end as in [`run_piped`].
+/// pass them. Its limit counts from the last bytes read (a stall, as in a pipe); a cancel, a stall
+/// or a decoder that ends early ends it, and its status explains an early end as in
+/// [`run_piped`].
 pub fn skip_frames(
     decoder: &mut Decoder,
     count: u64,
@@ -653,7 +682,8 @@ pub fn skip_frames(
     limits: Limits,
     cancel: &CancelToken,
 ) -> Result<(), MediaError> {
-    let deadline = Instant::now() + limits.timeout;
+    let moved = Moved::new();
+    let moved = &moved;
     let total = count.saturating_mul(bytes as u64);
     let mut cause = None;
     let Decoder { proc, out } = &mut *decoder;
@@ -672,7 +702,10 @@ pub fn skip_frames(
                         let read = (total - left) / (bytes.max(1) as u64);
                         break Err(format!("{read} frames instead of {count}"));
                     }
-                    Ok(k) => left -= k as u64,
+                    Ok(k) => {
+                        left -= k as u64;
+                        moved.made((total - left) / (bytes.max(1) as u64));
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(e) => break Err(format!("reading frames to drop: {e}")),
                 }
@@ -691,13 +724,19 @@ pub fn skip_frames(
             if cancel.is_cancelled() {
                 cause = Some(Cause::Cancelled);
                 break;
-            } else if Instant::now() >= deadline {
+            } else if Instant::now() >= moved.deadline(limits.timeout) {
                 cause = Some(Cause::Timeout);
                 break;
             }
         }
         if let Some(Cause::Pipe(side, _)) = &cause
-            && let Some(stop) = settle(&mut [&mut *proc], side, PIPE_GRACE, cancel, deadline)
+            && let Some(stop) = settle(
+                &mut [&mut *proc],
+                side,
+                PIPE_GRACE,
+                cancel,
+                moved.deadline(limits.timeout),
+            )
         {
             cause = Some(stop);
         }
@@ -718,8 +757,10 @@ pub fn skip_frames(
         .unwrap_or_default();
     Err(match cause {
         Cause::Cancelled => MediaError::Cancelled,
-        Cause::Timeout => MediaError::Timeout {
+        Cause::Timeout => MediaError::Stalled {
+            what: decoder.proc.what.clone(),
             secs: limits.timeout.as_secs(),
+            last: moved.last(),
             stderr: tail,
         },
         // A decoder that failed by itself explains why its frames ended.
@@ -857,6 +898,48 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8], n: u64) -> Result<bool, String>
     Ok(true)
 }
 
+/// When a run whose work Cinecut sees last moved, shared by its threads: its limit counts from
+/// there (`STALL`).
+struct Moved {
+    start: Instant,
+    /// Milliseconds from `start` to the last move.
+    at: AtomicU64,
+    /// Frames made (handed to the encoder, or passed).
+    made: AtomicU64,
+}
+
+impl Moved {
+    fn new() -> Moved {
+        Moved {
+            start: Instant::now(),
+            at: AtomicU64::new(0),
+            made: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.at.fetch_max(ms, Ordering::Relaxed);
+    }
+
+    fn made(&self, n: u64) {
+        self.made.store(n, Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// When the run is ended if nothing moves before.
+    fn deadline(&self, limit: Duration) -> Instant {
+        self.start + Duration::from_millis(self.at.load(Ordering::Relaxed)) + limit
+    }
+
+    /// The last frame made, none before the first.
+    fn last(&self) -> Option<i64> {
+        let n = self.made.load(Ordering::Relaxed);
+        n.checked_sub(1)
+            .map(|l| i64::try_from(l).unwrap_or(i64::MAX))
+    }
+}
+
 // Why the pipe cannot hang:
 // - A fixed number of buffers of each kind goes round, and every channel can hold all of them,
 //   so a `send` waits only where a buffer or a frame is missing.
@@ -867,9 +950,10 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8], n: u64) -> Result<bool, String>
 //   drops the free output buffers, which ends the painters waiting for one, which ends the
 //   reader. (Reporting it elsewhere left the writer waiting for the missing frame and the
 //   painters for buffers the writer held, past the deadline: measured for P12.1.)
-// - The caller's thread only watches. On an error, the deadline or a cancel it kills both
-//   process groups, which turns every blocked read into end-of-file and every blocked write
-//   into a broken pipe; stderr is drained by threads of its own.
+// - The caller's thread only watches. On an error, a stall (nothing read, painted or written
+//   for `limits.timeout`) or a cancel it kills both process groups, which turns every blocked
+//   read into end-of-file and every blocked write into a broken pipe; stderr is drained by
+//   threads of its own.
 // - A decoder that goes on to a later pipe (`last` false) is not awaited after a success: it
 //   stays blocked on its full output, and its owner ends it.
 fn pipe(
@@ -897,8 +981,8 @@ fn pipe(
     {
         return fail(inputs, empty_frames());
     }
-    let start = Instant::now();
-    let deadline = start + limits.timeout;
+    let moved = Moved::new();
+    let moved = &moved;
     let mut enc = match spawn_proc(
         program,
         encode,
@@ -991,6 +1075,7 @@ fn pipe(
                     }
                     at += *bytes;
                 }
+                moved.touch();
                 if work_tx.send((n, buf)).is_err() {
                     break Ok(());
                 }
@@ -1021,6 +1106,7 @@ fn pipe(
                         let _ = done_tx.send((n, Err(e)));
                         return;
                     }
+                    moved.touch();
                     let _ = in_free_tx.send(buf);
                     if done_tx.send((n, Ok(out))).is_err() {
                         return;
@@ -1054,6 +1140,7 @@ fn pipe(
                         );
                     }
                     next += 1;
+                    moved.made(next);
                     let _ = out_free_tx.send(buf);
                 }
                 progress.at(next as f64 / frames.count.max(1) as f64);
@@ -1082,7 +1169,7 @@ fn pipe(
             if cancel.is_cancelled() {
                 cause = Some(Cause::Cancelled);
                 break;
-            } else if Instant::now() >= deadline {
+            } else if Instant::now() >= moved.deadline(limits.timeout) {
                 cause = Some(Cause::Timeout);
                 break;
             }
@@ -1099,7 +1186,13 @@ fn pipe(
         // A process that ended by itself explains a broken pipe: give it a moment to be seen
         // ended before the others are killed.
         if let Some(Cause::Pipe(side, _)) = &cause
-            && let Some(stop) = settle(&mut procs, side, PIPE_GRACE, cancel, deadline)
+            && let Some(stop) = settle(
+                &mut procs,
+                side,
+                PIPE_GRACE,
+                cancel,
+                moved.deadline(limits.timeout),
+            )
         {
             cause = Some(stop);
         }
@@ -1140,7 +1233,7 @@ fn pipe(
         match killed {
             Some(at) if at.elapsed() > KILL_GRACE => break,
             Some(_) => {}
-            None if cancel.is_cancelled() || Instant::now() >= deadline => {
+            None if cancel.is_cancelled() || Instant::now() >= moved.deadline(limits.timeout) => {
                 cause = Some(if cancel.is_cancelled() {
                     Cause::Cancelled
                 } else {
@@ -1196,8 +1289,10 @@ fn pipe(
             message,
         }),
         Some(Cause::Cancelled) => Err(MediaError::Cancelled),
-        Some(Cause::Timeout) => Err(MediaError::Timeout {
+        Some(Cause::Timeout) => Err(MediaError::Stalled {
+            what: String::new(),
             secs: limits.timeout.as_secs(),
+            last: moved.last(),
             stderr: tails
                 .iter()
                 .rev()
@@ -1811,11 +1906,17 @@ mod tests {
         let r = skip_frames(&mut d, 1_000_000_000, 8, short, &cancelled);
         assert_eq!(r.err(), Some(MediaError::Cancelled));
         assert_gone(&marker);
-        // Dropping frames is bound by its own deadline.
-        let mut d = Decoder::start(&p, &dec).unwrap();
+        // Dropping frames ends when the decoder stops giving them, its process alive.
+        let stops = own("sleep 27.71");
+        let (_, stopping) = sh(&format!("{}; {stops}; :", frames_script(4)));
+        let mut d = Decoder::start(&p, &stopping).unwrap();
         let t0 = Instant::now();
-        let r = skip_frames(&mut d, u64::MAX / 16, 8, short, &none);
-        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        let r = skip_frames(&mut d, 100, 8, short, &none);
+        assert!(
+            matches!(r, Err(MediaError::Stalled { last: Some(3), .. })),
+            "{r:?}"
+        );
+        assert_gone(&stops);
         assert!(
             t0.elapsed() < Duration::from_secs(3),
             "took {:?}",
@@ -2117,14 +2218,17 @@ mod tests {
         };
         let t0 = Instant::now();
         let r = run_piped(&p, &dec, &enc, frames(10), limits, &CancelToken::new(), &ok);
-        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            matches!(r, Err(MediaError::Stalled { last: Some(1), .. })),
+            "{r:?}"
+        );
         assert!(t0.elapsed() < PIPE_GRACE, "took {:?}", t0.elapsed());
         assert_gone(&dec_marker);
         assert_gone(&enc_marker);
     }
 
     #[test]
-    fn cancel_and_deadline_end_everything() {
+    fn a_cancel_or_a_stall_ends_everything() {
         let slow = |_: u64, _: Option<&[u8]>, _: &mut [u8]| {
             thread::sleep(Duration::from_millis(2));
             Ok(())
@@ -2158,7 +2262,9 @@ mod tests {
         );
         assert_gone(&own("cinecut-pipe-cancel-marker-"));
 
-        let (_, dec) = sh(&format!("yes {}; :", own("cinecut-pipe-deadline-marker-")));
+        // A decoder that stops giving frames, its process alive, is ended once nothing has moved
+        // for the limit.
+        let (_, dec) = sh(&format!("{}; {}; :", frames_script(3), own("sleep 28.31")));
         let t0 = Instant::now();
         let limits = Limits {
             timeout: Duration::from_millis(300),
@@ -2173,25 +2279,90 @@ mod tests {
             &CancelToken::new(),
             &slow,
         );
-        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            matches!(r, Err(MediaError::Stalled { last: Some(2), .. })),
+            "{r:?}"
+        );
         assert!(
             t0.elapsed() < Duration::from_secs(2),
             "took {:?}",
             t0.elapsed()
         );
-        assert_gone(&own("cinecut-pipe-deadline-marker-"));
-        // A decoder that gave every frame but never ends is still bound by the deadline.
+        assert_gone(&own("sleep 28.31"));
+        // A decoder that gave every frame but never ends is still bound by the limit.
         let (_, dec) = sh(&format!("{}; {}; :", frames_script(2), own("sleep 29.33")));
         let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
         let t0 = Instant::now();
         let r = run_piped(&p, &dec, &enc, frames(2), limits, &CancelToken::new(), &ok);
-        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            matches!(r, Err(MediaError::Stalled { last: Some(1), .. })),
+            "{r:?}"
+        );
         assert!(
             t0.elapsed() < Duration::from_secs(2),
             "took {:?}",
             t0.elapsed()
         );
         assert_gone(&own("sleep 29.33"));
+    }
+
+    /// A pipe ends when nothing has moved for its limit, not after a total (D64): a painter that
+    /// is slow but goes on is not ended; one that stops is, and the error names the last frame
+    /// made.
+    #[test]
+    fn a_slow_painter_goes_on_and_a_stopped_one_is_ended_after_its_last_frame() {
+        let (p, dec) = sh(&format!("yes {}; :", own("cinecut-pipe-slow-marker-")));
+        let (_, enc) = sh("cat > /dev/null; :");
+        let limit = Limits {
+            timeout: Duration::from_millis(1_200),
+            max_stdout: 0,
+        };
+        // 6 frames of 300 ms, one at a time: longer than the limit in all, each a quarter of it.
+        let slow = |_: u64, _: Option<&[u8]>, _: &mut [u8]| {
+            thread::sleep(Duration::from_millis(300));
+            Ok(())
+        };
+        let t0 = Instant::now();
+        let r = run_continued(
+            &p,
+            &mut Decoder::start(&p, &dec).unwrap(),
+            false,
+            &enc,
+            Frames {
+                threads: 1,
+                ..frames(6)
+            },
+            limit,
+            &CancelToken::new(),
+            &slow,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert!(t0.elapsed() > limit.timeout, "took {:?}", t0.elapsed());
+        assert_gone(&own("cinecut-pipe-slow-marker-"));
+        // Frame 5 takes far longer than the limit: frames 0 to 4 are made, then nothing.
+        let stops = |n: u64, _: Option<&[u8]>, _: &mut [u8]| {
+            thread::sleep(Duration::from_millis(if n == 5 { 4_000 } else { 20 }));
+            Ok(())
+        };
+        let t0 = Instant::now();
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(12),
+            limit,
+            &CancelToken::new(),
+            &stops,
+        );
+        let elapsed = t0.elapsed();
+        match &r {
+            Err(e @ MediaError::Stalled { last: Some(4), .. }) => {
+                assert!(e.to_string().contains("after frame 4"), "{e}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(elapsed < Duration::from_secs(8), "took {elapsed:?}");
+        assert_gone(&own("cinecut-pipe-slow-marker-"));
     }
 
     #[test]

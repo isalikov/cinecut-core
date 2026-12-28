@@ -846,14 +846,14 @@ pub(crate) fn make(
         threads: threads(job),
     };
     readings.resize_with(job.streams.len(), || None);
-    // The deadline counts the work of this picture: its frames (of each decoder) and those its
-    // decoders drop before them, never the time a decoder waited between parts.
+    // The run ends when nothing moves for `STALL` (D64), not after a total: a slow machine that
+    // still makes frames goes on. Before the first frame its decoders may drop frames, at two a
+    // second at least; never the time a decoder waited between parts.
     let dropped: i64 = (job.streams.iter().zip(&readings))
         .map(|(s, r)| r.as_ref().map_or(s.dropped, |r| r.dropped))
         .sum();
-    let decoded = frames.count * job.streams.len().max(1) as u64;
     let limits = Limits {
-        timeout: Duration::from_secs(60 + (decoded + u64::try_from(dropped).unwrap_or(0)) / 2),
+        timeout: process::STALL + Duration::from_secs(u64::try_from(dropped).unwrap_or(0) / 2),
         max_stdout: 0,
     };
     let first = job.first;
@@ -925,6 +925,14 @@ pub(crate) fn make(
             .map(|(d, last)| (!last).then_some(d))
             .collect()),
         Err(MediaError::Painter { frame, message, .. }) => Err(failed(first + frame, message)),
+        Err(MediaError::Stalled {
+            secs, last, stderr, ..
+        }) => Err(MediaError::Stalled {
+            what: format!("painting clip '{clip}'"),
+            secs,
+            last: last.map(|n| first + n),
+            stderr,
+        }),
         Err(e) => Err(of_clip(e, &clip)),
     }
 }
@@ -946,6 +954,17 @@ fn of_clip(e: MediaError, clip: &str) -> MediaError {
         MediaError::Timeout { secs, stderr } => MediaError::Timeout {
             secs,
             stderr: format!("{stderr}\npainting clip '{clip}'"),
+        },
+        MediaError::Stalled {
+            what,
+            secs,
+            last,
+            stderr,
+        } => MediaError::Stalled {
+            what: format!("clip '{clip}': {what}"),
+            secs,
+            last,
+            stderr,
         },
         e => e,
     }
@@ -1192,8 +1211,9 @@ impl<'a> Painting<'a> {
                 continue;
             };
             let count = u64::try_from(job.count).unwrap_or(0);
+            // Ended when no frame passes for `STALL` (D64).
             let limits = Limits {
-                timeout: Duration::from_secs(60 + count / 2),
+                timeout: process::STALL,
                 max_stdout: 0,
             };
             let bytes = frame_len(job.size, job.streams[k].alpha);

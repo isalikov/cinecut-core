@@ -114,7 +114,8 @@ impl Capabilities {
     /// The hardware decoder for the read of a proxy's source, if any: VideoToolbox for H.264 and
     /// HEVC in 4:2:0 at 8 and 10 bits. Measured on an Apple M2 Pro (FFmpeg 9.1, 4K at 59.94 fps
     /// to a 720p proxy, D65): 3.5x faster for 8-bit HEVC, 3.7x for 10-bit, 1.9x for H.264 (1.1x
-    /// at 1080p), a third of the CPU, and frames the same bit for bit. Other codecs and formats are not measured.
+    /// at 1080p), a third of the CPU, and frames the same bit for bit. Other codecs and formats
+    /// are not measured.
     /// `CINECUT_HWACCEL=off` turns it off.
     pub fn proxy_hwaccel(&self, codec: &str, pix_fmt: Option<&str>) -> Option<&'static str> {
         let formats = ["yuv420p", "yuvj420p", "yuv420p10le"];
