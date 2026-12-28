@@ -113,7 +113,7 @@ pub const TOPICS: &[&str] = &[
 
 const TOPIC_TIME: &str = r#"Time semantics
 - Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
-- Source time 0 is the first presented frame of a file (container start offsets are removed).
+- Source time 0 is where a file starts (container start offsets are removed): its first frame, or its sound where that starts first. Sound that starts later than the picture comes after silence.
 - All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set). With speed keys or freezes, see below.
 - 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
 - Times add, subtract, multiply and divide by numbers: start(c) + 1s, dur(a) / 2. min(x, y, ...) and max(...) take times or numbers, or one list: max([dur(a), dur(b)]). dur(x) is a length; dur() the film's, at the moment it is computed.
