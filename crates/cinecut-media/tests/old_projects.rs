@@ -10,7 +10,7 @@
 //! its first size), when footage at another constant rate (the 30 fps logo in the 29.97 fps
 //! film) started decoding near a range instead of from the item's start (P13.1, D56): the same
 //! frames, other arguments in the ranges' picture runs only, and when the sound of a V1 clip was
-//! timed by counting its samples (`asetpts=N/SR/TB`): the same samples, and FFmpeg before 9 no
+//! timed by counting its samples (`asetpts=round(N/SR/TB)`): the same samples, and FFmpeg before 9 no
 //! longer refuses a film with a clip from after the end of its source's sound. A change that is meant to alter how
 //! existing films look replaces it with the file named in the failure; nothing else does.
 
