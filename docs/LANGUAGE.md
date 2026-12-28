@@ -43,7 +43,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | function | effect |
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
-| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`), with one of the extensions `mp4 mov m4v mkv webm avi mts m2ts ts mxf mpg mpeg wmv flv 3gp wav mp3 m4a aac flac ogg opus aif aiff`. A picture (PNG, JPEG) is shown through a drawing: `draw(svg, dur=3s, img=image("logo.png"))` ([EFFECTS.md](EFFECTS.md#a-logo-over-the-whole-film)) |
+| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`), with one of the extensions `mp4 mov m4v mkv webm avi mts m2ts ts mxf mpg mpeg wmv flv 3gp wav mp3 m4a aac flac ogg opus aif aiff dv qt caf oga wma`. A picture (PNG, JPEG) is shown through a drawing: `draw(svg, dur=3s, img=image("logo.png"))` ([EFFECTS.md](EFFECTS.md#a-logo-over-the-whole-film)) |
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`, an effect that shows `from`/`to` with `dur=`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |

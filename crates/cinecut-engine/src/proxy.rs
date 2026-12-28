@@ -126,6 +126,7 @@ impl Engine {
             display,
             a.media.audio.as_ref(),
             a.video_duration(),
+            backend.caps.proxy_hwaccel(&v.codec, v.pix_fmt.as_deref()),
             &out,
             &cancel.reporting(making),
         ) {

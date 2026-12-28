@@ -986,6 +986,10 @@ dropped (the owner, 2026-12-28: not needed).
     measured to lie right on FFmpeg 6.1, 8.0 and 9.1, or stays refused with the reason written down.
   - Proxies: hardware decoding where it is measured faster than software and gives a picture as good, as
     analysis does for 10-bit HEVC (D24); otherwise the measurement is written down.
+  - Done (step 3, D65): the five extensions, each measured (`cinecut-engine/tests/kinds.rs`; DV and
+    CAF sought with `-ss`; WMA within a millisecond, as ASF times it), on FFmpeg 9.1; still to run
+    on 6.1 and 8.0. Proxies of H.264 and HEVC decoded with VideoToolbox:
+    1.9 to 3.7x faster for 4K on an M2 Pro (1.1x for 1080p H.264), the same bytes.
 - [ ] **P14.1 Progress and a stable contract.** Why: applications are built on this engine.
   They cannot show how far an export is (nothing reports progress today) and no document says which
   parts of the interface will not change.

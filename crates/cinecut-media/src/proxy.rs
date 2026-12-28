@@ -50,6 +50,8 @@ fn sound_rate(sound: Option<&AudioInfo>) -> u32 {
 /// Write the proxy of `src` (display size `display`, converted as `picture` says) to `out`,
 /// through a temporary sibling, so a failed or cancelled build leaves nothing. Its timestamps
 /// count from the source's container start, as source times do (`entries`, `entry::whole`).
+/// The picture is decoded by `hwaccel` when given (`Capabilities::proxy_hwaccel`), and again in
+/// software if that fails.
 #[allow(clippy::too_many_arguments)]
 pub fn make_proxy(
     backend: &Backend,
@@ -59,6 +61,7 @@ pub fn make_proxy(
     display: (u32, u32),
     sound: Option<&AudioInfo>,
     duration: Time,
+    hwaccel: Option<&str>,
     out: &Path,
     cancel: &CancelToken,
 ) -> Result<(), MediaError> {
@@ -87,6 +90,8 @@ pub fn make_proxy(
             (read.clone(), read)
         }
     };
+    // Where the options of the picture's input begin.
+    let reader = args.len();
     args.extend(video.args);
     args.push("-i".into());
     args.push(Backend::input(src));
@@ -153,17 +158,33 @@ pub fn make_proxy(
     ]));
     args.push(tmp.as_os_str().to_os_string());
     let secs = duration.as_secs_f64().max(1.0);
-    let run = process::run_counted(
-        &backend.ffmpeg,
-        &args,
-        Limits {
-            timeout: Duration::from_secs(120 + (secs * 20.0) as u64),
-            max_stdout: 1 << 20,
-        },
-        cancel,
-        Count::Micros((duration.as_secs_f64() * 1e6) as i64),
-    )
-    .and_then(|(_, fin)| process::check(&fin, "proxy"));
+    let attempt = |args: &[OsString]| {
+        process::run_counted(
+            &backend.ffmpeg,
+            args,
+            Limits {
+                timeout: Duration::from_secs(120 + (secs * 20.0) as u64),
+                max_stdout: 1 << 20,
+            },
+            cancel,
+            Count::Micros((duration.as_secs_f64() * 1e6) as i64),
+        )
+        .and_then(|(_, fin)| process::check(&fin, "proxy"))
+    };
+    let run = match hwaccel {
+        Some(hw) => {
+            let mut fast = args.clone();
+            fast.splice(reader..reader, ["-hwaccel".into(), hw.into()]);
+            match attempt(&fast) {
+                Err(e) if !matches!(e, MediaError::Cancelled) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    attempt(&args)
+                }
+                r => r,
+            }
+        }
+        None => attempt(&args),
+    };
     if let Err(e) = run {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);

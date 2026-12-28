@@ -15,7 +15,8 @@ use std::path::Path;
 /// can make the backend open other files.
 pub const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "m2ts", "ts", "mxf", "mpg", "mpeg", "wmv",
-    "flv", "3gp", "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff",
+    "flv", "3gp", "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "dv", "qt",
+    "caf", "oga", "wma",
 ];
 
 pub fn check_extension(path: &Path) -> Result<(), MediaError> {

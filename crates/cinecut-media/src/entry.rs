@@ -25,8 +25,9 @@ use crate::process::{self, CancelToken, Limits};
 /// (measured from frame codes and samples, the media tests' seek.rs and the engine's entries.rs:
 /// MP4 and MOV with long and open GOPs, fragmented within a frame, which the half second renders
 /// seek earlier covers; Matroska and WebM with and without cues; AVI, MXF, FLV, ASF, NUT and the
-/// sound files), and FFmpeg does not move the timestamps of their seeks.
-const SOUGHT: [&str; 12] = [
+/// sound files; DV and CAF, the engine's kinds.rs, D65), and FFmpeg does not move the timestamps
+/// of their seeks.
+const SOUGHT: [&str; 14] = [
     "mov,mp4,m4a,3gp,3g2,mj2",
     "matroska,webm",
     "avi",
@@ -39,6 +40,8 @@ const SOUGHT: [&str; 12] = [
     "flac",
     "mp3",
     "aac",
+    "dv",
+    "caf",
 ];
 
 /// Demuxers whose timestamps FFmpeg corrects (`AVFMT_TS_DISCONT`, every one FFmpeg 9.1 has but
@@ -903,6 +906,7 @@ format|start_time=-0.006500
     #[test]
     fn reading_is_new_only_where_it_changed() {
         assert_eq!(reading("mov,mp4,m4a,3gp,3g2,mj2"), 0);
+        assert_eq!((reading("dv"), reading("caf")), (0, 0));
         assert_eq!(reading("matroska,webm"), 0);
         assert_eq!(reading("mpegts"), 3);
         assert_eq!(reading("mpeg"), 1);

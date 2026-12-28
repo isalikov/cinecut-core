@@ -104,13 +104,34 @@ impl Capabilities {
     /// 1.5-6.5x slower, so everything else stays in software. Other hardware decoders (VAAPI)
     /// are not used: not measured. `CINECUT_HWACCEL=off` turns it off.
     pub fn analysis_hwaccel(&self, codec: &str, pix_fmt: Option<&str>) -> Option<&'static str> {
-        if crate::config::var("CINECUT_HWACCEL").is_some_and(|v| v == "off" || v == "0") {
-            return None;
-        }
         let deep = pix_fmt.is_some_and(|f| {
             f.contains("p10") || f.contains("p12") || f.starts_with("p010") || f.starts_with("p012")
         });
-        (codec == "hevc" && deep && self.hwaccels.iter().any(|h| h == "videotoolbox"))
+        (codec == "hevc" && deep).then_some(())?;
+        self.videotoolbox()
+    }
+
+    /// The hardware decoder for the read of a proxy's source, if any: VideoToolbox for H.264 and
+    /// HEVC in 4:2:0 at 8 and 10 bits. Measured on an Apple M2 Pro (FFmpeg 9.1, 4K at 59.94 fps
+    /// to a 720p proxy, D65): 3.5x faster for 8-bit HEVC, 3.7x for 10-bit, 1.9x for H.264 (1.1x
+    /// at 1080p), a third of the CPU, and frames the same bit for bit. Other codecs and formats are not measured.
+    /// `CINECUT_HWACCEL=off` turns it off.
+    pub fn proxy_hwaccel(&self, codec: &str, pix_fmt: Option<&str>) -> Option<&'static str> {
+        let formats = ["yuv420p", "yuvj420p", "yuv420p10le"];
+        let measured =
+            matches!(codec, "h264" | "hevc") && pix_fmt.is_some_and(|f| formats.contains(&f));
+        measured.then_some(())?;
+        self.videotoolbox()
+    }
+
+    /// VideoToolbox, when this FFmpeg has it and `CINECUT_HWACCEL` does not turn it off.
+    fn videotoolbox(&self) -> Option<&'static str> {
+        if crate::config::var("CINECUT_HWACCEL").is_some_and(|v| v == "off" || v == "0") {
+            return None;
+        }
+        self.hwaccels
+            .iter()
+            .any(|h| h == "videotoolbox")
             .then_some("videotoolbox")
     }
 
@@ -279,6 +300,43 @@ mod tests {
         assert_eq!(c.analysis_hwaccel("hevc", Some("yuv420p")), None);
         assert_eq!(c.analysis_hwaccel("h264", Some("yuv420p10le")), None);
         assert_eq!(c.analysis_hwaccel("hevc", None), None);
+    }
+
+    #[test]
+    fn proxies_decode_measured_h264_and_hevc_in_hardware() {
+        let mut c = caps("9.1");
+        assert_eq!(
+            c.proxy_hwaccel("hevc", Some("yuv420p")),
+            None,
+            "not offered"
+        );
+        c.hwaccels = vec!["videotoolbox".into()];
+        for (codec, format) in [
+            ("hevc", "yuv420p"),
+            ("hevc", "yuv420p10le"),
+            ("h264", "yuv420p"),
+            ("h264", "yuvj420p"),
+        ] {
+            assert_eq!(
+                c.proxy_hwaccel(codec, Some(format)),
+                Some("videotoolbox"),
+                "{codec} {format}"
+            );
+        }
+        for (codec, format) in [
+            ("hevc", Some("yuv422p10le")),
+            ("prores", Some("yuv422p10le")),
+            ("vp9", Some("yuv420p")),
+            ("h264", None),
+        ] {
+            assert_eq!(c.proxy_hwaccel(codec, format), None, "{codec} {format:?}");
+        }
+        c.hwaccels = vec!["vaapi".into()];
+        assert_eq!(
+            c.proxy_hwaccel("h264", Some("yuv420p")),
+            None,
+            "not measured"
+        );
     }
 
     #[test]
