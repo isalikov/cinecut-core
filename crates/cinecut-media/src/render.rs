@@ -2569,6 +2569,7 @@ pub fn render_parts_painted(
     std::fs::write(&alist, concat_list(&sound_files, sr))
         .map_err(|e| MediaError::Io(e.to_string()))?;
     let tmp = temp_sibling(out);
+    let _listed = process::keeper::Listed::path(&tmp);
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
         .map(OsString::from)

@@ -5,7 +5,8 @@
 //! whatever its cache or working directory. The operating system drops it when the last
 //! handle closes, so a killed process never leaves it behind. The speech model gets a handle
 //! too (as its stdin, see `process::run_holding`): if Cinecut is killed and the model runs
-//! on, the lock lasts until the model is gone as well.
+//! on, the lock lasts until the model is gone as well. On Unix the keeper (`process::keeper`)
+//! ends the model with the process that started it.
 //!
 //! The file names the processes that hold the lock, so that a wait that takes too long can
 //! say what to look at. Cinecut never stops another process itself.
@@ -350,13 +351,11 @@ mod tests {
     }
 
     #[test]
-    fn a_model_that_outlives_its_killed_parent_keeps_the_lock() {
+    fn a_model_keeps_the_lock_and_ends_with_its_killed_parent() {
         let dir = TempDir::new("lock-orphan").unwrap();
         let path = dir.path().join("whisper.lock");
         let mut child = other_process(&path, true);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(!is_free(&path), "the model still runs");
+        assert!(!is_free(&path), "the model runs");
         let holders = std::fs::read_to_string(&path).unwrap();
         assert!(
             holders.starts_with(&format!("cinecut {}\nmodel ", child.id())),
@@ -374,8 +373,10 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("stop it if so"), "{message}");
-        std::fs::write(path.with_extension("finish"), b"").unwrap();
-        wait_until("the model to finish", || is_free(&path));
+        // The keeper ends the model with the process that started it, and so frees the lock.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        wait_until("the model to end with its parent", || is_free(&path));
     }
 
     #[test]

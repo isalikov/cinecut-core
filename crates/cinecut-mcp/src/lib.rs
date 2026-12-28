@@ -10,6 +10,16 @@
 //! the engine (`Engine::snapshot`); everything else waits its turn. A reader thread keeps
 //! consuming stdin, so `notifications/cancelled` stops a running render, analysis or waiting
 //! call; a cancelled request gets no response.
+//!
+//! The end of input (D63). Scripts pipe requests in, close stdin and read the answers, so the end
+//! of stdin alone stops nothing: the calls already received run and are answered, then the
+//! server exits. A client that is gone, however it ended, cannot read them: when stdout can no
+//! longer be written, every call is cancelled (its processes and temporary files end with it)
+//! and the server exits. After the end of input, while answers are still to come, stdout is
+//! tried every `PROBE_EVERY` with one space: JSON allows white space before a value, so it
+//! becomes part of the next message's line, and a crashed client (both pipes closed, on every
+//! system) is seen within about half a second. A server that is terminated or killed leaves
+//! nothing running either: see `cinecut_media::process` (the keeper).
 
 use cinecut_engine::{Engine, EvalOpts, ExportReq, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
@@ -18,8 +28,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::time::Instant;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 /// The stateless protocol version (requests carry it in `_meta`).
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -33,6 +43,11 @@ const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 /// with the binary.
 const TTL_MS: u64 = 3_600_000;
 const TOOLS: &[&str] = &["eval", "inspect", "watch", "tx", "export"];
+/// After the end of input, how often stdout is tried while answers are still to come.
+const PROBE_EVERY: Duration = Duration::from_millis(500);
+/// How long calls cancelled because the client is gone may take to end before the server exits
+/// (the keeper ends what is left).
+const WIND_DOWN: Duration = Duration::from_secs(10);
 
 pub struct Options {
     /// Also write every returned image to this directory and mention the path (for clients
@@ -209,7 +224,8 @@ struct Server {
     image_seq: u64,
 }
 
-/// Serve MCP over the given line streams until input ends and every request is answered.
+/// Serve MCP over the given line streams until input ends and every request is answered, or
+/// until the output has no reader (then every call is cancelled first).
 pub fn serve<R: BufRead + Send + 'static, W: Write>(
     engine: Engine,
     opts: Options,
@@ -248,24 +264,62 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(
     };
     let mut eof = false;
     while !(eof && server.idle()) {
-        let Ok(ev) = rx.recv() else { break };
-        match ev {
-            Event::Write(v) => write_msg(&mut output, &v)?,
-            Event::Msg(msg) => {
-                if let Some(resp) = server.handle(&msg, &tx) {
-                    write_msg(&mut output, &resp)?;
+        let ev = if eof {
+            match rx.recv_timeout(PROBE_EVERY) {
+                Ok(ev) => ev,
+                Err(RecvTimeoutError::Timeout) => {
+                    if server.answers_pending() && probe(&mut output).is_err() {
+                        server.abandon(&rx);
+                        break;
+                    }
+                    continue;
                 }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
+        } else {
+            match rx.recv() {
+                Ok(ev) => ev,
+                Err(_) => break,
+            }
+        };
+        let written = match ev {
+            Event::Write(v) => write_msg(&mut output, &v),
+            Event::Msg(msg) => match server.handle(&msg, &tx) {
+                Some(resp) => write_msg(&mut output, &resp),
+                None => Ok(()),
+            },
             Event::Done(done) => {
-                if let Some(resp) = server.finish(*done) {
-                    write_msg(&mut output, &resp)?;
+                let r = match server.finish(*done) {
+                    Some(resp) => write_msg(&mut output, &resp),
+                    None => Ok(()),
+                };
+                if r.is_ok() {
+                    server.drain(&tx);
                 }
-                server.drain(&tx);
+                r
             }
-            Event::Eof => eof = true,
+            Event::Eof => {
+                eof = true;
+                if server.answers_pending() {
+                    probe(&mut output)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if written.is_err() {
+            // The client cannot read any more: it is gone.
+            server.abandon(&rx);
+            break;
         }
     }
     Ok(())
+}
+
+/// One space on stdout: the white space before the next message, or an error when no one reads.
+fn probe<W: Write>(out: &mut W) -> std::io::Result<()> {
+    out.write_all(b" ")?;
+    out.flush()
 }
 
 fn write_msg<W: Write>(out: &mut W, v: &Value) -> std::io::Result<()> {
@@ -329,6 +383,33 @@ impl Server {
     /// Nothing running or waiting.
     fn idle(&self) -> bool {
         self.engine.is_some() && self.queue.is_empty() && self.running.is_empty()
+    }
+
+    /// A call is waiting, or running and not cancelled: an answer will be written.
+    fn answers_pending(&self) -> bool {
+        !self.queue.is_empty() || self.running.keys().any(|k| !self.cancelled.contains(k))
+    }
+
+    /// The client is gone: cancel every call, drop the waiting ones, and wait (at most
+    /// `WIND_DOWN`) for the running ones to end, so that their processes and temporary files go
+    /// with them. Nothing more is written.
+    fn abandon(&mut self, rx: &mpsc::Receiver<Event>) {
+        self.queue.clear();
+        for (key, token) in &self.running {
+            token.cancel();
+            self.cancelled.insert(key.clone());
+        }
+        let until = Instant::now() + WIND_DOWN;
+        while !self.running.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Event::Done(done)) => {
+                    let _ = self.finish(*done);
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
     }
 
     fn handle(&mut self, msg: &Value, tx: &mpsc::Sender<Event>) -> Option<Value> {

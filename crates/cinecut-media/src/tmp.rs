@@ -3,9 +3,11 @@
 //! A directory beside an output holds a file its process keeps locked while it lives; the next
 //! one beside the same output removes those whose lock it can take (their owner died, say killed
 //! in a render), and those without a lock file (where the file system has no locks) a day after
-//! their last change.
+//! their last change. While a directory lives, the keeper (`process::keeper`) lists it, so that
+//! one left by a process that was terminated or killed goes at once.
 
 use crate::error::MediaError;
+use crate::process::keeper::Listed;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -19,6 +21,8 @@ pub(crate) struct TempDir {
     path: PathBuf,
     /// Held while the directory is in use (`beside`).
     lock: Option<File>,
+    /// Struck off after the removal (fields drop after `drop`).
+    _kept: Listed,
 }
 
 impl TempDir {
@@ -31,6 +35,7 @@ impl TempDir {
         std::fs::create_dir_all(&dir)
             .map_err(|e| MediaError::Io(format!("cannot create '{}': {e}", dir.display())))?;
         Ok(TempDir {
+            _kept: Listed::path(&dir),
             path: dir,
             lock: None,
         })
@@ -63,7 +68,11 @@ impl TempDir {
         std::fs::create_dir_all(&dir)
             .map_err(|e| MediaError::Io(format!("cannot create '{}': {e}", dir.display())))?;
         let lock = take_lock(&dir, lock);
-        Ok(TempDir { path: dir, lock })
+        Ok(TempDir {
+            _kept: Listed::path(&dir),
+            path: dir,
+            lock,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {

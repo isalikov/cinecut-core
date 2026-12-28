@@ -977,6 +977,11 @@ dropped (the owner, 2026-12-28: not needed).
   - When the client is gone, however it ended, everything it started ends within about a second, and
     nothing is left beside the output. Scripts that pipe requests into the server still get all answers.
   - No FFmpeg or whisper.cpp outlives the server, also when the server is killed.
+  - Done (step 1, D63): the end of stdin lets the calls received run and be answered; a client
+    that is gone (stdout without a reader, tried with a space every half second after stdin ended)
+    cancels everything; the keeper, an `sh` beside the server, kills the process groups and
+    removes the temporary files of a server that is terminated or killed (Unix; Windows leaves
+    FFmpeg running then). `cinecut-cli/tests/ends.rs`.
   - `.dv`, `.qt`, `.caf`, `.oga`, `.wma`: refused today. Each is accepted once its picture and sound are
     measured to lie right on FFmpeg 6.1, 8.0 and 9.1, or stays refused with the reason written down.
   - Proxies: hardware decoding where it is measured faster than software and gives a picture as good, as

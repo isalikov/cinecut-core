@@ -5,7 +5,10 @@
 //! stops kill the whole group, so wrappers that fork (shell scripts, version-manager shims
 //! around `ffmpeg`) cannot leave orphans behind. Output pipes are read on helper threads and
 //! the caller waits with a deadline, so a pipe held open by a stray grandchild can never make
-//! a timeout or cancellation hang.
+//! a timeout or cancellation hang. The keeper (`keeper`) ends those groups when this process ends
+//! before them, terminated or killed included.
+
+pub(crate) mod keeper;
 
 use crate::error::MediaError;
 use crate::lock::ModelLock;
@@ -140,7 +143,7 @@ fn stream(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| MediaError::Spawn {
+    let (mut child, _group) = keeper::spawn(&mut cmd).map_err(|e| MediaError::Spawn {
         program: program.display().to_string(),
         reason: e.to_string(),
     })?;
@@ -725,6 +728,8 @@ struct Proc {
     /// Its status when it ended before Cinecut killed anything.
     own: Option<ExitStatus>,
     done: bool,
+    /// Listed with the keeper; dropped after `child` (fields drop in order), once reaped.
+    _group: keeper::Group,
 }
 
 fn spawn_proc(
@@ -744,7 +749,7 @@ fn spawn_proc(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| MediaError::Spawn {
+    let (mut child, group) = keeper::spawn(&mut cmd).map_err(|e| MediaError::Spawn {
         program: program.display().to_string(),
         reason: e.to_string(),
     })?;
@@ -770,6 +775,7 @@ fn spawn_proc(
         tail,
         own: None,
         done: false,
+        _group: group,
     })
 }
 
