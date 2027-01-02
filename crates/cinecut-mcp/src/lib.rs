@@ -84,7 +84,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "inspect",
-            "description": "Read state without changing it. q: status|assets|asset (id, analyze=true runs shot/audio analysis)|timeline|annotations (id=asset, tag, text)|transcript (id, from/to; whisper.cpp on first use, if configured; before captioning a line: verify=true with from+to shows which words hold up)|search (text: transcripts, annotations)|proxy (id: 720p copy for watch/previews)|effects (id: source)|lint|spec (topic)|doctor. limit/offset paginate.",
+            "description": "Read state without changing it. q: status|assets|asset (id, analyze=true runs shot/audio analysis)|timeline|annotations (id=asset, tag, text)|transcript (id, from/to; whisper.cpp on first use if configured; before captioning a line: verify=true with from+to shows which words hold up)|search (text: transcripts, annotations)|proxy (id: 720p copy for watch/previews)|effects (id: source)|lint|spec (topic)|doctor. limit/offset paginate.",
             "inputSchema": { "type": "object", "properties": {
                 "q": { "type": "string", "enum": ["status", "assets", "asset", "timeline", "annotations", "transcript", "search", "proxy", "effects", "lint", "spec", "doctor"] },
                 "id": { "type": "string" }, "tag": { "type": "string" }, "text": { "type": "string" }, "topic": { "type": "string" },
@@ -94,10 +94,10 @@ pub fn tools() -> Value {
         },
         {
             "name": "watch",
-            "description": "See footage: returns labelled images. target: asset id, clip id, follow name, \"effect:NAME\" (a definition alone) or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (one per detected shot / per timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
+            "description": "See footage: returns labelled images. target: asset id, clip id, follow name, \"effect:NAME\" (a definition alone) or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (per detected shot / timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences) | colour (RGB of shadows, mids, highlights; clipping). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
             "inputSchema": { "type": "object", "properties": {
                 "target": { "type": "string" },
-                "mode": { "type": "string", "enum": ["sheet", "shots", "frames", "audio"] },
+                "mode": { "type": "string", "enum": ["sheet", "shots", "frames", "audio", "colour"] },
                 "from": time, "to": time, "times": { "type": "array", "items": time },
                 "n": { "type": "integer" }, "size": { "type": "integer" }, "format": { "type": "string", "enum": ["jpeg", "png"] }
             }, "required": ["target"] }

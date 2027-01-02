@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 struct FakeHost {
     imports: usize,
     analyzed: bool,
+    /// Songs have beats but no clear bars.
+    no_bars: bool,
     /// Follows run.
     follows: usize,
 }
@@ -22,6 +24,7 @@ impl FakeHost {
         FakeHost {
             imports: 0,
             analyzed: true,
+            no_bars: false,
             follows: 0,
         }
     }
@@ -134,6 +137,14 @@ impl Host for FakeHost {
         // Songs have a beat every half second from 0.25 s once analyzed.
         (self.analyzed && asset.path.contains("song"))
             .then(|| (0..40).map(|k| Time::from_millis(250 + 500 * k)).collect())
+    }
+
+    fn downbeats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
+        // Bars of four from the second beat (one beat of pick-up).
+        (self.analyzed && asset.path.contains("song")).then(|| match self.no_bars {
+            true => Vec::new(),
+            false => (0..10).map(|k| Time::from_millis(750 + 2000 * k)).collect(),
+        })
     }
 
     fn read_font(&mut self, path: &str, face: Option<&FaceChoice>) -> Result<FontFile, String> {
@@ -442,6 +453,7 @@ fn shots_select_indexed_ranges() {
     let mut host = FakeHost {
         imports: 0,
         analyzed: false,
+        no_bars: false,
         follows: 0,
     };
     let err = eval_source(
@@ -1866,6 +1878,101 @@ fn beats_are_times_in_the_source_or_on_the_timeline() {
         run(&format!("{BED}\nx = beat(song, 100)"))
             .unwrap_err()
             .contains("has 40 beats")
+    );
+}
+
+#[test]
+fn bars_are_times_in_the_source_or_on_the_timeline() {
+    // The fake host's songs have a downbeat every 2 s from 0.75 s.
+    let src = format!("{BED}\nb2 = bar(song, 2)\nt1 = bar(bed, 1)\nt2 = bar(bed, 2)");
+    let p = run(&src).unwrap().project;
+    let time = |name: &str| match &p.values[name] {
+        Scalar::Time(t) => *t,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(time("b2"), Time::from_millis(2750));
+    // bed plays song from 5 s at 2 s: its first downbeat (6.75 s) is at 3.75 s on the timeline.
+    assert_eq!(time("t1"), Time::from_millis(3750));
+    assert_eq!(time("t2"), Time::from_millis(5750));
+    let mut host = FakeHost::new();
+    host.analyzed = false;
+    let e = eval_source(
+        &Project::new("t"),
+        &format!("{BED}\nx = bar(song, 1)"),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("bar() needs the audio analysis") && e.contains("analyze=true"),
+        "{e}"
+    );
+    assert!(
+        run(&format!("{BED}\nx = bar(song, 0)"))
+            .unwrap_err()
+            .contains("n counts bars from 1")
+    );
+    assert!(
+        run(&format!("{BED}\nx = bar(song, 11)"))
+            .unwrap_err()
+            .contains("'song' has 10 bars")
+    );
+    // A sound with beats whose bars are not clear says so.
+    let mut host = FakeHost::new();
+    host.no_bars = true;
+    let e = eval_source(
+        &Project::new("t"),
+        &format!("{BED}\nx = bar(bed, 1)"),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains(
+            "'song' has no clear bar (it has beats, but its metre or its downbeats are not clear)"
+        ),
+        "{e}"
+    );
+}
+
+#[test]
+fn scripts_that_name_things_bar_still_run() {
+    // `bar` came in 0.11.0: a clip or a value of that name is still allowed...
+    let p = run(&format!(
+        "{BED}\nbar = city | trim(0s, 2s)\nappend(bar)\nx = bar(song, 1)"
+    ))
+    .unwrap()
+    .project;
+    assert!(p.clips.contains_key("bar"));
+    // ... and an effect of that name, a project's or a script's, is called and defined as
+    // before (in such a project, bar(...) is the effect).
+    let mut old = run(BED).unwrap().project;
+    let source = "effect bar(at=1) {\n  draw(\"\"\"<svg viewBox=\"0 0 {w} {h}\"><rect width=\"{w * at}\" height=\"{h}\"/></svg>\"\"\")\n}";
+    old.effects.insert(
+        "bar".into(),
+        cinecut_model::effect::EffectDef {
+            source: source.into(),
+            drawings: Default::default(),
+            images: Default::default(),
+            fonts: Default::default(),
+            luts: Default::default(),
+        },
+    );
+    let out = eval_source(
+        &old,
+        "m = place(bar(at=0.5, dur=2s), at=1s)",
+        &mut FakeHost::new(),
+    )
+    .unwrap();
+    assert!(out.project.clips.contains_key("m"));
+    eval_source(&old, source, &mut FakeHost::new()).unwrap();
+    let out = run(&format!(
+        "{BED}\n{source}\nm = place(bar(at=0.5, dur=2s), at=1s)"
+    ))
+    .unwrap();
+    assert!(out.project.effects.contains_key("bar"));
+    let e = eval_source(&out.project, "x = bar(song, 1)", &mut FakeHost::new()).unwrap_err();
+    assert!(
+        e.contains("bar() takes at most 1 positional argument(s): at"),
+        "{e}"
     );
 }
 

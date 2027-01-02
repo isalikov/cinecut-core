@@ -460,6 +460,35 @@ mod tests {
     }
 
     #[test]
+    fn a_grade_that_is_a_cdl_is_graded_as_the_cdl() {
+        // The model's mid grey (for exchange files) is this one.
+        assert!((mid_grey() - cinecut_model::look::MID_GREY).abs() < 1e-15);
+        let g = Grade {
+            contrast: 1.15,
+            saturation: 1.3,
+            lift: [0.03, 0.0, 0.05],
+            gamma: [1.1, 1.0, 0.9],
+            gain: [0.95, 1.0, 0.9],
+            ..Grade::default()
+        };
+        let cdl = cinecut_model::look::Look {
+            grade: g.clone(),
+            lut: None,
+        }
+        .cdl()
+        .unwrap();
+        for c in [[0.2, 0.4, 0.6], [0.5, 0.5, 0.5], [0.7, 0.3, 0.1]] {
+            let sop = [0, 1, 2].map(|i| {
+                let v = c[i] * cdl.slope[i] + cdl.offset[i];
+                if v > 0.0 { v.powf(cdl.power[i]) } else { v }
+            });
+            let y = 0.2126 * sop[0] + 0.7152 * sop[1] + 0.0722 * sop[2];
+            let asc = sop.map(|v| (y + (v - y) * cdl.saturation).clamp(0.0, 1.0));
+            assert!(near(grade_rgb(&g, c), asc, 1e-9), "{c:?}");
+        }
+    }
+
+    #[test]
     fn the_neutral_grade_changes_nothing_and_each_control_does_its_job() {
         let c = [0.8, 0.4, 0.2];
         assert!(near(grade_rgb(&Grade::default(), c), c, 1e-9));

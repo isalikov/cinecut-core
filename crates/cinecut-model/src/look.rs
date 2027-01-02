@@ -1,7 +1,8 @@
 //! Colour grading of pictures: a grade (white balance, exposure, contrast, wheels, curves,
-//! saturation) and an optional `.cube` LUT, on a clip or on the whole frame. The model only; the arithmetic is
-//! in `cinecut-perception::look`, applied by renders in SDR BT.709 after the conversions of
-//! the source (see `plan::SourcePicture`).
+//! saturation) and an optional `.cube` LUT, on a clip or on the whole frame. The model only; the
+//! arithmetic is in `cinecut-perception::look`, applied by renders in SDR BT.709 after the
+//! conversions of the source (see `plan::SourcePicture`). What of a look is an ASC CDL, for
+//! exchange files: [`Look::cdl`].
 
 use serde::{Deserialize, Serialize};
 
@@ -237,6 +238,60 @@ impl Grade {
     }
 }
 
+/// The BT.709-encoded value of 18 % grey, which contrast turns around
+/// (`cinecut_perception::look::mid_grey`, checked equal there).
+pub const MID_GREY: f64 = 0.4090077288641504;
+
+/// An ASC CDL: per channel `(v * slope + offset) ^ power` (the power only where the value is
+/// above 0), then saturation around BT.709 luma (ASC's weights).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cdl {
+    pub slope: [f64; 3],
+    pub offset: [f64; 3],
+    pub power: [f64; 3],
+    pub saturation: f64,
+}
+
+impl Look {
+    /// The look as an ASC CDL when it is exactly one (D73): contrast (a line around mid grey on
+    /// the same encoded values, before the wheels) folds into slope and offset, the wheels are
+    /// slope, offset and power, saturation is ASC's. Otherwise what has no place in a CDL,
+    /// by name: exposure and white balance work on linear light, curves lie between the wheels and
+    /// saturation, a LUT after it.
+    pub fn cdl(&self) -> Result<Cdl, Vec<&'static str>> {
+        let g = &self.grade;
+        let mut not: Vec<&'static str> = [
+            ("exposure", g.exposure != 0.0),
+            ("temp", g.temp != 0.0),
+            ("tint", g.tint != 0.0),
+        ]
+        .into_iter()
+        .filter_map(|(n, set)| set.then_some(n))
+        .collect();
+        not.extend(
+            g.curves()
+                .iter()
+                .filter(|(_, c)| !c.is_empty())
+                .map(|(n, _)| *n),
+        );
+        if self.lut.is_some() {
+            not.push("lut");
+        }
+        if !not.is_empty() {
+            return Err(not);
+        }
+        let c = g.contrast;
+        let slope = [0, 1, 2].map(|i| (g.gain[i] - g.lift[i]) * c);
+        let offset = [0, 1, 2].map(|i| g.lift[i] + (g.gain[i] - g.lift[i]) * MID_GREY * (1.0 - c));
+        Ok(Cdl {
+            slope,
+            offset,
+            power: g.gamma.map(|v| 1.0 / v),
+            saturation: g.saturation,
+        })
+    }
+}
+
 /// A `.cube` LUT file, blended with the graded picture by `mix` (1 = the LUT's result).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lut {
@@ -251,6 +306,83 @@ pub struct Lut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grade's own arithmetic of one channel before saturation, as `cinecut-perception`
+    /// does it on encoded values of 0..1 (white balance and exposure neutral).
+    fn wheels_after_contrast(g: &Grade, i: usize, v: f64) -> f64 {
+        let c = MID_GREY + (v - MID_GREY) * g.contrast;
+        let c = g.lift[i] + (g.gain[i] - g.lift[i]) * c;
+        if c > 0.0 { c.powf(1.0 / g.gamma[i]) } else { c }
+    }
+
+    #[test]
+    fn a_look_of_contrast_wheels_and_saturation_is_a_cdl() {
+        let look = Look {
+            grade: Grade {
+                contrast: 1.2,
+                saturation: 0.8,
+                lift: [0.02, 0.0, -0.03],
+                gamma: [1.0, 1.25, 0.8],
+                gain: [1.1, 1.0, 0.9],
+                ..Grade::default()
+            },
+            lut: None,
+        };
+        let cdl = look.cdl().unwrap();
+        assert_eq!(cdl.saturation, 0.8);
+        for i in 0..3 {
+            for k in 0..=20 {
+                let v = k as f64 / 20.0;
+                let sop = v * cdl.slope[i] + cdl.offset[i];
+                let sop = if sop > 0.0 {
+                    sop.powf(cdl.power[i])
+                } else {
+                    sop
+                };
+                let ours = wheels_after_contrast(&look.grade, i, v);
+                assert!(
+                    (sop - ours).abs() < 1e-12,
+                    "channel {i} at {v}: {sop} {ours}"
+                );
+            }
+        }
+        // Saturation alone: slope 1, offset 0, power 1.
+        let sat = Look {
+            grade: Grade {
+                saturation: 0.0,
+                ..Grade::default()
+            },
+            lut: None,
+        };
+        assert_eq!(
+            sat.cdl().unwrap(),
+            Cdl {
+                slope: [1.0; 3],
+                offset: [0.0; 3],
+                power: [1.0; 3],
+                saturation: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn what_a_cdl_cannot_carry_is_named() {
+        let look = Look {
+            grade: Grade {
+                exposure: 0.5,
+                tint: 0.1,
+                lift: [0.1; 3],
+                curve_g: vec![[0.5, 0.6]],
+                ..Grade::default()
+            },
+            lut: Some(Lut {
+                path: "/l.cube".into(),
+                fingerprint: "f".into(),
+                mix: 1.0,
+            }),
+        };
+        assert_eq!(look.cdl(), Err(vec!["exposure", "tint", "curve_g", "lut"]));
+    }
 
     #[test]
     fn neutral_looks_are_not_stored() {

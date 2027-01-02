@@ -297,6 +297,59 @@ pip = place(p | trim(0, 2.8s) | transform(scale=0.25, pos=(0.85, 0.2)) | grade(g
         otio.contains(r#""curve_b": ["#) && otio.contains(r#""gain": ["#),
         "{otio}"
     );
+    // Grades that are exactly an ASC CDL are written as one (D73): on V1 wheels, the two pieces
+    // of strong and deep; s and steep have curves. OTIO adds pip on V2.
+    assert!(
+        r.text
+            .contains("grades: 5 clip grade(s) also as an ASC CDL in metadata.cdl, 2 not a CDL"),
+        "{}",
+        r.text
+    );
+    let doc: serde_json::Value = serde_json::from_str(&otio).unwrap();
+    let v1 = doc["tracks"]["children"][0]["children"].as_array().unwrap();
+    let wheels_clip = v1.iter().find(|c| c["name"] == "wheels").unwrap();
+    assert_eq!(wheels_clip["metadata"]["cdl"]["asc_sat"], 1.3);
+    assert!(
+        v1.iter().find(|c| c["name"] == "s").unwrap()["metadata"]
+            .get("cdl")
+            .is_none()
+    );
+    let r = e.export(
+        &ExportReq {
+            kind: Some("edl".into()),
+            out: Some("wheels.edl".into()),
+            from: None,
+            to: None,
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+    assert!(
+        r.text
+            .contains("grades: 4 clip grade(s) as ASC CDL, 2 not a CDL"),
+        "{}",
+        r.text
+    );
+    let edl = std::fs::read_to_string(dir.join("wheels.edl")).unwrap();
+    let event = edl
+        .split("\n\n")
+        .find(|e| e.contains("* CINECUT CLIP: wheels"))
+        .unwrap();
+    assert!(
+        event.contains(
+            "*ASC_SOP (1.11 1.0 0.88)(-0.03 0.0 0.04)(0.909091 1.0 1.111111)\n*ASC_SAT 1.3"
+        ),
+        "{event}"
+    );
+    let event = edl
+        .split("\n\n")
+        .find(|e| e.contains("* CINECUT CLIP: steep"))
+        .unwrap();
+    assert!(
+        event.contains("* CINECUT GRADE: not written, an ASC CDL cannot carry curve, curve_b")
+            && !event.contains("ASC_"),
+        "{event}"
+    );
     let base = patch_colours(&e, &out, 0.2);
     let deep_base = patch_colours(&e, &out, 3.4);
     let g = |f: fn(&mut Grade)| {

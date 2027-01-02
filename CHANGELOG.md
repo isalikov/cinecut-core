@@ -4,8 +4,17 @@ What changes from release to release, for people and applications that use Cinec
 
 ## Unreleased (0.11.0)
 
+### New
+
+- Bars: the audio analysis reads the metre (3 or 4 beats a bar) and the downbeats of music, with how sure it is, and gives none when they are not clear. `bar(bed, 2)` is the time of the second downbeat, in the source or on the timeline, like `beat()`. `inspect q=asset` lists them; its data gains `audio_analysis` once the sound is analyzed (`duration`, `peak_db`, `lufs`, `silence`, `tempo`, `beats`, and `bars`: `{"metre", "first_beat", "confidence", "downbeats"}` or `null`) (D71).
+- `watch mode=colour`: for each frame watch would show, the mean R, G, B of the darkest tenth, the middle tenth and the brightest tenth by luma, and the share of pixels at 0 and at 255 per channel, as numbers (`frames[].colour`, `measured` says which picture: the source before any grade, or the film with every grade) (D72).
+- EDL and OTIO exports carry a clip's grade when it is exactly an ASC CDL (contrast, lift, gamma, gain, saturation): `*ASC_SOP` and `*ASC_SAT` lines, OTIO `metadata.cdl`. A grade with exposure, white balance, curves or a LUT is not a CDL: the EDL names what it has in a `* CINECUT GRADE` comment and no CDL is written; OTIO keeps it in `metadata.cinecut` as before (D73).
+
 ### Changed
 
+- Audio analyses made before 0.11.0 are still used for beats, levels and lint; `bar()` on such an asset asks for `inspect q=asset analyze=true`, which makes the analysis again with bars (its beats come out the same).
+- `bar` became a function. Scripts that use `bar` as a name of their own (a clip, a value, an effect) run as before; where an effect is called `bar`, `bar(...)` calls the effect.
+- EDL and OTIO of films with grades gain the lines above; films without grades export the same documents.
 - Clips on V2..V9 with keys on `scale` or `pos` are placed exactly on every frame, as on V1; they were rounded to even pixels, so slow moves went in steps. Films with such moves change slightly and take longer there (about 60 ms of CPU per 1080p frame); every export made before is told `stale` (D76).
 - Analysis, proxies and `follow()` decode footage with fewer threads: 20 to 30 % less memory with 4K on ten cores, about 6 % slower, the same frames (D77).
 

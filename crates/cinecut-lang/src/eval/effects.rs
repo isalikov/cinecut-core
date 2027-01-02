@@ -30,6 +30,11 @@ pub(super) struct State {
     used_at: Vec<(EffectUse, Span)>,
 }
 
+/// Functions of Cine-Pipe that came after scripts could name effects so (`bar`, 0.11.0, a
+/// natural name of a progress bar): an effect may still have the name, and in a project that
+/// has one, the name calls the effect.
+pub(super) const LATER_FUNCTIONS: &[&str] = &["bar"];
+
 /// Where a definition of this run was written.
 #[derive(Debug, Clone)]
 struct Origin {
@@ -53,7 +58,9 @@ fn shift(start: Span, at: Span) -> Span {
 /// The names no effect can have, in one line (topic effects has it too): the functions and
 /// operations of Cine-Pipe, then the words, names, functions and layer operations of effects.
 pub(crate) fn taken_names() -> String {
-    let mut pipe: Vec<&str> = FUNCTIONS.iter().chain(PIPE_OPS).copied().collect();
+    let mut pipe: Vec<&str> = (FUNCTIONS.iter().chain(PIPE_OPS).copied())
+        .filter(|n| !LATER_FUNCTIONS.contains(n))
+        .collect();
     pipe.sort_unstable();
     pipe.dedup();
     let own: Vec<&str> = (fx::reserved().into_iter())
@@ -172,7 +179,11 @@ impl Ev<'_> {
         dir: Option<&str>,
     ) -> Result<(), LangError> {
         let name = &d.name;
-        let what = if FUNCTIONS.contains(&name.as_str()) || PIPE_OPS.contains(&name.as_str()) {
+        // A function that came after effects leaves effects of its name alone: scripts that
+        // define one keep working, and the effect is called by its name (`Ev::call`).
+        let what = if LATER_FUNCTIONS.contains(&name.as_str()) {
+            None
+        } else if FUNCTIONS.contains(&name.as_str()) || PIPE_OPS.contains(&name.as_str()) {
             Some("a function or an operation of Cine-Pipe")
         } else if fx::is_reserved(name) {
             Some("a word, a name, a function or an operation of the language of effects")

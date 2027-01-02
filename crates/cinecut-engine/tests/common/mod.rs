@@ -192,6 +192,32 @@ pub fn fixtures() -> &'static Path {
     })
 }
 
+/// A synthetic song at 120 BPM in 4/4, 40 s of AAC: a kick on 1 and 3, a snare on 2 and 4 louder
+/// than the kick, a hi-hat on every beat, and a chord over each bar (C, F, G, A minor, its root
+/// in the bass). It starts on the last beat of a bar, so the first downbeat is at 0.5 s.
+pub const SONG: &str = "aevalsrc='st(0\\,t+1.5)\\;st(1\\,mod(ld(0)\\,1))\\;st(2\\,mod(floor(ld(0)/2)\\,4))\\;st(3\\,65.41+21.9*eq(ld(2)\\,1)+32.59*eq(ld(2)\\,2)+44.59*eq(ld(2)\\,3))\\;lt(ld(1)\\,0.5)*0.45*exp(-ld(1)/0.07)*sin(2*PI*(50+60*exp(-ld(1)/0.03))*ld(1))+gte(ld(1)\\,0.5)*0.9*exp(-(ld(1)-0.5)/0.05)*(0.8*(2*random(4)-1)+0.3*sin(2*PI*190*t))+0.12*(2*random(5)-1)*exp(-mod(ld(0)\\,0.5)/0.01)+0.07*min(1\\,mod(ld(0)\\,2)/0.01)*(1-0.15*mod(ld(0)\\,2))*(sin(2*PI*ld(3)*t)+sin(4*PI*ld(3)*t)+sin(2*PI*(2.5-0.1*eq(ld(2)\\,3))*ld(3)*t)+sin(6*PI*ld(3)*t)+sin(8*PI*ld(3)*t))':s=48000:d=40";
+
+/// Makes `SONG` as `name` in `dir`.
+pub fn make_song(dir: &Path, name: &str) {
+    let o = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            SONG,
+        ])
+        .args(["-c:a", "aac", "-b:a", "192k"])
+        .arg(dir.join(name))
+        .output()
+        .expect("run ffmpeg");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// A fresh working directory of the test's own containing copies of the fixtures, removed when
 /// the test passes.
 pub fn workdir(tag: &str) -> TestDir {

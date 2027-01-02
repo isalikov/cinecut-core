@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1, 1,345 after P7.2 and P7.3 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1, 1,345 after P7.2 and P7.3 (`SPEC` 1,688 bytes), 1,472 at 0.10.0, 1,488 after P14.9 (`SPEC` 1,694 of its 1,700 bytes after `bar()`; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -1078,7 +1078,7 @@ dropped (the owner, 2026-12-28: not needed).
   where it changes nothing), within 1 level of the arithmetic in FFmpeg, the painter and layers, older
   grades and LUTs included (they were up to 3 levels off, more for strong ones); `RENDER_VERSION` 9,
   `cinecut_effects::LOOKS_VERSION` 2; format version 6 only for projects with wheels or curves. Not
-  done here: exchanging grades as CDL (ROADMAP).
+  done here: exchanging grades as CDL (ROADMAP; done in 0.11.0, D73).
   - `grade()` gains `lift`, `gamma`, `gain` (one number or `(r, g, b)`; ASC CDL is the alternative:
     choose one, say why) and `curve` (points `[(x, y), ...]` of the BT.709 values, monotone cubic so
     that it never overshoots; `curve_r`, `curve_g`, `curve_b` likewise). On clips, overlays, the
@@ -1091,7 +1091,13 @@ dropped (the owner, 2026-12-28: not needed).
     colours within 1 level; films without one keep their arguments.)
   - OTIO/FCPXML metadata, `Look::key`, `split`, lint `BAD_GRADE`, project format (version rises only
     for projects that use them).
-- [ ] **P14.3 Downbeats.**
+- [x] **P14.3 Downbeats.** Done (D71): metre 3 or 4 and the downbeats from the beats, by low-band
+  onsets, bass level and change of spectrum per bar; gates that give none when unclear; `confidence`
+  in `inspect q=asset` (text and `audio_analysis.bars`); `bar(x, n)`; analysis version 4, version 3
+  still read (beats, levels, loudness unchanged; `bar()` asks for `analyze=true`). Synthetic 4/4 at
+  70 to 164 BPM with the snare louder than the kick and pick-ups, 3/4 at 84 to 150; at 180 BPM the
+  tracker (D33) finds the beats at 90 and then there are no bars (tested, not fixed). Cost 1 % of the
+  analysis. Real music not measured.
   - From the beats already found (D33): the metre (3 or 4 beats) and the phase of the bar, from
     low-band onsets, level and change of spectrum per beat; none when unclear, never invented, with
     how sure it is. `bar(x, n)` beside `beat(x, n)`, listed by `inspect q=asset`. Analysis version
@@ -1152,7 +1158,10 @@ dropped (the owner, 2026-12-28: not needed).
   at no cost, keyed by the painter without rounding to pixels; `fill=true` covers the frame on every
   track; `OFF_FRAME`, `UPSCALED`, `LETTERBOX` by sides; format version 6 only for projects that use it.
   Found on the way: BT.601 footage was 1 to 2 levels too dark in films. Keyed footage on V2..V9: P14.10.
-- [ ] **P14.9 Numbers to judge colour by.** Proposed in P14.2. `watch` shows exact frames, but a
+- [x] **P14.9 Numbers to judge colour by.** Done (D72) as `watch mode=colour` instead of an `inspect`
+  query: watch's targets, picks and decoding, numbers and no images; the reply names the picture
+  measured (the source before grades, the preview render of the film with them, a painted clip). 16
+  o200k tokens of schema (1,488 of 1,490) after shortening other descriptions. Proposed in P14.2. `watch` shows exact frames, but a
   model reads small casts poorly from a picture: matching two cameras or "cooler shadows" wants
   numbers. `inspect q=colour target= times=` would give for each frame the mean R, G, B of the darkest
   tenth, the middle and the brightest tenth of luma, and the share clipped at either end, from the

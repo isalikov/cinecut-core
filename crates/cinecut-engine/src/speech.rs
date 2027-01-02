@@ -577,6 +577,7 @@ mod tests {
             silence: Vec::new(),
             tempo: None,
             beats: Vec::new(),
+            bars: None,
             blocks: Vec::new(),
         };
         let word = Word {

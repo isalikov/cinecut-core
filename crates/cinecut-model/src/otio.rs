@@ -16,7 +16,10 @@
 //!   keys and freezes as Cinecut stores them go to every piece's `metadata.cinecut`, with the
 //!   piece's number. Fades, gain, mute, transform, keyframes and the grade/LUT go to the
 //!   clip's `metadata.cinecut`; titles, subtitles and the whole frame's grade/LUT to the
-//!   timeline's `metadata.cinecut` (OTIO has no representation for them).
+//!   timeline's `metadata.cinecut` (OTIO has no representation for them). A clip's grade that
+//!   is exactly an ASC CDL (`Look::cdl`, D73) is also its `metadata.cdl` (`asc_sop` with
+//!   `slope`, `offset`, `power`; `asc_sat`), as OTIO's CMX 3600 adapter keeps it; one that is not
+//!   has none.
 //! - A drawn clip has no file: its media reference is a `GeneratorReference.1` of kind
 //!   `cinecut.drawing`, with the drawing's arguments as `parameters` and what it draws (template
 //!   file or effect) in its `metadata.cinecut`. Effects on a clip go to the clip's
@@ -271,8 +274,21 @@ fn item(
         "effects": effects,
         "markers": [],
         "enabled": true,
-        "metadata": { "cinecut": meta }
+        "metadata": clip_metadata(c, meta)
     })
+}
+
+/// A clip's metadata: `cinecut`, and `cdl` when its grade is exactly an ASC CDL (D73), as
+/// OTIO's CMX 3600 adapter keeps `*ASC_SOP` and `*ASC_SAT`.
+fn clip_metadata(c: &Clip, meta: Value) -> Value {
+    let mut m = json!({ "cinecut": meta });
+    if let Some(cdl) = c.look.as_ref().and_then(|l| l.cdl().ok()) {
+        m["cdl"] = json!({
+            "asc_sop": { "slope": cdl.slope, "offset": cdl.offset, "power": cdl.power },
+            "asc_sat": cdl.saturation,
+        });
+    }
+    m
 }
 
 fn gap(frames: Value) -> Value {
@@ -679,5 +695,45 @@ mod tests {
         // It is valid JSON text.
         let text = serde_json::to_string_pretty(&v).unwrap();
         assert!(serde_json::from_str::<Value>(&text).is_ok());
+    }
+
+    #[test]
+    fn a_grade_that_is_a_cdl_is_the_clips_cdl() {
+        use crate::look::{Grade, Look};
+        let mut p = project();
+        p.clips.get_mut("c1").unwrap().look = Some(Box::new(Look {
+            grade: Grade {
+                saturation: 1.2,
+                gamma: [1.0, 2.0, 1.0],
+                ..Grade::default()
+            },
+            lut: None,
+        }));
+        p.clips.get_mut("c3").unwrap().look = Some(Box::new(Look {
+            grade: Grade {
+                exposure: 1.0,
+                ..Grade::default()
+            },
+            lut: None,
+        }));
+        let v = to_otio(&p);
+        let kids = v["tracks"]["children"][0]["children"].as_array().unwrap();
+        assert_eq!(
+            kids[0]["metadata"]["cdl"],
+            json!({
+                "asc_sop": { "slope": [1.0, 1.0, 1.0], "offset": [0.0, 0.0, 0.0], "power": [1.0, 0.5, 1.0] },
+                "asc_sat": 1.2
+            })
+        );
+        // The grade stays in metadata.cinecut as Cinecut keeps it, CDL or not.
+        assert_eq!(
+            kids[0]["metadata"]["cinecut"]["look"]["grade"]["saturation"],
+            1.2
+        );
+        assert!(kids[2]["metadata"].get("cdl").is_none());
+        assert_eq!(
+            kids[2]["metadata"]["cinecut"]["look"]["grade"]["exposure"],
+            1.0
+        );
     }
 }

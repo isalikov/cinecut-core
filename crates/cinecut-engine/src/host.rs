@@ -165,6 +165,11 @@ impl cinecut_lang::Host for EngineHost<'_> {
         self.cache.audio(&asset.fingerprint, sound).map(|a| a.beats)
     }
 
+    fn downbeats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
+        let sound = self.sound_key(asset);
+        (self.cache.audio(&asset.fingerprint, sound)).and_then(|a| a.downbeats())
+    }
+
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
         let sound = self.sound_key(asset);
         self.cache.transcript(

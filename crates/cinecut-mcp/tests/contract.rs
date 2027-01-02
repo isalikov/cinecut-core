@@ -153,6 +153,7 @@ blue = load("blue.mp4")
 reel = load("shots.mp4")
 pal = load("pal43.mp4")
 tone = load("tone660.m4a")
+song = load("song.m4a")
 effect dim(amount=0.3) {
   picture | opacity(1 - amount)
 }
@@ -196,6 +197,16 @@ fn session() -> Vec<(&'static str, &'static str, Value)> {
             "inspect(q=asset)",
             "inspect",
             json!({ "q": "asset", "id": "d1" }),
+        ),
+        (
+            "inspect(q=asset)",
+            "inspect",
+            json!({ "q": "asset", "id": "song", "analyze": true }),
+        ),
+        (
+            "inspect(q=asset)",
+            "inspect",
+            json!({ "q": "asset", "id": "tone", "analyze": true }),
         ),
         ("inspect(q=timeline)", "inspect", json!({ "q": "timeline" })),
         (
@@ -297,6 +308,16 @@ fn session() -> Vec<(&'static str, &'static str, Value)> {
             json!({ "target": "reel", "mode": "audio" }),
         ),
         (
+            "watch(mode=colour)",
+            "watch",
+            json!({ "target": "c2", "mode": "colour", "n": 2 }),
+        ),
+        (
+            "watch(mode=colour)",
+            "watch",
+            json!({ "target": "timeline", "mode": "colour", "times": [0.5, "2.5s"] }),
+        ),
+        (
             "watch(mode=audio)",
             "watch",
             json!({ "target": "timeline", "mode": "audio" }),
@@ -365,6 +386,7 @@ fn replies_are_as_recorded() {
         return;
     }
     let dir = common::workdir("contract");
+    common::make_song(&dir, "song.m4a");
     std::fs::write(
         dir.join("subs.srt"),
         "1\n00:00:00,500 --> 00:00:01,500\nHello\n",

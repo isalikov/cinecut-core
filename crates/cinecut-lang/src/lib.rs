@@ -58,22 +58,22 @@ pub fn parse_time(text: &str, fps: cinecut_model::Rate) -> Result<cinecut_model:
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut-core spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
-a = load("a.mp4"|"b.jpg")   import (read-only)
+a = load("a.mp4"|"b.jpg")   import, read-only
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
 | mute | loudness(-21) | volume(-6db|keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
-s = sequence(a, b)   a nested V1 clip
+s = sequence(a, b)   nested V1 clip
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys
-bed = music(song, at=2s, duck=-12db)   music on A2..A9
+bed = music(song, at=2s, duck=-12db)   on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
 subtitles("x.srt"|from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   del("name")
-dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists
-Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c); end(): the film's end). Topics: time lint watch annotations audio transitions speech titles subtitles overlays editing color effects (draw, effect) follow."#;
+dur(x) shots(a) beat(bed, 4) bar(bed, 2); t0 = 12.4s persists
+Reassigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c); end(): film's end). Topics: time lint watch annotations audio transitions speech titles subtitles overlays editing color effects (draw, effect) follow."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -221,6 +221,8 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - c = clip | lut("looks/film.cube", mix=0.8): a .cube LUT (1D or 3D, up to 129 points) after the grade, blended by mix (0..1, default 1); lut(mix=0.5) changes the mix, lut() removes it.
 - grade(...) and lut(...) with no clip on the left grade the whole frame: after overlays, before titles.
 - Order: white balance and exposure on linear light; contrast, wheels, curves and saturation on BT.709 values; then the LUT. On V1 clips and overlays; split() keeps the look on both halves.
+- Numbers: watch target=<asset or clip> mode=colour (times= or n=) gives per frame the mean R/G/B of the darkest, middle and brightest tenth by luma and the share of pixels at 0 and 255; a clip is measured before its grade, target="timeline" with every grade (from the preview render).
+- EDL and OTIO exports carry a clip's grade as an ASC CDL only when it is exactly one (contrast, wheels, saturation); one with exposure, temp, tint, curves or a LUT is named as not a CDL and not written as one.
 - Lint: BAD_GRADE (out of range, gain not above lift, curve points not rising), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_FOLLOW: &str = r##"Following a face or a thing: where it is in each frame of footage, for effects that hide it, label it or keep it in the frame
@@ -257,7 +259,7 @@ Each finding names the object and its timeline range; fix it with trim/remove/vo
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
 target: asset id, clip id, a follow's name, or "timeline" (renders a cached low-res preview of the current state first). A follow shows its source over its range, each frame with its place drawn (green; orange where to check; blue on a box given) or LOST/OUTSIDE written; from/to are source times. A picture (a photo) shows its one frame, upright. A drawing (its clip or asset) is drawn directly, on grey where it is transparent; "effect:NAME" shows a definition alone, 3 s with its defaults, over a neutral picture of grey squares when it uses picture. A clip with effects is shown alone with them, without a render (no timeline scale, position, opacity or fades; on V2..V9 cropped, on grey); its times run from its first frame, captions add the source time.
-mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence).
+mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence) | "colour" (numbers, no image: per frame the mean R/G/B of the darkest, middle and brightest tenth by luma and the shares at 0 and 255, for a sheet's frames or times=[...] up to 48; size = width measured, default 640; the reply names the picture measured: a clip's source before its grade, the timeline with every grade).
 from/to: limit the range (asset/clip: source time; timeline: timeline time).
 n: frames per sheet (1-48, default 12). times=[...]: 1 to 8 moments per call; for more, a sheet (n=, from/to).
 size: px of each frame's longer side, not of the whole image: sheet 96-640 (default 400, down to 160 as n grows), frames 96-1280 (default 960), never above the picture (the timeline's preview is 640); audio: image width 320-1600 (default 1200).
@@ -276,6 +278,7 @@ bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
 - duck=-12db (duck_fade=0.25s): the bed is turned down while V1 is heard — under the words of transcribed clips, otherwise wherever V1 sound is above -45 dBFS — with linear ramps; pauses under two ramps keep it down. Computed at render time (analysis runs if missing). duck=false turns it off. BAD_DUCK: -60..0 dB, ramp 0..5s.
 - c | loudness(-21): the clip (V1, overlay or bed) is brought to -21 LUFS — its whole source range is measured, so ranges and trims keep one gain; the gain replaces volume(db), volume keys keep their shape around it, and it never lifts the peak over -1 dBFS. Typical: speech -21..-23, ambience -28..-30, music beds via duck=. BAD_LEVEL: -60..-5. loudness(false) removes it.
 - beat(x, n): the n-th beat (from 1) of an asset in source time, or of a placed clip (a bed, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis (inspect q=asset id=song analyze=true lists tempo and beats). Cut on the beat: c = a | trim(0, beat(bed, 9) - 1s), marker(beat(bed, 17), "drop").
+- bar(x, n): the n-th downbeat (the first beat of a bar, from 1) in the same way, counting bars that start inside the clip; beats before the first bar (a pick-up) are not one. The metre (3 or 4 beats a bar) and the downbeats are read from the beats: an onset in the low band, the level of the bass and a change of the spectrum from bar to bar, not loudness (a snare on 2 and 4 is often louder than the kick). None when they are not clear; inspect q=asset shows them with how sure they are. An analysis made before 0.11.0 has none until analyze=true is run again.
 - track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
 - at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.

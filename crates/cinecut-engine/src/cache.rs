@@ -35,6 +35,10 @@ use cinecut_perception::audio::{AUDIO_ANALYSIS_VERSION, AudioAnalysis};
 use cinecut_perception::image::Image;
 use cinecut_perception::track::TRACK_VERSION;
 use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
+
+/// The sound analysis before bars (version 3). Its files are still read (`Cache::audio`), and
+/// measured loudness keeps its key: bars changed nothing that loudness is measured by.
+const AUDIO_BEFORE_BARS: u32 = 3;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -247,11 +251,9 @@ impl Cache {
         ))
     }
 
-    fn audio_path(&self, fp: &str, key: &str) -> PathBuf {
-        self.media_dir(fp).join(format!(
-            "audio-a{AUDIO_ANALYSIS_VERSION}{key}-{}.json",
-            self.backend_tag
-        ))
+    fn audio_path(&self, fp: &str, key: &str, version: u32) -> PathBuf {
+        self.media_dir(fp)
+            .join(format!("audio-a{version}{key}-{}.json", self.backend_tag))
     }
 
     fn sound_path(&self, fp: &str) -> PathBuf {
@@ -322,12 +324,18 @@ impl Cache {
 
     /// The sound analysis of a source; `key` is `crate::sound_key` of its asset ("" for a render
     /// of the engine's own).
+    ///
+    /// One made by version 3, before bars, is read when there is none of this version: it
+    /// measured everything else as this one does, so beats, levels and loudness stay as they
+    /// were until the sound is analyzed again (`AudioAnalysis::downbeats` is `None` for it).
     pub fn audio(&self, fp: &str, key: &str) -> Option<AudioAnalysis> {
-        Self::read_json(&self.audio_path(fp, key))
+        Self::read_json(&self.audio_path(fp, key, AUDIO_ANALYSIS_VERSION))
+            .or_else(|| Self::read_json(&self.audio_path(fp, key, AUDIO_BEFORE_BARS)))
+            .filter(|a: &AudioAnalysis| a.version <= AUDIO_ANALYSIS_VERSION)
     }
 
     pub fn put_audio(&self, fp: &str, key: &str, a: &AudioAnalysis) -> Result<(), String> {
-        Self::write_json(&self.audio_path(fp, key), a)
+        Self::write_json(&self.audio_path(fp, key, AUDIO_ANALYSIS_VERSION), a)
     }
 
     /// How far after its container's start a source's sound starts, as learnt before.
@@ -415,7 +423,7 @@ impl Cache {
     fn loudness_path(&self, kind: &str, key: &str) -> PathBuf {
         let safe: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         self.root.join("loudness").join(format!(
-            "{kind}-{safe}-a{AUDIO_ANALYSIS_VERSION}-{}-{}.json",
+            "{kind}-{safe}-a{AUDIO_BEFORE_BARS}-{}-{}.json",
             self.render_tag, self.backend_tag
         ))
     }

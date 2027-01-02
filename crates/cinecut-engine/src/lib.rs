@@ -1691,8 +1691,9 @@ impl Engine {
                 .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
                 .count();
             format!(
-                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs{}{})",
+                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs{}{}{})",
                 path.display(),
+                self.grades_note(true),
                 if paced {
                     "; speed keys and freezes as one average speed (M2) and comments"
                 } else {
@@ -1722,6 +1723,51 @@ impl Engine {
         })
     }
 
+    /// What an exchange file does with grades (D73), for its reply: how many graded clips are
+    /// written as an ASC CDL and how many are not; empty when nothing is graded. `v1_only` for
+    /// EDLs, which hold V1 alone.
+    fn grades_note(&self, v1_only: bool) -> String {
+        let p = self.project();
+        let mut ids: Vec<String> = (p.layout().into_iter())
+            .filter_map(|x| match x.kind {
+                PlacedKind::Clip { clip, .. } => Some(clip),
+                _ => None,
+            })
+            .collect();
+        if !v1_only {
+            ids.extend(p.overlay_layout().into_iter().map(|o| o.clip));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let looks = ids.iter().filter_map(|id| p.clips.get(id)?.look.as_ref());
+        let (cdl, not) = looks.fold((0, 0), |(y, n), l| {
+            if l.cdl().is_ok() {
+                (y + 1, n)
+            } else {
+                (y, n + 1)
+            }
+        });
+        let frame = p.settings.look.is_some();
+        if cdl + not == 0 && !frame {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        if cdl + not > 0 {
+            parts.push(if v1_only {
+                format!("{cdl} clip grade(s) as ASC CDL, {not} not a CDL (what it cannot carry in a comment)")
+            } else {
+                format!("{cdl} clip grade(s) also as an ASC CDL in metadata.cdl, {not} not a CDL")
+            });
+        }
+        if frame && v1_only {
+            parts.push("the frame's grade left out".into());
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        format!("; grades: {}", parts.join(", "))
+    }
+
     /// True when a clip on the timeline has speed keys or freezes.
     fn timeline_is_paced(&self) -> bool {
         let p = self.project();
@@ -1743,9 +1789,10 @@ impl Engine {
         fs::write_atomic(&path, text.as_bytes())?;
         let tracks = doc["tracks"]["children"].as_array().map_or(0, |t| t.len());
         Ok(format!(
-            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata{}{})",
+            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata{}{}{})",
             path.display(),
             self.project().markers.len(),
+            self.grades_note(false),
             if self.timeline_is_paced() {
                 "; speed keys as average speeds and freezes as FreezeFrame pieces, both also in metadata.cinecut"
             } else {
@@ -2685,6 +2732,10 @@ impl Engine {
                     }
                     None => t.push_str("\nbeats: no clear pulse"),
                 }
+                if au.tempo.is_some() {
+                    t.push_str(&bars_line(&au));
+                }
+                data["audio_analysis"] = audio_data(&au);
             }
             None if a.media.audio.is_some() => t.push_str("\naudio levels: not analyzed"),
             None => {}
@@ -2800,8 +2851,22 @@ impl Engine {
         a: &cinecut_model::Asset,
         cancel: &CancelToken,
     ) -> Result<(cinecut_perception::audio::AudioAnalysis, bool), String> {
+        self.audio_analysis_of(a, false, cancel)
+    }
+
+    /// As [`Engine::audio_analysis`]; `current`: one made by an older version (before bars) is
+    /// made again, as `analyze=true` asks for.
+    fn audio_analysis_of(
+        &self,
+        a: &cinecut_model::Asset,
+        current: bool,
+        cancel: &CancelToken,
+    ) -> Result<(cinecut_perception::audio::AudioAnalysis, bool), String> {
+        use cinecut_perception::audio::AUDIO_ANALYSIS_VERSION;
         let key = self.sound_key_of(a, cancel);
-        if let Some(r) = self.cache.audio(&a.fingerprint, key) {
+        if let Some(r) = self.cache.audio(&a.fingerprint, key)
+            && (!current || r.version == AUDIO_ANALYSIS_VERSION)
+        {
             return Ok((r, false));
         }
         let au = a.media.audio.as_ref().ok_or_else(|| no_audio(a))?;
@@ -2892,11 +2957,12 @@ impl Engine {
         // Progress: the picture and the sound by the time their decoding takes (measured, D64).
         let picture =
             a.media.video.is_some() && self.cache.video(&a.fingerprint, analysis_key(&a)).is_none();
+        // An analysis made before bars is made again.
         let sound = a.media.audio.is_some()
             && self
                 .cache
                 .audio(&a.fingerprint, self.sound_key_of(&a, cancel))
-                .is_none();
+                .is_none_or(|r| r.version != cinecut_perception::audio::AUDIO_ANALYSIS_VERSION);
         let secs = a.media.duration.as_secs_f64();
         let steps = cancel.progress().steps(&[
             (
@@ -2965,7 +3031,7 @@ impl Engine {
         if a.media.audio.is_some() {
             let cancel = &cancel_all.reporting(steps[1].clone());
             cancel.progress().start();
-            let (r, computed) = self.audio_analysis(&a, cancel)?;
+            let (r, computed) = self.audio_analysis_of(&a, true, cancel)?;
             if computed {
                 parts.push(format!(
                     "audio: {} windows, {} silences",
@@ -3604,6 +3670,52 @@ fn analysis_data(v: &cinecut_perception::video::VideoAnalysis) -> Value {
             "end": g.end.as_secs_f64(),
         })).collect::<Vec<_>>(),
     })
+}
+
+/// What `inspect q=asset` says of the bars of a sound with beats.
+fn bars_line(au: &cinecut_perception::audio::AudioAnalysis) -> String {
+    match (au.downbeats(), &au.bars) {
+        (None, _) => "\nbars: not read (analyzed before bars were; analyze=true reads them)".into(),
+        (Some(d), Some(b)) => {
+            let first: Vec<String> = d.iter().take(8).map(|t| t.clock_short()).collect();
+            format!(
+                "\nbars: {} beats a bar, {} downbeats from beat {}: {}{}, confidence {:.2} (bar(x, n) gives the n-th as a time)",
+                b.metre,
+                d.len(),
+                b.first + 1,
+                first.join(" "),
+                if d.len() > 8 { " …" } else { "" },
+                b.confidence
+            )
+        }
+        (Some(_), None) => "\nbars: no clear metre".into(),
+    }
+}
+
+/// The sound analysis as `inspect q=asset` gives it: times in seconds. `bars` is left out for
+/// an analysis made before bars were read, and `null` when they are not clear.
+fn audio_data(au: &cinecut_perception::audio::AudioAnalysis) -> Value {
+    let secs = |t: &[Time]| t.iter().map(|t| t.as_secs_f64()).collect::<Vec<_>>();
+    let mut v = json!({
+        "duration": au.duration.as_secs_f64(),
+        "peak_db": au.peak_db,
+        "lufs": au.lufs,
+        "silence": au.silence.iter().map(|(a, b)| [a.as_secs_f64(), b.as_secs_f64()]).collect::<Vec<_>>(),
+        "tempo": au.tempo,
+        "beats": secs(&au.beats),
+    });
+    if let Some(d) = au.downbeats() {
+        v["bars"] = match &au.bars {
+            Some(b) => json!({
+                "metre": b.metre,
+                "first_beat": b.first + 1,
+                "confidence": b.confidence,
+                "downbeats": secs(&d),
+            }),
+            None => Value::Null,
+        };
+    }
+    v
 }
 
 /// A render report as `export` gives it: times in seconds.

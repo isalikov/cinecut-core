@@ -59,6 +59,12 @@ pub trait Host {
     /// Beat times (source time) of an asset's audio, or `None` when its audio has not been
     /// analyzed (empty: analyzed, no clear pulse).
     fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>>;
+    /// Downbeat times (source time) of an asset's audio, or `None` when its audio has not been
+    /// analyzed, or was before bars were read (empty: analyzed, no clear bars).
+    fn downbeats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
+        let _ = asset;
+        None
+    }
     /// The text of a drawing template or a pack allowed by the filesystem policy: UTF-8, at most
     /// `kind.max_bytes()`, with one of `kind.extensions()`. `path` is relative to the project
     /// folder (paths relative to a pack are already joined) or absolute.
@@ -183,6 +189,7 @@ pub const FUNCTIONS: &[&str] = &[
     "grade",
     "lut",
     "beat",
+    "bar",
     "start",
     "end",
     "draw",
@@ -194,8 +201,8 @@ pub const FUNCTIONS: &[&str] = &[
     "follow",
 ];
 /// Functions and operations added with drawings and effects (and `min`, `max`, `follow`,
-/// `smooth`): old scripts may use these words as names of their own values, so they stay allowed
-/// as names.
+/// `smooth`, `bar`): old scripts may use these words as names of their own values, so they stay
+/// allowed as names.
 const NEW_NAMES: &[&str] = &[
     "draw",
     "image",
@@ -207,6 +214,7 @@ const NEW_NAMES: &[&str] = &[
     "freeze",
     "follow",
     "smooth",
+    "bar",
 ];
 
 /// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
@@ -1060,9 +1068,15 @@ impl Ev<'_> {
         }
     }
 
-    /// The time of beat `n` (from 1): of an asset in source time, of a placed clip (on an
-    /// audio track or V1) in timeline time, counting the beats inside the clip.
-    fn beat(&mut self, v: Val, sp: Span, n: usize) -> Result<Val, LangError> {
+    /// The time of beat `n` (from 1), or with `bars` of downbeat `n`: of an asset in source
+    /// time, of a placed clip (on an audio track or V1) in timeline time, counting those inside
+    /// the clip.
+    fn beat(&mut self, v: Val, sp: Span, n: usize, bars: bool) -> Result<Val, LangError> {
+        let (f, what) = if bars {
+            ("bar", "bars")
+        } else {
+            ("beat", "beats")
+        };
         let (asset_id, clip) = match &v {
             Val::Asset(id) => (id.clone(), None),
             Val::Clip(ClipVal { id: Some(id), clip }) => {
@@ -1072,28 +1086,36 @@ impl Ev<'_> {
                 return Err(LangError::new(
                     sp,
                     format!(
-                        "beat() takes an asset or a named, placed clip, got a {}",
+                        "{f}() takes an asset or a named, placed clip, got a {}",
                         other.kind()
                     ),
                 ));
             }
         };
         let asset = self.asset(&asset_id).clone();
-        let beats = self.host.beats(&asset).ok_or_else(|| {
+        let found = match bars {
+            true => self.host.downbeats(&asset),
+            false => self.host.beats(&asset),
+        };
+        let beats = found.ok_or_else(|| {
             LangError::new(
                 sp,
-                format!("beat() needs the audio analysis of '{asset_id}': inspect q=asset id={asset_id} analyze=true"),
+                format!("{f}() needs the audio analysis of '{asset_id}': inspect q=asset id={asset_id} analyze=true"),
             )
         })?;
         if beats.is_empty() {
+            let why = match bars && self.host.beats(&asset).is_some_and(|b| !b.is_empty()) {
+                true => " (it has beats, but its metre or its downbeats are not clear)",
+                false => "",
+            };
             return Err(LangError::new(
                 sp,
-                format!("'{asset_id}' has no clear beat"),
+                format!("'{asset_id}' has no clear {}{why}", &what[..what.len() - 1]),
             ));
         }
         let Some((id, c)) = clip else {
             return beats.get(n - 1).copied().map(Val::Time).ok_or_else(|| {
-                LangError::new(sp, format!("'{asset_id}' has {} beats", beats.len()))
+                LangError::new(sp, format!("'{asset_id}' has {} {what}", beats.len()))
             });
         };
         // Where the clip plays on the timeline.
@@ -1119,7 +1141,7 @@ impl Ev<'_> {
         let b = inside
             .get(n - 1)
             .copied()
-            .ok_or_else(|| LangError::new(sp, format!("'{id}' has {} beats", inside.len())))?;
+            .ok_or_else(|| LangError::new(sp, format!("'{id}' has {} {what}", inside.len())))?;
         Ok(Val::Time(start.saturating_add(
             c.pace(self.p.settings.fps).heard(b, false),
         )))
@@ -1766,15 +1788,18 @@ impl Ev<'_> {
                     offset: Time::ZERO,
                 }))
             }
-            "beat" => {
+            // An effect named `bar` (which effects may be, `LATER_FUNCTIONS`) is called by it.
+            "beat" | "bar" if !self.is_effect(&call.name) => {
+                let bars = call.name == "bar";
+                let what = if bars { "bar" } else { "beat" };
                 a.check(2, &["of", "n"])?;
                 let (v, sp) = a.req(0, "of")?;
                 let (n, nsp) = a.req(1, "n")?;
-                let n = self.to_num(&n, nsp, "n (1 = the first beat)")?;
+                let n = self.to_num(&n, nsp, &format!("n (1 = the first {what})"))?;
                 if n < 1.0 || n.fract() != 0.0 {
-                    return Err(LangError::new(nsp, "n counts beats from 1"));
+                    return Err(LangError::new(nsp, format!("n counts {what}s from 1")));
                 }
-                self.beat(v, sp, n as usize)
+                self.beat(v, sp, n as usize, bars)
             }
             "shots" => {
                 a.check(1, &["asset"])?;

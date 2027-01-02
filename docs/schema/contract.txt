@@ -42,7 +42,7 @@ arg tx.name string
 arg tx.path string
 arg watch.format string enum jpeg|png
 arg watch.from string|number
-arg watch.mode string enum sheet|shots|frames|audio
+arg watch.mode string enum sheet|shots|frames|audio|colour
 arg watch.n integer
 arg watch.size integer
 arg watch.target string required
@@ -276,6 +276,22 @@ reply export(stopped) diagnostics[].range array
 reply export(stopped) diagnostics[].range[] number
 reply export(stopped) diagnostics[].severity string
 reply inspect(q=asset) asset object
+reply inspect(q=asset) audio_analysis object
+reply inspect(q=asset) audio_analysis.bars object
+reply inspect(q=asset) audio_analysis.bars.confidence number
+reply inspect(q=asset) audio_analysis.bars.downbeats array
+reply inspect(q=asset) audio_analysis.bars.downbeats[] number
+reply inspect(q=asset) audio_analysis.bars.first_beat integer
+reply inspect(q=asset) audio_analysis.bars.metre integer
+reply inspect(q=asset) audio_analysis.beats array
+reply inspect(q=asset) audio_analysis.beats[] number
+reply inspect(q=asset) audio_analysis.duration number
+reply inspect(q=asset) audio_analysis.lufs number
+reply inspect(q=asset) audio_analysis.peak_db number
+reply inspect(q=asset) audio_analysis.silence array
+reply inspect(q=asset) audio_analysis.silence[] array
+reply inspect(q=asset) audio_analysis.silence[][] number
+reply inspect(q=asset) audio_analysis.tempo number
 reply inspect(q=asset) video_analysis object
 reply inspect(q=asset) video_analysis.black array
 reply inspect(q=asset) video_analysis.black[] array
@@ -454,6 +470,37 @@ reply watch(mode=audio) silence array
 reply watch(mode=audio) silence[] array
 reply watch(mode=audio) silence[][] number
 reply watch(mode=audio) target string
+reply watch(mode=colour) frames array
+reply watch(mode=colour) frames[] object
+reply watch(mode=colour) frames[].asset string
+reply watch(mode=colour) frames[].clip string
+reply watch(mode=colour) frames[].clip_offset string
+reply watch(mode=colour) frames[].colour object
+reply watch(mode=colour) frames[].colour.bright array
+reply watch(mode=colour) frames[].colour.bright[] number
+reply watch(mode=colour) frames[].colour.clipped_high array
+reply watch(mode=colour) frames[].colour.clipped_high[] number
+reply watch(mode=colour) frames[].colour.clipped_low array
+reply watch(mode=colour) frames[].colour.clipped_low[] number
+reply watch(mode=colour) frames[].colour.dark array
+reply watch(mode=colour) frames[].colour.dark[] number
+reply watch(mode=colour) frames[].colour.mid array
+reply watch(mode=colour) frames[].colour.mid[] number
+reply watch(mode=colour) frames[].frame integer
+reply watch(mode=colour) frames[].i integer
+reply watch(mode=colour) frames[].item integer
+reply watch(mode=colour) frames[].overlays array
+reply watch(mode=colour) frames[].overlays[] string
+reply watch(mode=colour) frames[].source string
+reply watch(mode=colour) frames[].src string
+reply watch(mode=colour) frames[].src_s number
+reply watch(mode=colour) frames[].t string
+reply watch(mode=colour) frames[].t_s number
+reply watch(mode=colour) measured string
+reply watch(mode=colour) mode string
+reply watch(mode=colour) size array
+reply watch(mode=colour) size[] integer
+reply watch(mode=colour) target string
 reply watch(mode=frames) frames array
 reply watch(mode=frames) frames[] object
 reply watch(mode=frames) frames[].clip string

@@ -9,7 +9,10 @@
 //! side starting at 01:00:00:00. Reels are `AX` with the file name in a `FROM CLIP NAME`
 //! comment. A drawn clip has no file: its event uses the black reel `BL`, with a `CINECUT
 //! DRAWING` comment naming it. Effects on a clip are listed in `CINECUT EFFECT` comments.
-//! Overlay tracks, titles, fades, gain and keyframes are not representable and are left out.
+//! A clip's grade that is exactly an ASC CDL (`Look::cdl`, D73) is written as `*ASC_SOP` and
+//! `*ASC_SAT` (in a dissolve's event, those of the clip coming in); one that is not gets a
+//! `CINECUT GRADE` comment naming what a CDL cannot carry, and no CDL. Overlay tracks, titles,
+//! fades, gain, keyframes and the whole frame's grade are not representable and are left out.
 
 use crate::project::{Asset, PlacedKind, Project, TransitionKind};
 use crate::time::{Rate, Time};
@@ -37,6 +40,43 @@ fn tc(frames: i64, base: i64) -> String {
         f % base,
     );
     format!("{h:02}:{m:02}:{s:02}:{fr:02}")
+}
+
+/// A number of a CDL: six decimals at most, as many as it needs.
+fn cdl_number(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0');
+    let s = if s.ends_with('.') {
+        format!("{s}0")
+    } else {
+        s.to_string()
+    };
+    if s == "-0.0" { "0.0".into() } else { s }
+}
+
+/// The lines of a clip's grade: its ASC CDL, or what keeps it from being one.
+fn grade_lines(c: &crate::project::Clip) -> Vec<String> {
+    let Some(look) = &c.look else {
+        return Vec::new();
+    };
+    match look.cdl() {
+        Ok(cdl) => {
+            let three = |v: [f64; 3]| v.map(cdl_number).join(" ");
+            vec![
+                format!(
+                    "*ASC_SOP ({})({})({})",
+                    three(cdl.slope),
+                    three(cdl.offset),
+                    three(cdl.power)
+                ),
+                format!("*ASC_SAT {}", cdl_number(cdl.saturation)),
+            ]
+        }
+        Err(not) => vec![format!(
+            "* CINECUT GRADE: not written, an ASC CDL cannot carry {}",
+            not.join(", ")
+        )],
+    }
 }
 
 /// The speed keys and freezes of a clip, which an EDL cannot carry, as comments.
@@ -144,6 +184,7 @@ pub fn to_edl(p: &Project) -> String {
             c.fx.iter()
                 .map(|u| format!("* CINECUT EFFECT: {}", u.call())),
         );
+        comment.extend(grade_lines(c));
         match dissolve {
             // CMX 3600 has no dips, slides or drawn transitions; the event keeps its timing as a
             // dissolve.
@@ -317,5 +358,64 @@ mod tests {
         );
         assert!(edl.starts_with("TITLE: Cut\nFCM: NON-DROP FRAME\n"));
         assert!(edl.contains("* FROM CLIP NAME: a.mp4"));
+    }
+
+    #[test]
+    fn grades_that_are_a_cdl_are_written_as_one_and_others_are_named() {
+        use crate::look::{Grade, Look, Lut};
+        let mut p = project();
+        let look = |grade: Grade, lut: Option<Lut>| Some(Box::new(Look { grade, lut }));
+        p.clips.get_mut("c1").unwrap().look = look(
+            Grade {
+                saturation: 0.5,
+                lift: [0.1, 0.0, 0.0],
+                gamma: [1.0, 1.0, 0.8],
+                gain: [1.1, 1.0, 1.0],
+                ..Grade::default()
+            },
+            None,
+        );
+        p.clips.get_mut("c2").unwrap().look = look(
+            Grade {
+                exposure: 0.5,
+                curve: vec![[0.5, 0.6]],
+                ..Grade::default()
+            },
+            Some(Lut {
+                path: "/l.cube".into(),
+                fingerprint: "f".into(),
+                mix: 1.0,
+            }),
+        );
+        let edl = to_edl(&p);
+        let event = |n: &str| -> Vec<&str> {
+            (edl.split("\n\n"))
+                .find(|e| e.starts_with(n))
+                .unwrap()
+                .lines()
+                .collect()
+        };
+        let one = event("001");
+        assert!(
+            one.contains(&"*ASC_SOP (1.0 1.0 1.0)(0.1 0.0 0.0)(1.0 1.0 1.25)"),
+            "{one:?}"
+        );
+        assert!(one.contains(&"*ASC_SAT 0.5"), "{one:?}");
+        let two = event("002");
+        assert!(
+            two.contains(
+                &"* CINECUT GRADE: not written, an ASC CDL cannot carry exposure, curve, lut"
+            ),
+            "{two:?}"
+        );
+        assert!(!two.iter().any(|l| l.starts_with("*ASC")), "{two:?}");
+        // c3 has no grade: nothing is written for it.
+        assert!(
+            !event("003")
+                .iter()
+                .any(|l| l.contains("ASC") || l.contains("GRADE"))
+        );
+        assert_eq!(cdl_number(1.0 / 3.0), "0.333333");
+        assert_eq!(cdl_number(-0.0000001), "0.0");
     }
 }

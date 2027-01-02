@@ -9,8 +9,11 @@ use crate::image::{ACCENT, BG, DIM, Image, PANEL, TEXT, fit_text};
 use cinecut_model::time::Time;
 use serde::{Deserialize, Serialize};
 
-/// 2: tempo and beats. 3: loudness of every 100 ms block (`blocks`).
-pub const AUDIO_ANALYSIS_VERSION: u32 = 3;
+/// 2: tempo and beats. 3: loudness of every 100 ms block (`blocks`). 4: bars (`bars`); the
+/// rest is measured as by 3, so an analysis of 3 serves for everything but bars.
+pub const AUDIO_ANALYSIS_VERSION: u32 = 4;
+/// The first version with bars.
+pub const BARS_VERSION: u32 = 4;
 const FLOOR_DB10: i16 = -1200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +39,9 @@ pub struct AudioAnalysis {
     /// Beat times (source time), empty without a pulse.
     #[serde(default)]
     pub beats: Vec<Time>,
+    /// The metre and the first downbeat among `beats`, when they are clear (from version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bars: Option<crate::beats::Bars>,
     /// Mean K-weighted power of every 100 ms, as loudness in LU x100 (BS.1770 before gating),
     /// so the loudness of any range can be measured (`range_lufs`).
     #[serde(default)]
@@ -249,9 +255,14 @@ impl AudioAnalyzer {
                 _ => {}
             }
         }
-        let (tempo, beats) = match crate::beats::track(&self.onsets.envelope) {
-            Some((t, b)) => (Some(t), b),
-            None => (None, Vec::new()),
+        let o = &self.onsets;
+        let (tempo, beats, bars) = match crate::beats::pulse(&o.envelope) {
+            Some(p) => (
+                Some(p.bpm()),
+                p.times(),
+                crate::beats::bars(&p, &o.low_rise, &o.spectrum),
+            ),
+            None => (None, Vec::new(), None),
         };
         let blocks = self
             .sub_powers
@@ -263,6 +274,7 @@ impl AudioAnalyzer {
         AudioAnalysis {
             tempo,
             beats,
+            bars,
             blocks,
             version: AUDIO_ANALYSIS_VERSION,
             sample_rate: self.sr,
@@ -305,6 +317,16 @@ fn integrated_loudness(sub: &[f64]) -> Option<f32> {
 }
 
 impl AudioAnalysis {
+    /// The downbeats (source time): `None` for an analysis made before bars were read, empty
+    /// when the bars are not clear.
+    pub fn downbeats(&self) -> Option<Vec<Time>> {
+        (self.version >= BARS_VERSION).then(|| {
+            self.bars
+                .map(|b| b.downbeats(&self.beats))
+                .unwrap_or_default()
+        })
+    }
+
     /// Integrated loudness (LUFS, BS.1770 gating) of source time `[from, to)`, from the 100 ms
     /// blocks; `None` when the range is shorter than one 400 ms gating block or silent.
     pub fn range_lufs(&self, from: Time, to: Time) -> Option<f32> {

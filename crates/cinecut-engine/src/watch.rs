@@ -54,7 +54,7 @@ const NEUTRAL: [u8; 2] = [112, 136];
 pub struct WatchReq {
     /// Asset id, clip id, or "timeline".
     pub target: String,
-    /// sheet (default) | shots | frames | audio
+    /// sheet (default) | shots | frames | audio | colour
     pub mode: Option<String>,
     pub from: Option<Value>,
     pub to: Option<Value>,
@@ -62,7 +62,7 @@ pub struct WatchReq {
     pub n: Option<u32>,
     /// Frame width in pixels.
     pub size: Option<u32>,
-    /// Explicit times for mode=frames.
+    /// Explicit times for mode=frames (and mode=colour).
     pub times: Option<Vec<Value>>,
     /// jpeg (default) | png
     pub format: Option<String>,
@@ -636,12 +636,12 @@ impl Engine {
             });
         }
         match mode {
-            "sheet" | "shots" | "frames" => {
+            "sheet" | "shots" | "frames" | "colour" => {
                 self.watch_frames(req, mode, &subject, from, to, rate, fmt, cancel)
             }
             "audio" => self.watch_audio(req, &subject, from, to, fmt, cancel),
             other => Err(format!(
-                "unknown mode '{other}' (sheet, shots, frames, audio)"
+                "unknown mode '{other}' (sheet, shots, frames, audio, colour)"
             )),
         }
     }
@@ -666,23 +666,35 @@ impl Engine {
         // A time given by hand picks the frame it names: a printed frame start names that
         // frame again.
         let snap_named = |t: Time| rate.frames_to_time(rate.frame_named(t));
-        // 1. Decide sample times (relative to the subject range start).
+        // 1. Decide sample times (relative to the subject range start). Numbers of colour are
+        // taken at the times given, or at the frames of a sheet (D72).
+        let colour = mode == "colour";
+        let picking = match (colour, req.times.is_some()) {
+            (true, true) => "frames",
+            (true, false) => "sheet",
+            (false, _) => mode,
+        };
+        let most = if colour {
+            MAX_SHEET_FRAMES as usize
+        } else {
+            MAX_FRAMES_IMAGES
+        };
         let mut picks: Vec<Shot> = Vec::new();
         let mut header_extra = String::new();
         let mut analysis_note = None;
         let mut per_pick: Option<Vec<std::path::PathBuf>> = None;
-        match (mode, subject) {
+        match (picking, subject) {
             ("frames", _) => {
                 let times = req.times.as_ref().ok_or("mode=frames needs times=[...]")?;
                 if times.is_empty() {
                     return Err(format!(
-                        "times lists no moments: give 1 to {MAX_FRAMES_IMAGES}, \
+                        "times lists no moments: give 1 to {most}, \
                          e.g. times=[\"1s\", \"2.5s\"]"
                     ));
                 }
-                if times.len() > MAX_FRAMES_IMAGES {
+                if times.len() > most {
                     return Err(format!(
-                        "times lists {} moments, at most {MAX_FRAMES_IMAGES} fit one call: \
+                        "times lists {} moments, at most {most} fit one call: \
                          split them, or use mode=\"sheet\" with n=",
                         times.len()
                     ));
@@ -823,7 +835,7 @@ impl Engine {
                         label,
                         origin,
                         ..
-                    } if mode == "sheet" => (self.project().follows.get(label))
+                    } if picking == "sheet" => (self.project().follows.get(label))
                         .map(|f| box_frames(f, *origin, (from, to), n as usize))
                         .unwrap_or_default(),
                     _ => Vec::new(),
@@ -1046,7 +1058,7 @@ impl Engine {
                 ..
             } => {
                 // Every frame of a picture is the same: one is shown.
-                if mode != "frames" {
+                if picking != "frames" {
                     picks.truncate(1);
                 }
                 for p in picks.iter_mut() {
@@ -1071,7 +1083,11 @@ impl Engine {
                     "a picture, {}x{} upright: every frame of it is this one{}",
                     size.0,
                     size.1,
-                    if mode == "frames" { "" } else { ", shown once" }
+                    if picking == "frames" {
+                        ""
+                    } else {
+                        ", shown once"
+                    }
                 ));
                 let title = format!("{label} ({name}) picture, on grey where transparent");
                 (path.clone(), size.0, size.1, Time::ZERO, None, title)
@@ -1217,8 +1233,12 @@ impl Engine {
         } else {
             160
         };
-        let max_w = if single { 1280 } else { 640 };
-        let want = req.size.unwrap_or(default_w).clamp(96, max_w);
+        let max_w = if single || colour { 1280 } else { 640 };
+        let want = match colour {
+            true => req.size.unwrap_or(640),
+            false => req.size.unwrap_or(default_w),
+        }
+        .clamp(96, max_w);
         let (w, h) = fit_size(dw, dh, want, want);
         let times: Vec<Time> = picks.iter().map(|p| origin.saturating_add(p.t)).collect();
         // Source frames are converted as renders convert them (the preview render is BT.709
@@ -1413,6 +1433,59 @@ impl Engine {
                 }
             }
         }
+        if colour {
+            let mut lines = vec![title.clone()];
+            lines.extend(notes);
+            lines.push(self.measured_line(subject, (w, h)));
+            let mut meta = Vec::new();
+            for (i, (p, img)) in picks.iter().zip(frames).enumerate() {
+                let Some(tones) = img.as_ref().and_then(cinecut_perception::colour::measure) else {
+                    continue;
+                };
+                let three = |v: [f64; 3]| format!("{:.1}/{:.1}/{:.1}", v[0], v[1], v[2]);
+                let pct = |v: [f64; 3]| {
+                    format!(
+                        "{:.1}/{:.1}/{:.1}%",
+                        v[0] * 100.0,
+                        v[1] * 100.0,
+                        v[2] * 100.0
+                    )
+                };
+                lines.push(format!(
+                    "#{} {}{} | dark {} mid {} bright {} | at 0 {} at 255 {}",
+                    i + 1,
+                    p.label,
+                    p.sub
+                        .as_ref()
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default(),
+                    three(tones.dark),
+                    three(tones.mid),
+                    three(tones.bright),
+                    pct(tones.clipped_low),
+                    pct(tones.clipped_high)
+                ));
+                let mut m = p.meta.clone();
+                merge(&mut m, json!({ "i": i + 1, "colour": tones }));
+                meta.push(m);
+            }
+            if let Some(note) = analysis_note {
+                lines.push(note);
+            }
+            lines.extend(heavy_hint);
+            return Ok(Reply {
+                ok: true,
+                text: lines.join("\n"),
+                images: Vec::new(),
+                data: json!({
+                    "target": req.target,
+                    "mode": mode,
+                    "measured": measured_kind(subject),
+                    "size": [w, h],
+                    "frames": meta,
+                }),
+            });
+        }
         for (img, (draw, word)) in frames.iter_mut().zip(&follow_draw) {
             if let Some(img) = img {
                 draw_follow(img, draw, *word);
@@ -1472,6 +1545,47 @@ impl Engine {
             images,
             data,
         })
+    }
+
+    /// Which picture `mode=colour` measured, in words (D72).
+    fn measured_line(&self, subject: &Subject, (w, h): (u32, u32)) -> String {
+        let p = self.project();
+        let what = match subject {
+            Subject::Source {
+                id, label, follow, ..
+            } if label != id && !follow => format!(
+                "the source of clip {label} as renders convert it (BT.709), before its grade and the frame's; target=\"timeline\" measures the film"
+            ),
+            Subject::Source { .. } => {
+                "the source as renders convert it (BT.709), before any grade".to_string()
+            }
+            Subject::Painted { id, overlay, .. } => format!(
+                "clip {id} with its effects{}, before the frame's grade and the timeline's scale, position, opacity and fades{}",
+                if p.clips.get(id).is_some_and(|c| c.look.is_some()) {
+                    " and its grade"
+                } else {
+                    ""
+                },
+                if *overlay {
+                    "; grey around it and where it is transparent"
+                } else {
+                    ""
+                }
+            ),
+            Subject::Drawn { .. } => {
+                "the drawing as drawn, grey where it is transparent".to_string()
+            }
+            Subject::Still { .. } => {
+                "the picture in sRGB, grey where it is transparent, before any grade".to_string()
+            }
+            Subject::Timeline => {
+                "the preview render of the film (H.264 4:2:0, at most 640 px): every grade is in it"
+                    .to_string()
+            }
+        };
+        format!(
+            "measured at {w}x{h}: {what}. Per frame, in levels of 0..255: mean R/G/B of the darkest tenth, the middle tenth and the brightest tenth by luma, then the share of pixels at 0 and at 255 in R/G/B"
+        )
     }
 
     /// Clip frames `ns` of a drawing at `size`, drawn as renders draw them (through the
@@ -1831,6 +1945,19 @@ impl Engine {
 
     pub(crate) fn session_project(&self) -> &std::sync::Arc<Project> {
         self.session.project()
+    }
+}
+
+/// What `mode=colour` measured, as its data names it: `source` (as renders convert it, before
+/// any grade), `clip` (a clip with effects: its picture through them and its own grade), `drawing`,
+/// `picture` (a photo in sRGB) or `timeline` (the preview render).
+fn measured_kind(subject: &Subject) -> &'static str {
+    match subject {
+        Subject::Source { .. } => "source",
+        Subject::Painted { .. } => "clip",
+        Subject::Drawn { .. } => "drawing",
+        Subject::Still { .. } => "picture",
+        Subject::Timeline => "timeline",
     }
 }
 

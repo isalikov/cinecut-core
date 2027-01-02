@@ -90,15 +90,19 @@ fn a_new_project_is_written_as_before() {
 
 #[test]
 fn an_old_project_exports_the_same_documents() {
+    // 0.11.0 writes grades that are an ASC CDL as one and names what keeps others from being one
+    // (D73): the EDL gained three `* CINECUT GRADE` lines (its graded V1 clips have exposure, white
+    // balance or a LUT) and the OTIO a `cdl` in the metadata of 'aside' on V2, whose grade is
+    // saturation 0 alone (EDLs leave V2 out). Nothing else changed; the FCPXML is as it was.
     let p = film().0;
     let id = |text: String| (text.len(), format!("{:016x}", fnv1a64(text.as_bytes())));
-    assert_eq!(id(edl::to_edl(&p)), (2_020, "80360a5cff43c7d8".into()));
+    assert_eq!(id(edl::to_edl(&p)), (2_226, "4f601e3e16920dc2".into()));
     assert_eq!(
         id(fcpxml::to_fcpxml(&p)),
         (4_418, "00d63dbad6eb4e80".into())
     );
     assert_eq!(
         id(otio::to_otio(&p).to_string()),
-        (18_821, "d55dc8d3f8a594af".into())
+        (18_922, "54f4937c06808291".into())
     );
 }

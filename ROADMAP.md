@@ -64,15 +64,16 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
 - ✅ Grades that change over time (keyframed grades), in effects ([docs/EFFECTS.md](docs/EFFECTS.md#a-gradual-change-of-colour)): every value of `grade`, wheels and curve points too, may follow time
 - ✅ Colour wheels (`lift`, `gamma`, `gain`, per channel) and curves (`curve`, `curve_r`/`_g`/`_b`, monotone cubic), within 1 level of 255 of their arithmetic in renders (P14.2, D69)
+- ✅ Numbers to judge colour by: `watch mode=colour` gives the RGB of the darkest, middle and brightest tenth and the clipped shares of each frame (P14.9, D72)
 - ✅ Zoom, move and crop of clips on V1 with `transform()`, static and with keys, and `fill=true` to cover the frame on every track; a keyed move is exact, not rounded to pixels (P14.8, D70)
 - ✅ Keyed moves of every clip on V2..V9 as exact as on V1 (P14.10, D76)
-- ⬜ Grades in exchange files: the wheels are exactly an ASC CDL (slope `gain − lift`, offset `lift`, power `1/gamma`, and saturation is ASC's), so EDL `*ASC_SOP`/`*ASC_SAT` lines and OTIO's `cdl` metadata can carry them without loss; today OTIO keeps the grade in `metadata.cinecut` only
+- ✅ Grades in exchange files: a clip's grade that is exactly an ASC CDL (contrast, wheels, saturation) as EDL `*ASC_SOP`/`*ASC_SAT` and OTIO `metadata.cdl`; other grades are named as not a CDL, never approximated (D73)
 - ✅ Following an object from a box the agent gives (`follow()`), for masks, blurs, labels and crops in effects: places kept in the project, lost frames told by lint and shown by `watch` (P14.1b, D67)
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
 - ✅ Linear keyframes for volume and overlay scale/position/opacity
 - ✅ Beat detection and `beat()` times for cutting to music
 - ✅ Easing curves (ease, ease_in, ease_out, hold)
-- ⬜ Downbeats
+- ✅ Downbeats: metre (3 or 4) and `bar()` times, none when unclear (D71)
 - ✅ SRT/WebVTT subtitle export
 - ✅ OpenTimelineIO export (`export kind=otio`)
 - ✅ EDL (CMX3600) and FCPXML 1.10 export
