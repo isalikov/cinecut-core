@@ -154,7 +154,7 @@ closer = talk | trim(2s, 6s) | push_in()
 timeline(closer)
 ```
 
-`transform` inside an effect moves the picture within the clip's frame; it is never rounded to whole pixels, so a slow move does not judder, and a picture made smaller is filtered, not aliased. `pos=(x, y)` puts its middle, `rotate=` turns it in degrees, `crop=` cuts it first. This is how the picture of a clip on V1 is zoomed or moved: `transform()` on the clip itself works only on V2..V9.
+`transform` inside an effect moves the picture within the clip's frame; it is never rounded to whole pixels, so a slow move does not judder, and a picture made smaller is filtered, not aliased. `pos=(x, y)` puts its middle, `rotate=` turns it in degrees, `crop=` cuts it first. `transform()` on the clip itself zooms and moves it too, on every track ([LANGUAGE.md: Overlay tracks](LANGUAGE.md#overlay-tracks-v2v9)): it comes after all effects of the clip and takes keys at fixed times; inside an effect the move follows `p`, whatever the clip's length, can turn the picture and can lie between other layers.
 
 ### A zoom into a point, and a punch-in
 

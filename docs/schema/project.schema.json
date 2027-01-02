@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/isalikov/cinecut-core/master/docs/schema/project.schema.json",
-  "title": "Cinecut Core project file (.cinecut), format versions 1 to 5",
+  "title": "Cinecut Core project file (.cinecut), format versions 1 to 6",
   "description": "What Cinecut Core writes (docs/PROJECT_FORMAT.md). Times are integer flicks. A file is written with the lowest version its content needs; a newer release reads every older version. Readers ignore fields they do not know; this schema does not allow them.",
   "type": "object",
   "properties": {
@@ -35,7 +35,10 @@
       "then": {
         "properties": {
           "settings": {"properties": {"look": {"properties": {"grade": {"$ref": "#/$defs/grade_before_6"}}}}},
-          "clips": {"additionalProperties": {"properties": {"look": {"properties": {"grade": {"$ref": "#/$defs/grade_before_6"}}}}}}
+          "clips": {"additionalProperties": {"properties": {
+            "look": {"properties": {"grade": {"$ref": "#/$defs/grade_before_6"}}},
+            "transform": {"properties": {"fill": false}}
+          }}}
         }
       }
     },
@@ -378,12 +381,14 @@
     },
     "transform": {
       "type": "object",
+      "description": "where a clip's picture lies in the frame; on a clip of V1 or of a sequence it needs version 6 (a rule this schema cannot check)",
       "properties": {
         "scale": {"type": "number"},
         "x": {"type": "number"},
         "y": {"type": "number"},
         "opacity": {"type": "number"},
-        "crop": {"$ref": "#/$defs/rect"}
+        "crop": {"$ref": "#/$defs/rect"},
+        "fill": {"type": "boolean", "description": "scale counts from the picture covering the frame; written only when true"}
       },
       "required": ["scale", "x", "y", "opacity", "crop"],
       "additionalProperties": false

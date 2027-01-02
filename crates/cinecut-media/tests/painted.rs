@@ -543,6 +543,7 @@ fn copying_the_picture_of_an_overlay_changes_nothing_or_little() {
         y: 0.6,
         opacity: 0.8,
         crop: [0.0; 4],
+        fill: false,
     };
     let mut small = Clip::new("small", "hd", ms(0), ms(1000));
     small.fx = fx();

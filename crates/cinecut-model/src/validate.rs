@@ -6,7 +6,9 @@
 
 use crate::effect;
 use crate::fx::FxValue;
-use crate::project::{Item, MAX_VIDEO_TRACK, PlacedKind, Project, TrackKind, overlay_track_number};
+use crate::project::{
+    Item, MAX_VIDEO_TRACK, PlacedKind, Project, TrackKind, Transform, overlay_track_number,
+};
 use crate::time::Time;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +97,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("NO_AUDIO", Severity::Info),
     ("NO_AUDIO_STREAM", Severity::Error),
     ("NO_VIDEO", Severity::Error),
+    ("OFF_FRAME", Severity::Warn),
     ("OUT_OF_RANGE", Severity::Error),
     ("OVERLAY_OUTSIDE_FRAME", Severity::Warn),
     ("QUIET_AUDIO", Severity::Warn),
@@ -119,6 +122,7 @@ pub const CODES: &[(&str, Severity)] = &[
     ("UNKNOWN_CLIP", Severity::Error),
     ("UNKNOWN_SEQUENCE", Severity::Error),
     ("UNKNOWN_TITLE", Severity::Error),
+    ("UPSCALED", Severity::Info),
     ("VFR_SOURCE", Severity::Info),
     ("VIDEO_OVERLAP", Severity::Error),
     ("VIDEO_PAST_END", Severity::Info),
@@ -278,6 +282,138 @@ fn bad_look(look: Option<&crate::look::Look>, object: &str) -> Option<Diagnostic
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
 /// Share of a film (one minute or longer) with text on screen above which `TEXT_HEAVY` warns.
 pub const TEXT_HEAVY_SHARE: f64 = 0.3;
+
+/// Where black shows around a V1 clip's picture placed by its transform (`LETTERBOX`, from the
+/// rect drawn at every frame), and when none of the picture shows (`OFF_FRAME`); with
+/// `UPSCALED` when its zoom shows the source enlarged. Nothing for a clip without a transform.
+fn v1_placement(
+    p: &Project,
+    c: &crate::project::Clip,
+    frames: i64,
+    (start, end): (Time, Time),
+    out: &mut Vec<Diagnostic>,
+) {
+    if c.transform.is_none() && !c.keys.animates_picture() {
+        return;
+    }
+    let s = &p.settings;
+    let frame = (s.width, s.height);
+    let Some(src) = p.source_size(c) else {
+        return;
+    };
+    let keyed = !(c.keys.scale.is_empty() && c.keys.pos.is_empty());
+    let n = if keyed { frames.max(1) } else { 1 };
+    let rects: Vec<(i64, crate::project::OverlayRect)> = (0..n)
+        .filter_map(|k| {
+            let t = c.transform_at(s.fps.frames_to_time(k)).unwrap_or_default();
+            Some((k, t.rect(src, frame)?))
+        })
+        .collect();
+    let at = |k: i64| match keyed {
+        true => format!(" at +{}", s.fps.frames_to_time(k).short()),
+        false => String::new(),
+    };
+    let size = |r: &crate::project::OverlayRect| format!("{}x{} at ({}, {})", r.w, r.h, r.x, r.y);
+    if let Some((k, r)) = rects.iter().find(|(_, r)| !r.visible_in(frame)) {
+        out.push(
+            Diagnostic::new(
+                Severity::Warn,
+                "OFF_FRAME",
+                c.id.clone(),
+                format!(
+                    "picture{} {} lies wholly outside the {}x{} frame: only black shows",
+                    at(*k),
+                    size(r),
+                    frame.0,
+                    frame.1
+                ),
+            )
+            .at(start, end),
+        );
+    } else if let Some((k, r)) = rects.iter().find(|(_, r)| !covers(r, frame)) {
+        let (fw, fh) = (i64::from(frame.0), i64::from(frame.1));
+        let sides: Vec<&str> = [
+            (r.x > 0, "left"),
+            (r.y > 0, "top"),
+            (r.x + i64::from(r.w) < fw, "right"),
+            (r.y + i64::from(r.h) < fh, "bottom"),
+        ]
+        .into_iter()
+        .filter_map(|(b, side)| b.then_some(side))
+        .collect();
+        out.push(
+            Diagnostic::new(
+                Severity::Info,
+                "LETTERBOX",
+                c.id.clone(),
+                format!(
+                    "picture{} {} leaves black at the {} of the {}x{} frame{}",
+                    at(*k),
+                    size(r),
+                    sides.join(", "),
+                    frame.0,
+                    frame.1,
+                    if c.fx.is_empty() {
+                        ""
+                    } else {
+                        " unless its effects fill it"
+                    }
+                ),
+            )
+            .at(start, end),
+        );
+    }
+    out.extend(upscaled(p, c, frame).map(|d| d.at(start, end)));
+}
+
+/// True when the picture covers the whole frame.
+fn covers(r: &crate::project::OverlayRect, (fw, fh): (u32, u32)) -> bool {
+    r.x <= 0
+        && r.y <= 0
+        && r.x + i64::from(r.w) >= i64::from(fw)
+        && r.y + i64::from(r.h) >= i64::from(fh)
+}
+
+/// A source pixel shown larger than this many frame pixels looks soft.
+pub const SHARP_ENLARGEMENT: f64 = 1.5;
+
+/// `UPSCALED` for clip `c` when its transform (its largest scale, its crop, `fill`) shows a source
+/// pixel larger than [`SHARP_ENLARGEMENT`] frame pixels and the source fitted as it is would not:
+/// the zoom made it soft, not the size of the source. Drawings have no pixels of their own.
+fn upscaled(p: &Project, c: &crate::project::Clip, frame: (u32, u32)) -> Option<Diagnostic> {
+    let a = p.assets.get(&c.asset).filter(|a| !a.is_drawn())?;
+    let t = c.transform.unwrap_or_default();
+    let (sw, sh) = p.source_size(c)?;
+    let (sw, sh) = (f64::from(sw.max(1)), f64::from(sh.max(1)));
+    let [l, top, r, b] = t.crop;
+    let cropped = (sw * (1.0 - l - r), sh * (1.0 - top - b));
+    if !(cropped.0 > 0.0 && cropped.1 > 0.0) {
+        return None;
+    }
+    let scale = (c.keys.scale.iter().map(|k| k.v)).fold(t.scale, f64::max);
+    let base = t.base(cropped, frame);
+    let fitted = Transform::default().base((sw, sh), frame);
+    let enlarged = base * scale;
+    if !(enlarged > SHARP_ENLARGEMENT && fitted <= SHARP_ENLARGEMENT) {
+        return None;
+    }
+    Some(Diagnostic::new(
+        Severity::Info,
+        "UPSCALED",
+        c.id.clone(),
+        format!(
+            "at scale {} a pixel of '{}' covers {:.1} pixels of the frame; it stays sharp up to scale {}",
+            round2(scale),
+            a.id,
+            enlarged,
+            (SHARP_ENLARGEMENT / base * 100.0).floor() / 100.0
+        ),
+    ))
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
 
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -813,9 +949,6 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         {
             bad_keys("a key's ease span must be within 0..1, increasing".into());
         }
-        if k.animates_picture() && c.transform.is_none() && on_timeline.contains(c.id.as_str()) {
-            bad_keys("V1 clips fill the frame; scale/pos/opacity keys apply on V2..V9".into());
-        }
         if let Some(t) = &c.transform {
             let mut bad = |msg: String| {
                 out.push(Diagnostic::new(
@@ -845,11 +978,6 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 bad(format!(
                     "crop ({l}, {tp}, {r}, {b}) must cut fractions 0..1 of each edge and leave part of the picture"
                 ));
-            }
-            if on_timeline.contains(c.id.as_str()) {
-                bad(
-                    "V1 clips fill the frame; transform() applies to clips placed on V2..V9".into(),
-                );
             }
         }
         if c.fade_in.is_negative()
@@ -1201,6 +1329,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 Some((t, tr.rect(src?, frame)?))
             })
             .collect();
+        out.extend(upscaled(p, c, frame).map(|d| d.at(start, end)));
         if let Some((t, r)) = rects.iter().find(|(_, r)| !r.inside(frame)) {
             out.push(
                 Diagnostic::new(
@@ -1301,14 +1430,14 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                         }
                         let src_ar = v.display_width as u64 * s.height as u64;
                         let dst_ar = v.display_height as u64 * s.width as u64;
-                        if src_ar.abs_diff(dst_ar) * 100 > dst_ar {
-                            // Effects or a zoom may fill the frame: then bars are not certain.
-                            let filled = p.clips.get(clip).is_some_and(|c| {
-                                !c.fx.is_empty()
-                                    || c.transform.is_some()
-                                    || !c.keys.scale.is_empty()
-                                    || !c.keys.pos.is_empty()
-                            });
+                        // With a transform, where black shows is known (below).
+                        let transformed = p
+                            .clips
+                            .get(clip)
+                            .is_some_and(|c| c.transform.is_some() || c.keys.animates_picture());
+                        if src_ar.abs_diff(dst_ar) * 100 > dst_ar && !transformed {
+                            // Effects may fill the frame: then bars are not certain.
+                            let filled = p.clips.get(clip).is_some_and(|c| !c.fx.is_empty());
                             out.push(
                                 Diagnostic::new(
                                     Severity::Info,
@@ -1331,6 +1460,9 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                             );
                         }
                     }
+                }
+                if let Some(c) = p.clips.get(clip) {
+                    v1_placement(p, c, placed.frames, (start, end), &mut out);
                 }
             }
             PlacedKind::Transition { .. } => {}
@@ -2118,8 +2250,9 @@ mod tests {
             "{d:?}"
         );
         p.clips.get_mut("pip").unwrap().transform = Some(Transform::default());
+        // A V1 clip may have one too (a zoom or a reframe).
         p.clips.get_mut("base").unwrap().transform = Some(Transform::default());
-        assert_eq!(objects(&p, "BAD_TRANSFORM"), vec!["base"]);
+        assert!(objects(&p, "BAD_TRANSFORM").is_empty());
         p.clips.get_mut("base").unwrap().transform = None;
 
         // A clip without video on a video track; a positioned item on V1; a magnetic item on V2.
@@ -2241,13 +2374,9 @@ mod tests {
         assert_eq!(objects(&p).len(), 2, "{:?}", objects(&p));
         p.clips.get_mut("pip").unwrap().keys.opacity.clear();
         p.clips.get_mut("pip").unwrap().keys.scale.clear();
-        // Picture keys on a V1 clip.
+        // Picture keys on a V1 clip: a zoom.
         p.clips.get_mut("base").unwrap().keys.scale = vec![key(0, 0.5)];
-        assert!(
-            objects(&p)[0].contains("V1 clips fill the frame"),
-            "{:?}",
-            objects(&p)
-        );
+        assert!(objects(&p).is_empty(), "{:?}", objects(&p));
     }
 
     #[test]
@@ -2465,11 +2594,39 @@ mod tests {
                 .unwrap_or_default()
         };
         assert!(letterbox(&p).ends_with("into 1080x1920 with black bars"));
-        // A zoom or an effect may fill the frame: the bars are not certain.
+        // A zoom: where the black shows is known from the picture's rect, at each frame.
         let mut zoomed = p.clone();
-        zoomed.clips.get_mut("c").unwrap().keys.scale =
-            vec![crate::project::Key::new(Time::ZERO, 2.0)];
-        assert!(letterbox(&zoomed).ends_with("unless its effects or zoom fill the frame"));
+        zoomed.clips.get_mut("c").unwrap().keys.scale = vec![
+            crate::project::Key::new(Time::ZERO, 2.0),
+            crate::project::Key::new(Time::from_secs(1), 4.0),
+        ];
+        assert_eq!(
+            letterbox(&zoomed),
+            "picture at +0s 2160x1216 at (-540, 352) leaves black at the top, bottom of the 1080x1920 frame"
+        );
+        // Larger than the frame at every frame, or covering it: no black.
+        zoomed.clips.get_mut("c").unwrap().keys.scale = vec![];
+        zoomed.clips.get_mut("c").unwrap().transform = Some(crate::project::Transform {
+            scale: 3.5,
+            ..Default::default()
+        });
+        assert_eq!(letterbox(&zoomed), "");
+        zoomed.clips.get_mut("c").unwrap().transform = Some(crate::project::Transform {
+            fill: true,
+            ..Default::default()
+        });
+        assert_eq!(letterbox(&zoomed), "");
+        assert!(validate(&zoomed).iter().all(|d| d.code != "OFF_FRAME"));
+        // Moved out of the frame: only black.
+        zoomed.clips.get_mut("c").unwrap().transform = Some(crate::project::Transform {
+            x: 1.9,
+            ..Default::default()
+        });
+        let off: Vec<_> = (validate(&zoomed).into_iter())
+            .filter(|d| d.code == "OFF_FRAME")
+            .collect();
+        assert_eq!(off.len(), 1, "{off:?}");
+        assert_eq!(off[0].severity, Severity::Warn);
         let mut treated = p.clone();
         treated.clips.get_mut("c").unwrap().fx =
             vec![crate::effect::EffectUse::new("fill", BTreeMap::new())];

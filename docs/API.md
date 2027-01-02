@@ -48,6 +48,6 @@ A project is written with the lowest format version its content needs, so a proj
 | 3 | 0.7.0 | speed keys, freezes, clips shown by effects, transitions drawn by effects | 0.7.0 and later |
 | 4 | 0.8.0 | pictures among the assets | 0.8.0 and later |
 | 5 | 0.9.0 | follows | 0.9.0 and later (0.8.0 refuses one whose effect takes the follow by the argument it does not know, others by the version) |
-| 6 | 0.10.0 | colour wheels or curves in a grade | 0.10.0 and later |
+| 6 | 0.10.0 | colour wheels or curves in a grade; a transform, or keys on scale, position or opacity, of a clip on V1; `fill` in a transform | 0.10.0 and later |
 
 A reader ignores fields it does not know. The schema describes what this release writes and allows no other field, so a file that passes it is one this release could have written; it checks that a file of version N holds nothing a later version brought.

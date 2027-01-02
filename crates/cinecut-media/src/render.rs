@@ -26,7 +26,7 @@ use crate::stretched::{self, Of, StretchedFiles};
 use cinecut_model::entry::{Clock, Entries};
 use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
-    PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
+    Place, PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
 };
 use cinecut_model::project::{Curve, Ease, Key, PosKey};
 use cinecut_model::time::{Speed, Time, div_round};
@@ -885,12 +885,27 @@ pub(crate) fn segment_picture(
     (w, h): (u32, u32),
     look: &str,
 ) -> String {
-    let skip = cut.skip - lead.cut;
     let fit = format!(
         "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{}",
         convert(picture)
     );
     let pad = format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,");
+    fitted_segment_picture(k, plan, cut, picture, lead, (fit, pad), look)
+}
+
+/// [`segment_picture`] with the filters that bring the source to its place given (`fit`: to its
+/// size, converting on the way, and onto black; see [`letterboxed`]): the painter's picture of a clip whose crop comes before
+/// its effects, or of footage it places itself.
+pub(crate) fn fitted_segment_picture(
+    k: usize,
+    plan: &RenderPlan,
+    cut: Cut<'_>,
+    picture: &SourcePicture,
+    lead: Lead,
+    (fit, pad): (String, String),
+    look: &str,
+) -> String {
+    let skip = cut.skip - lead.cut;
     format!(
         "[{k}:v:0]{}{}{},setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
         timed(plan, cut.speed, cut.pace, lead),
@@ -915,6 +930,205 @@ pub(crate) fn letterboxed(fit: &str, pad: &str, tonemap: &str, look: &str) -> St
         format!("{fit},{tonemap}{look}{pad}")
     };
     body.trim_end_matches(',').to_string()
+}
+
+/// Where a V1 clip's transform puts its picture in a frame (`Place`), in pixels, all even: the
+/// part of the picture cut (`crop`, in its pixels: the visible part of the transform's crop, a
+/// little more where it reaches past the frame), scaled to `scaled`, the part of that inside the
+/// frame (`visible`, x, y, w, h) laid at `at`. The same place and size as `Transform::rect` gives
+/// within a pixel, so a clip shows on V1 as it does on V2 over black, at the cost of the part
+/// shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Placing {
+    pub crop: (u32, u32, u32, u32),
+    pub scaled: (u32, u32),
+    pub visible: (u32, u32, u32, u32),
+    pub at: (u32, u32),
+    /// Nothing of the picture is in the frame: it is black.
+    pub none: bool,
+    /// The frame's size.
+    pub frame: (u32, u32),
+}
+
+impl Placing {
+    /// The placing of `place` in a frame of `(w, h)`; `None` when it does not move the picture.
+    pub(crate) fn of(place: &Place, (w, h): (u32, u32)) -> Option<Placing> {
+        if !place.moves((w, h)) {
+            return None;
+        }
+        let r = place.transform.rect(place.src_size, (w, h))?;
+        let (cx, cy, cw, ch) = r.crop;
+        let (fw, fh) = (i64::from(w), i64::from(h));
+        if !r.visible_in((w, h)) {
+            return Some(Placing {
+                crop: (cx, cy, cw, ch),
+                scaled: (2, 2),
+                visible: (0, 0, 2, 2),
+                at: (0, 0),
+                none: true,
+                frame: (w, h),
+            });
+        }
+        let x = Axis::of(cx, cw, r.x, r.w, fw);
+        let y = Axis::of(cy, ch, r.y, r.h, fh);
+        let none = x.shown < 2 || y.shown < 2;
+        Some(Placing {
+            crop: (x.cut, y.cut, x.cut_len, y.cut_len),
+            scaled: (x.scaled, y.scaled),
+            visible: (x.from, y.from, x.shown.max(2), y.shown.max(2)),
+            at: (x.at, y.at),
+            none,
+            frame: (w, h),
+        })
+    }
+
+    /// The filters that cut, scale and cut again (`convert`: the conversion `scale` does on the
+    /// way), each ending with a comma; `pad` lays the result on black afterwards.
+    pub(crate) fn cut_and_scale(&self, convert: &str) -> String {
+        let (cx, cy, cw, ch) = self.crop;
+        let (sw, sh) = self.scaled;
+        let (vx, vy, vw, vh) = self.visible;
+        let shown = match (vx, vy, vw, vh) == (0, 0, sw, sh) {
+            true => String::new(),
+            false => format!("crop={vw}:{vh}:{vx}:{vy},"),
+        };
+        format!("crop={cw}:{ch}:{cx}:{cy},scale={sw}:{sh}:flags=bicubic{convert},{shown}")
+    }
+
+    /// The filters that lay the picture on black in the frame, ending with a comma.
+    pub(crate) fn pad(&self) -> String {
+        let (w, h) = self.frame;
+        let (x, y) = self.at;
+        let black = match self.none {
+            true => "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,",
+            false => "",
+        };
+        format!("pad={w}:{h}:{x}:{y}:color=black,{black}")
+    }
+}
+
+/// One side of a [`Placing`].
+struct Axis {
+    cut: u32,
+    cut_len: u32,
+    scaled: u32,
+    /// Where the part shown starts in the scaled picture, and its length.
+    from: u32,
+    shown: u32,
+    /// Where it lies in the frame.
+    at: u32,
+}
+
+impl Axis {
+    /// The picture's crop `c0..c0 + cl` scaled to `pl` and laid at `p0` (even, may be outside) in a
+    /// frame of `f`.
+    fn of(c0: u32, cl: u32, p0: i64, pl: u32, f: i64) -> Axis {
+        let end = p0 + i64::from(pl);
+        let (v0, v1) = (p0.max(0), end.min(f));
+        if v0 == p0 && v1 == end {
+            // Wholly inside on this side: as an overlay is drawn.
+            return Axis {
+                cut: c0,
+                cut_len: cl,
+                scaled: pl,
+                from: 0,
+                shown: pl,
+                at: p0.max(0) as u32,
+            };
+        }
+        let k = f64::from(pl) / f64::from(cl.max(1));
+        let (lo, hi) = (f64::from(c0), f64::from(c0 + cl));
+        // The part of the picture in the frame, two pixels more on each side cut by the frame's
+        // edge, so the scaled part always reaches it; and as many more as bring that side onto an
+        // even pixel of the frame by itself: rounded there, the picture would lie up to a pixel off.
+        let even = |v: f64| (v / 2.0).round() * 2.0;
+        let side = |from: f64, step: f64, edge: f64, origin: f64| {
+            let (mut best, mut off) = (edge, f64::INFINITY);
+            for n in 0..64 {
+                let v = from + step * f64::from(n);
+                if (edge - v) * step <= 0.0 {
+                    break;
+                }
+                let e = ((v - origin) * k - even((v - origin) * k)).abs();
+                if e < off - 1e-6 {
+                    (best, off) = (v, e);
+                }
+            }
+            best
+        };
+        let mut a = lo;
+        if v0 > p0 {
+            let from = ((lo + (v0 - p0) as f64 / k) / 2.0).floor() * 2.0 - 2.0;
+            a = side(from, -2.0, lo, lo);
+        }
+        let mut b = hi;
+        if v1 < end {
+            let from = ((lo + (v1 - p0) as f64 / k) / 2.0).ceil() * 2.0 + 2.0;
+            b = side(from, 2.0, hi, a);
+        }
+        let (a, b) = (a.max(lo), b.min(hi));
+        let (a, b) = (a as u32, (b as u32).max(a as u32 + 2));
+        let scaled = (even(f64::from(b - a) * k) as i64).max(2);
+        let at = p0 + even((f64::from(a) - lo) * k) as i64;
+        let (s0, s1) = (at.max(0), (at + scaled).min(f));
+        Axis {
+            cut: a,
+            cut_len: b - a,
+            scaled: scaled as u32,
+            from: (s0 - at).max(0) as u32,
+            shown: (s1 - s0).max(0) as u32,
+            at: s0 as u32,
+        }
+    }
+}
+
+/// The opacity of a V1 clip's transform over black, on its whole frame (black stays black), as a
+/// filter starting with a comma: a constant, or its keys from clip-local time `at` (seconds) at the
+/// chain's first frame. Empty at full opacity.
+pub(crate) fn place_opacity(place: &Place, at: f64) -> String {
+    if !place.opacity.is_empty() {
+        let a = piecewise(&key_points(&place.opacity), &local_t("T", at));
+        return format!(
+            ",geq=lum='16+(lum(X,Y)-16)*({a})':cb='128+(cb(X,Y)-128)*({a})':cr='128+(cr(X,Y)-128)*({a})'"
+        );
+    }
+    let a = place.transform.opacity;
+    if a >= 1.0 {
+        return String::new();
+    }
+    let a = num(a.max(0.0));
+    format!(",lutyuv=y='16+(val-16)*{a}':u='128+(val-128)*{a}':v='128+(val-128)*{a}'")
+}
+
+/// A V1 segment's picture placed by its transform (`Placing`), from input `k`: resampled to the
+/// timeline rate, stretched, the part shown cut from the source and scaled once (detail comes
+/// from the source), converted, graded (before it is laid on black, so the black stays black),
+/// laid on black, padded by repeating its last frame and cut to its frames.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn placed_segment_picture(
+    k: usize,
+    plan: &RenderPlan,
+    cut: Cut<'_>,
+    picture: &SourcePicture,
+    lead: Lead,
+    look: &str,
+    placing: &Placing,
+) -> String {
+    let skip = cut.skip - lead.cut;
+    format!(
+        "[{k}:v:0]{}{}{}{}{look}setsar=1,format=yuv420p,{SDR709},{}tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+        timed(plan, cut.speed, cut.pace, lead),
+        stretch(picture),
+        placing.cut_and_scale(&convert(picture)),
+        tonemap(picture),
+        placing.pad(),
+        if skip > 0 {
+            format!("start_frame={skip}:")
+        } else {
+            String::new()
+        },
+        cut.end - lead.cut
+    )
 }
 
 /// The frame of an overlay item its picture is decoded from: its start when a fade reaches
@@ -1070,8 +1284,9 @@ pub(crate) fn still_crop(
 }
 
 /// A picture on V1 from input `k`: fitted into the frame as V1 fits footage (`painted::fitted`
-/// of its upright size `src`), converted and graded once (`look`, made with the picture's alpha
-/// where it has one), letterboxed, then `n` frames of it.
+/// of its upright size `src`), or placed by its transform (`placing`, in pixels of its upright
+/// size), converted and graded once (`look`, made with the picture's alpha where it has one, before
+/// it is laid on black), then `n` frames of it.
 pub(crate) fn still_segment_picture(
     k: usize,
     plan: &RenderPlan,
@@ -1079,7 +1294,27 @@ pub(crate) fn still_segment_picture(
     n: i64,
     (w, h): (u32, u32),
     look: &str,
+    placing: Option<&Placing>,
 ) -> String {
+    if let Some(pl) = placing {
+        let (px, py, pw, ph) = still_crop(pl.crop, still.upright, still.size);
+        // Graded before it is laid over black where it is transparent, as without a transform.
+        let (black, look) = match still.alpha {
+            true => (format!("{look}{}", still_over_black(k, (pw, ph))), ""),
+            false => (String::new(), look),
+        };
+        let (vx, vy, vw, vh) = pl.visible;
+        let shown = match (vx, vy, vw, vh) == (0, 0, pl.scaled.0, pl.scaled.1) {
+            true => String::new(),
+            false => format!("crop={vw}:{vh}:{vx}:{vy},"),
+        };
+        return format!(
+            "[{k}:v:0]crop={pw}:{ph}:{px}:{py},{black}{},{shown}{look}setsar=1,format=yuv420p,{SDR709},{}{}",
+            still_scale(false, pl.scaled),
+            pl.pad(),
+            still_loop(plan, n)
+        );
+    }
     let r = painted::fitted(still.upright, (w, h));
     let black = match still.alpha {
         true => still_over_black(k, still.size),
@@ -1246,18 +1481,47 @@ fn build(
                     true => look_filter(seg.look.as_ref(), looks, alpha),
                     false => Ok(String::new()),
                 };
-                let v = match painted {
+                // A transform on V1: a painted picture has the frame's size.
+                let place = seg.place.as_deref().map(|p| match painted {
+                    Some(_) => Place {
+                        src_size: (w, h),
+                        ..p.clone()
+                    },
+                    None => p.clone(),
+                });
+                let placing = place.as_ref().and_then(|p| Placing::of(p, (w, h)));
+                let mut v = match painted {
                     Some(file) => {
                         args.extend(painted_input(file));
                         input += 1;
                         let alpha = painted::segment_alpha(seg);
-                        painted::segment_chain(input - 1, plan, seg, (w, h), &look(alpha)?)
+                        let look = look(alpha)?;
+                        painted::segment_chain(
+                            input - 1,
+                            plan,
+                            seg,
+                            (w, h),
+                            &look,
+                            placing.as_ref(),
+                        )
                     }
-                    None => match still {
-                        Some(st) => still_segment_picture(k, plan, st, n, (w, h), &look(st.alpha)?),
-                        None => segment_picture(k, plan, cut, picture, lead, (w, h), &look(false)?),
+                    None => match (still, &placing) {
+                        (Some(st), _) => {
+                            let look = look(st.alpha)?;
+                            still_segment_picture(k, plan, st, n, (w, h), &look, placing.as_ref())
+                        }
+                        (None, Some(pl)) => {
+                            placed_segment_picture(k, plan, cut, picture, lead, &look(false)?, pl)
+                        }
+                        (None, None) => {
+                            segment_picture(k, plan, cut, picture, lead, (w, h), &look(false)?)
+                        }
                     },
                 };
+                if let Some(p) = &place {
+                    let at = plan.fps.frames_to_time(seg.clip_frame).as_secs_f64();
+                    v.push_str(&place_opacity(p, at));
+                }
                 let a = if let Some(file) = stretched {
                     args.extend(stretched::input(file));
                     input += 1;
@@ -1613,7 +1877,7 @@ fn build(
         let scale = if o.keys.scale.is_empty() {
             format!("scale={}:{}", r.w, r.h)
         } else {
-            let fit = (w as f64 / cw as f64).min(h as f64 / ch as f64);
+            let fit = o.transform.base((f64::from(cw), f64::from(ch)), (w, h));
             let s = piecewise(&key_points(&o.keys.scale), &decoded);
             format!(
                 "scale=w='max(2,2*round({cw}*{}*({s})/2))':h='max(2,2*round({ch}*{}*({s})/2))':eval=frame",
@@ -3112,6 +3376,7 @@ mod tests {
                     look: None,
                     clip_frame: 0,
                     paint: None,
+                    place: None,
                     overlap: None,
                 },
                 Segment {
@@ -3138,6 +3403,7 @@ mod tests {
                     look: None,
                     clip_frame: 0,
                     paint: None,
+                    place: None,
                     overlap: None,
                 },
             ],
@@ -3500,6 +3766,7 @@ mod tests {
                 y: 0.25,
                 opacity: 0.5,
                 crop: [0.0, 0.0, 0.0, 0.5],
+                fill: false,
             },
             total_frames: 30,
             head,

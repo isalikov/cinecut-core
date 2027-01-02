@@ -1145,6 +1145,13 @@ dropped (the owner, 2026-12-28: not needed).
     at once (a new key of kept frames, proxies made again, the goldens of renders checked).
   - Accept: memory, CPU and time before and after on the same footage, at 640 px and at the
     proxy's 720p; no frame changes where no change is intended.
+- [x] **P14.8 `transform` on V1.** Why: a punch-in, a slow push or a reframe of a clip on the main track
+  needed an effect; an application's "scale" slider should work on any clip. Done (D70):
+  `transform(scale=, pos=, crop=, opacity=)` on V1 as on V2 over black, static by FFmpeg from the source
+  at no cost, keyed by the painter without rounding to pixels; `fill=true` covers the frame on every
+  track; `OFF_FRAME`, `UPSCALED`, `LETTERBOX` by sides; format version 6 only for projects that use it.
+  Found on the way: BT.601 footage was 1 to 2 levels too dark in films. Left for the owner: the exact
+  way for keyed footage on V2..V9, which would change existing films.
 - [ ] **P14.9 Numbers to judge colour by.** Proposed in P14.2. `watch` shows exact frames, but a
   model reads small casts poorly from a picture: matching two cameras or "cooler shadows" wants
   numbers. `inspect q=colour target= times=` would give for each frame the mean R, G, B of the darkest

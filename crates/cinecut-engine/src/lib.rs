@@ -1202,8 +1202,9 @@ impl Engine {
                         seq_prefix(p, x.index),
                         fps.frames_to_time(x.start).clock_short(),
                         x.frames,
-                        (p.clips.get(clip).and_then(|c| c.pace_label()))
-                            .map_or(String::new(), |l| format!(" {l}"))
+                        (p.clips.get(clip).map(v1_flags))
+                            .filter(|f| !f.is_empty())
+                            .map_or(String::new(), |f| format!(" {}", f.join(", ")))
                     ),
                     PlacedKind::Gap => format!("gap[{}f]", x.frames),
                     PlacedKind::Transition { kind, effect, .. } => format!(
@@ -3208,23 +3209,42 @@ fn pct(v: f64) -> String {
     }
 }
 
+/// How a V1 clip plays and, with a transform or picture keys, where its picture lies, e.g.
+/// `["200%", "(0.6, 0.4)", "fill", "keys: scale"]`; nothing for a plain clip.
+fn v1_flags(c: &cinecut_model::Clip) -> Vec<String> {
+    let mut f = Vec::new();
+    let k = &c.keys;
+    if c.transform.is_some() || k.animates_picture() {
+        f.extend(transform_flags(&c.transform.unwrap_or_default()));
+    }
+    f.extend(c.pace_label());
+    f.extend(key_flags(c).into_iter().filter(|x| x.starts_with("keys: ")));
+    f
+}
+
+/// Scale, position, fill, opacity and crop of a transform, e.g. `["40%", "(0.75, 0.25)"]`.
+fn transform_flags(t: &cinecut_model::project::Transform) -> Vec<String> {
+    let mut f = vec![pct(t.scale), format!("({}, {})", t.x, t.y)];
+    if t.fill {
+        f.push("fill".into());
+    }
+    if t.opacity < 1.0 {
+        f.push(format!("opacity {}", pct(t.opacity)));
+    }
+    if t.crop != [0.0; 4] {
+        let [l, tp, r, b] = t.crop;
+        f.push(format!("crop ({l}, {tp}, {r}, {b})"));
+    }
+    f
+}
+
 /// Transform, sound and fades of an overlay clip, e.g.
 /// `["40%", "(0.75, 0.25)", "opacity 50%", "mute"]`; without a transform, `full frame`.
 fn overlay_flags(c: &cinecut_model::Clip) -> Vec<String> {
     let mut f = Vec::new();
     match &c.transform {
         None => f.push("full frame".to_string()),
-        Some(t) => {
-            f.push(pct(t.scale));
-            f.push(format!("({}, {})", t.x, t.y));
-            if t.opacity < 1.0 {
-                f.push(format!("opacity {}", pct(t.opacity)));
-            }
-            if t.crop != [0.0; 4] {
-                let [l, tp, r, b] = t.crop;
-                f.push(format!("crop ({l}, {tp}, {r}, {b})"));
-            }
-        }
+        Some(t) => f.extend(transform_flags(t)),
     }
     f.extend(c.pace_label());
     f.extend(key_flags(c));

@@ -25,7 +25,7 @@ use crate::treat::{self, Affine};
 use crate::yuv::{self, Planes, Rect, Touched};
 use cinecut_lang::fx::{Bound, Effect, Files, FxError, Layer, Place, Stage};
 use cinecut_model::effect::{DrawingSource, EffectDef};
-use cinecut_model::plan::Paint;
+use cinecut_model::plan::{Paint, PixelRect};
 use cinecut_model::time::{Rate, Time};
 use cinecut_perception::video::Grid;
 use resvg::tiny_skia::Transform;
@@ -86,8 +86,11 @@ pub struct Composer {
     still: Mutex<Option<Still>>,
     /// The picture file the clip shows (a photo), in place of its picture as media hands it.
     photo: Option<Photo>,
-    /// Where it places the picture on an overlay track (`Paint::placed`).
+    /// Where it places the picture (`Paint::placed`).
     placed: Option<Box<cinecut_model::plan::Placed>>,
+    /// Footage it places from its own pixels: the crop in the source's pixels and the size it is
+    /// decoded at (`Paint::placed_size`).
+    own: Option<(PixelRect, (u32, u32))>,
 }
 
 /// A picture file a clip shows, prepared larger than the frame: the clip's picture is drawn from
@@ -366,6 +369,7 @@ impl Composer {
             still: Mutex::new(None),
             photo: None,
             placed: paint.placed.clone(),
+            own: if shown { None } else { paint.placed_size(size) },
         })
     }
 
@@ -447,6 +451,10 @@ impl Composer {
                 self.shown_pictures(),
                 shown.len()
             )));
+        }
+        if let (Some(placed), Some(own)) = (&self.placed, self.own) {
+            let p = picture.ok_or_else(|| fault("footage to place, and none was given"))?;
+            return self.place_footage(n, placed, own, p, out);
         }
         if let Some(p) = shown.iter().find(|p| (p.planes.w, p.planes.h) != self.size) {
             return Err(fault(format!(
@@ -705,9 +713,12 @@ impl Composer {
     ) -> Result<(), FxError> {
         self.canvas(n, all, base, shown, false, s, true)
             .map_err(|(_, e)| e)?;
-        // A photo's picture is drawn here: no sample comes from the planes.
+        // A photo's picture is drawn here, and a placed one has moved: no sample comes from the
+        // planes, where it was.
         let keep = match &base {
-            Base::Footage(p) if self.photo.is_none() => Some((&p.planes, &s.touched)),
+            Base::Footage(p) if self.photo.is_none() && self.placed.is_none() => {
+                Some((&p.planes, &s.touched))
+            }
             _ => None,
         };
         let done = if self.alpha {
@@ -755,8 +766,11 @@ impl Composer {
         let mut layers = all.iter();
         // Where the picture of the next effect lies whole (see `Stack::compose`).
         let mut rect = Rect::full(self.size.0, self.size.1);
+        // Where the clip's own picture lies, before its effects.
+        let mut part = rect;
         match (&self.source, base) {
             (Some(src), _) => {
+                part = src.stack.own_rect();
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
                 let drawn = self
                     .inputs_of(None, n, shown, grey)
@@ -782,6 +796,7 @@ impl Composer {
                     }
                 }
                 rect = p.inside;
+                part = p.inside;
             }
             (None, Base::Grey) => {
                 let (w, h) = self.size;
@@ -819,18 +834,77 @@ impl Composer {
             std::mem::swap(&mut s.a, &mut s.b);
         }
         if let Some(placed) = &self.placed {
-            self.place(n, placed, base, s);
+            self.place(n, placed, base, part, s);
             rect = Rect::full(self.size.0, self.size.1);
         }
         Ok(rect)
     }
 
+    /// Clip frame `n` of footage without effects placed from its own pixels (`p`: its crop at the
+    /// size `own` says) as `placed` says, not rounded to pixels, plane by plane.
+    fn place_footage(
+        &self,
+        n: i64,
+        placed: &cinecut_model::plan::Placed,
+        ((_, _, cw, ch), own): (PixelRect, (u32, u32)),
+        p: Picture,
+        out: &mut [u8],
+    ) -> Result<(), FxError> {
+        if (p.planes.w, p.planes.h) != own {
+            return Err(fault(format!(
+                "the footage to place is {}x{}, not {}x{}",
+                p.planes.w, p.planes.h, own.0, own.1
+            )));
+        }
+        let (fw, fh) = (f64::from(self.size.0), f64::from(self.size.1));
+        let (k, [x, y]) = placed.at(self.fps.frames_to_time(n));
+        let (cw, ch) = (f64::from(cw.max(1)), f64::from(ch.max(1)));
+        let base = cinecut_model::project::Transform {
+            fill: placed.fill,
+            ..Default::default()
+        }
+        .base((cw, ch), self.size);
+        // The picture's size and top left in the frame, as `Transform::rect` puts it unrounded.
+        let (pw, ph) = (cw * base * k, ch * base * k);
+        let map = crate::place::Map {
+            x: x * fw - pw / 2.0,
+            y: y * fh - ph / 2.0,
+            kx: pw / f64::from(own.0),
+            ky: ph / f64::from(own.1),
+        };
+        crate::place::place(&p.planes, out, self.size, self.alpha, map).map_err(fault)
+    }
+
     /// The frame in `s.a` placed as `placed` says at frame `n`, not rounded to pixels: a photo
     /// without effects drawn from the file itself in one resampling, else the frame moved.
-    fn place(&self, n: i64, placed: &cinecut_model::plan::Placed, base: Base, s: &mut Scratch) {
+    fn place(
+        &self,
+        n: i64,
+        placed: &cinecut_model::plan::Placed,
+        base: Base,
+        part: Rect,
+        s: &mut Scratch,
+    ) {
         let (w, h) = self.size;
         let (fw, fh) = (f64::from(w), f64::from(h));
-        let (k, [x, y]) = placed.at(self.fps.frames_to_time(n));
+        let (mut k, [x, y]) = placed.at(self.fps.frames_to_time(n));
+        // Covering the frame: larger by as much as covering is than fitting, for the picture
+        // fitted in the frame (the photo's crop, or where media put the footage).
+        if placed.fill {
+            let part = match &self.photo {
+                // Without effects the photo itself is placed, not its picture in the frame.
+                Some(photo) if self.effects.is_empty() => (photo.crop[2], photo.crop[3]),
+                _ => (f64::from(part.w), f64::from(part.h)),
+            };
+            if part.0 > 0.0 && part.1 > 0.0 {
+                let fill = cinecut_model::project::Transform {
+                    fill: true,
+                    ..Default::default()
+                };
+                k *= fill.base(part, self.size)
+                    / cinecut_model::project::Transform::default().base(part, self.size);
+            }
+        }
         // The frame made `k` times larger about its middle, which goes to (x, y).
         let map = Affine {
             a: k,
@@ -865,6 +939,7 @@ impl Composer {
                 treat::mask_quad(&mut s.b.px, (w, h), &quad, 0.0, false);
             }
             _ => {
+                repeat_hidden_edges(&mut s.a.px, self.size, part, &map);
                 treat::resample_from(&s.a.px, (w, h), &mut s.b.px, (w, h), &map, &mut t, false);
             }
         }
@@ -1033,6 +1108,39 @@ fn crop_fit(paint: &Paint, frame: (u32, u32), size: (u32, u32)) -> Fit {
     Fit::Placed {
         transform: place.pre_concat(base),
         clip,
+    }
+}
+
+/// Where `map` puts an edge of the picture (`part` of the frame `px`) on the frame's edge or past
+/// it, the picture's outermost pixels are repeated beyond it: the black beside the picture is not
+/// in the frame then, and resampling must not mix it into the frame's outermost pixels.
+fn repeat_hidden_edges(px: &mut [u8], (w, h): (u32, u32), part: Rect, map: &Affine) {
+    let (fw, fh) = (w as usize, h as usize);
+    let (x0, y0) = (part.x as usize, part.y as usize);
+    let (x1, y1) = (x0 + part.w as usize, y0 + part.h as usize);
+    if part.w == 0 || part.h == 0 || x1 > fw || y1 > fh || px.len() < fw * fh * 4 {
+        return;
+    }
+    // A hair of tolerance: an edge meant to lie on the frame's is computed in floating point.
+    const HAIR: f64 = 1e-6;
+    // As far as the kernel reaches, wider where the picture shrinks.
+    let reach = (2.0 / map.a.clamp(0.01, 1.0)).ceil() as usize + 1;
+    let left = (map.e + map.a * x0 as f64 <= HAIR).then(|| x0.saturating_sub(reach)..x0);
+    let right = (map.e + map.a * x1 as f64 >= fw as f64 - HAIR).then(|| x1..fw.min(x1 + reach));
+    for row in px.chunks_exact_mut(fw * 4).take(y1).skip(y0) {
+        for (range, from) in [(&left, x0), (&right, x1 - 1)] {
+            let edge: [u8; 4] = [0, 1, 2, 3].map(|c| row[from * 4 + c]);
+            for x in range.clone().into_iter().flatten() {
+                row[x * 4..x * 4 + 4].copy_from_slice(&edge);
+            }
+        }
+    }
+    let top = (map.f + map.d * y0 as f64 <= HAIR).then(|| y0.saturating_sub(reach)..y0);
+    let bottom = (map.f + map.d * y1 as f64 >= fh as f64 - HAIR).then(|| y1..fh.min(y1 + reach));
+    for (range, from) in [(top, y0), (bottom, y1 - 1)] {
+        for y in range.into_iter().flatten() {
+            px.copy_within(from * fw * 4..(from + 1) * fw * 4, y * fw * 4);
+        }
     }
 }
 

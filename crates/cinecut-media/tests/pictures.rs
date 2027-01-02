@@ -210,6 +210,7 @@ fn pictures_are_the_frames_a_render_hands_the_painter() {
         y: 0.6,
         opacity: 0.8,
         crop: [0.1, 0.05, 0.2, 0.1],
+        fill: false,
     });
     cropped.fade_in = ms(300);
     cropped.fade_out = ms(200);

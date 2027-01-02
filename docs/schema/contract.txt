@@ -160,6 +160,7 @@ diag MISSING_MEDIA error
 diag NO_AUDIO info
 diag NO_AUDIO_STREAM error
 diag NO_VIDEO error
+diag OFF_FRAME warn
 diag OUT_OF_RANGE error
 diag OVERLAY_OUTSIDE_FRAME warn
 diag QUIET_AUDIO warn
@@ -184,6 +185,7 @@ diag TRANSITION_TOO_LONG error
 diag UNKNOWN_CLIP error
 diag UNKNOWN_SEQUENCE error
 diag UNKNOWN_TITLE error
+diag UPSCALED info
 diag VFR_SOURCE info
 diag VIDEO_OVERLAP error
 diag VIDEO_PAST_END info

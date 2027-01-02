@@ -1110,12 +1110,31 @@ fn place_and_transform_overlays() {
     // Overlapping items on one track are a validation error.
     let overlap = ev(&p, "b = place(sea | trim(0, 1s), at=3s)");
     assert!(codes(&overlap).contains(&"VIDEO_OVERLAP".to_string()));
-    // A transform on a V1 clip is a validation error.
+    // A transform on a V1 clip zooms or moves its picture (format version 6).
     let on_v1 = ev(
         &p,
         "z = city | trim(0, 1s) | transform(scale=0.5)\nappend(z)",
     );
-    assert!(codes(&on_v1).contains(&"BAD_TRANSFORM".to_string()));
+    assert!(!codes(&on_v1).contains(&"BAD_TRANSFORM".to_string()));
+    assert_eq!(on_v1.format_version(), 6);
+    // fill=true covers the frame; one call says it and a push; fill=false clears it, and a call
+    // without it keeps it.
+    let push = ev(
+        &p,
+        "z = city | trim(0, 4s) | transform(fill=true, scale=[(0s, 1), (4s, 1.1)])\nappend(z)",
+    );
+    let z = &push.clips["z"];
+    assert!(z.transform.is_some_and(|t| t.fill && t.scale == 1.0));
+    assert_eq!(z.keys.scale.len(), 2);
+    let kept = ev(&push, "z = z | transform(pos=(0.4, 0.5))");
+    assert!(
+        kept.clips["z"]
+            .transform
+            .is_some_and(|t| t.fill && t.x == 0.4)
+    );
+    let cleared = ev(&push, "z = z | transform(fill=false)");
+    assert!(cleared.clips["z"].transform.is_some_and(|t| !t.fill));
+    assert_eq!(cleared.clips["z"].keys.scale.len(), 2);
 }
 
 #[test]

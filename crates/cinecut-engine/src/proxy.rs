@@ -206,6 +206,10 @@ impl Engine {
             {
                 *path = proxy.to_string_lossy().into_owned();
                 *picture = SourcePicture::default();
+                // A transform cuts in pixels of the picture read, as an overlay's crop.
+                if let (Some(place), None) = (seg.place.as_deref_mut(), &seg.paint) {
+                    place.src_size = proxy_size(place.src_size);
+                }
                 n += 1;
             }
         }

@@ -188,6 +188,9 @@ pub(crate) struct Stream<'a> {
     graph: Option<Graph<'a>>,
     /// yuva420p (an overlay's own picture), else yuv420p.
     pub alpha: bool,
+    /// Its frames' size: the render's frame, or footage the painter places itself
+    /// (`Paint::placed_size`).
+    pub size: (u32, u32),
     /// Where the source's picture lies; outside are bars.
     pub inside: Rect,
     /// The clip shown, for errors; `None`: the job's own footage.
@@ -208,7 +211,7 @@ impl Job<'_> {
     /// Bytes of the frames of all its streams, one each.
     fn bytes_in(&self) -> usize {
         (self.streams.iter())
-            .map(|s| frame_len(self.size, s.alpha))
+            .map(|s| frame_len(s.size, s.alpha))
             .sum()
     }
 }
@@ -224,6 +227,7 @@ enum Graph<'a> {
         path: &'a str,
         picture: &'a SourcePicture,
         look: String,
+        fit: Fit,
     },
     Overlay {
         plan: &'a RenderPlan,
@@ -250,13 +254,14 @@ impl Graph<'_> {
                 path,
                 picture,
                 look,
+                fit,
             } => {
                 let cut = render::Cut {
                     skip: first,
                     end,
                     ..render::Cut::of(seg)
                 };
-                segment_decode(plan, cut, *src_in, path, picture, size, look)
+                segment_decode(plan, cut, *src_in, path, picture, size, look, *fit)
             }
             Graph::Overlay { plan, o, r, look } => raw_out(
                 head(overlay_decode(plan, o, first, end - first, size, r, look)),
@@ -295,12 +300,19 @@ pub(crate) fn jobs<'a>(
                     .unwrap_or(size);
                 let look = render::look_filter(paint.look.as_ref(), looks, false)?;
                 let cut = render::Cut::of(seg);
+                let fit = Fit::of(paint, size);
                 let decode = if picture.still > 0 {
                     let st = render::still_of(plan, path, picture.still)?;
                     let look = render::look_filter(paint.look.as_ref(), looks, st.alpha)?;
-                    still_segment_decode(plan, st, seg.frames, size, &look)
+                    match fit {
+                        Fit::Crop(r) => {
+                            let at = fit.inside(source, size);
+                            still_decode(plan, st, r.crop, at, seg.frames, size, &look, false)
+                        }
+                        _ => still_segment_decode(plan, st, seg.frames, size, &look),
+                    }
                 } else {
-                    segment_decode(plan, cut, *src_in, path, picture, size, &look)
+                    segment_decode(plan, cut, *src_in, path, picture, size, &look, fit)
                 };
                 // Decoded from the clip's start, `skip` being the segment's first clip frame.
                 let unseekable = paint.inputs.first().is_some_and(|p| p.seek == Seek::Start);
@@ -311,18 +323,24 @@ pub(crate) fn jobs<'a>(
                     path,
                     picture,
                     look,
+                    fit,
                 });
-                (Some(decode), fitted(source, size), graph)
+                (
+                    Some((decode, fit.size(size))),
+                    fit.inside(source, size),
+                    graph,
+                )
             }
             _ => (None, full(size), None),
         };
         let mut streams = Vec::new();
-        if let Some(decode) = decode {
+        if let Some((decode, own_size)) = decode {
             streams.push(Stream {
                 decode,
                 dropped: seg.skip,
                 graph,
                 alpha: false,
+                size: own_size,
                 inside,
                 shows: None,
                 from: seg.clip_frame,
@@ -388,6 +406,7 @@ pub(crate) fn jobs<'a>(
                 dropped: skip - render::overlay_skip(o).min(skip),
                 graph,
                 alpha: true,
+                size,
                 inside,
                 shows: None,
                 from: skip,
@@ -457,15 +476,13 @@ fn shown_streams<'a>(
         let (decode, dropped) = if input.picture.still > 0 {
             // Every frame of a picture is the same: as many as the paint's.
             let st = render::still_of(plan, &input.path, input.picture.still)?;
+            let look = render::look_filter(shown.paint.look.as_ref(), looks, st.alpha)?;
             let args = match shown.paint.picture_rect(size) {
                 Some(r) if shown.paint.crop != [0.0; 4] => {
                     let at = shown_inside(shown.paint, size);
                     still_decode(plan, st, r.crop, at, count, size, &look, false)
                 }
-                _ => {
-                    let look = render::look_filter(shown.paint.look.as_ref(), looks, st.alpha)?;
-                    still_segment_decode(plan, st, count, size, &look)
-                }
+                _ => still_segment_decode(plan, st, count, size, &look),
             };
             (args, 0)
         } else {
@@ -482,6 +499,7 @@ fn shown_streams<'a>(
             dropped,
             graph,
             alpha: false,
+            size,
             inside: shown_inside(shown.paint, size),
             shows: Some(shown.paint.clip.clone()),
             from,
@@ -594,8 +612,86 @@ fn shown_decode(
     (raw_out(head(args), false), skip)
 }
 
+/// Where a V1 clip's footage is put for its painter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// Fitted into the frame as V1 fits footage.
+    V1,
+    /// Cropped and fitted as an overlay is (`Paint::picture_rect`): its crop comes before its
+    /// effects.
+    Crop(OverlayRect),
+    /// Cut (in pixels of the source) and scaled to a size of its own, which the painter places
+    /// (`Paint::placed_size`).
+    Placed((u32, u32, u32, u32), (u32, u32)),
+}
+
+impl Fit {
+    fn of(paint: &Paint, size: (u32, u32)) -> Fit {
+        if let Some((crop, own)) = paint.placed_size(size) {
+            return Fit::Placed(crop, own);
+        }
+        match paint.picture_rect(size) {
+            Some(r) if paint.crop != [0.0; 4] => Fit::Crop(r),
+            _ => Fit::V1,
+        }
+    }
+
+    /// The size of the frames decoded for a frame of `size`.
+    fn size(&self, size: (u32, u32)) -> (u32, u32) {
+        match self {
+            Fit::Placed(_, own) => *own,
+            _ => size,
+        }
+    }
+
+    /// Where the source's picture lies in them (`source`: its display size).
+    fn inside(&self, source: (u32, u32), size: (u32, u32)) -> Rect {
+        match self {
+            Fit::V1 => fitted(source, size),
+            Fit::Crop(r) => Rect {
+                x: r.x.max(0) as u32,
+                y: r.y.max(0) as u32,
+                w: r.w,
+                h: r.h,
+            },
+            Fit::Placed(_, own) => full(*own),
+        }
+    }
+
+    /// The filters that put the source there, converting it on the way: to its size (without a
+    /// comma), and onto black (ending with one, or nothing); its look goes between them
+    /// ([`render::letterboxed`]).
+    fn filters(&self, picture: &SourcePicture, (w, h): (u32, u32)) -> (String, String) {
+        let convert = render::convert(picture);
+        match self {
+            Fit::V1 => (
+                format!(
+                    "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{convert}"
+                ),
+                format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,"),
+            ),
+            Fit::Crop(r) => {
+                let (cx, cy, cw, ch) = r.crop;
+                (
+                    format!(
+                        "crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{convert}",
+                        r.w, r.h
+                    ),
+                    format!("pad={w}:{h}:{}:{}:color=black,", r.x, r.y),
+                )
+            }
+            Fit::Placed((cx, cy, cw, ch), (pw, ph)) => (
+                format!("crop={cw}:{ch}:{cx}:{cy},scale={pw}:{ph}:flags=bicubic{convert}"),
+                String::new(),
+            ),
+        }
+    }
+}
+
 /// A V1 clip's footage as its picture before effects, as raw frames: frames `cut` of the graph
-/// the render uses for the clip without effects (speed, rate, fit, conversions, look).
+/// the render uses for the clip without effects (speed, rate, conversions, look), put as `fit`
+/// says.
+#[allow(clippy::too_many_arguments)]
 fn segment_decode(
     plan: &RenderPlan,
     cut: render::Cut<'_>,
@@ -604,9 +700,21 @@ fn segment_decode(
     picture: &SourcePicture,
     size: (u32, u32),
     look: &str,
+    fit: Fit,
 ) -> Vec<OsString> {
     let (mut args, lead) = render::segment_input(plan, cut, src_in, path, &[entry::Stream::Video]);
-    let chain = render::segment_picture(0, plan, cut, picture, lead, size, look);
+    let chain = match fit {
+        Fit::V1 => render::segment_picture(0, plan, cut, picture, lead, size, look),
+        _ => render::fitted_segment_picture(
+            0,
+            plan,
+            cut,
+            picture,
+            lead,
+            fit.filters(picture, size),
+            look,
+        ),
+    };
     args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
     raw_out(head(args), false)
 }
@@ -621,7 +729,7 @@ fn still_segment_decode(
     look: &str,
 ) -> Vec<OsString> {
     let mut args = render::still_input(st);
-    let chain = render::still_segment_picture(0, plan, st, count, size, look);
+    let chain = render::still_segment_picture(0, plan, st, count, size, look, None);
     args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
     raw_out(head(args), false)
 }
@@ -641,16 +749,19 @@ fn still_decode(
     alpha: bool,
 ) -> Vec<OsString> {
     let (px, py, pw, ph) = render::still_crop(crop, st.upright, st.size);
+    // Graded before it is laid over black, so that the look leaves that black alone.
+    let over_black = st.alpha && !alpha;
     let mut args = render::still_input(st);
     args.extend([
         "-filter_complex".into(),
         format!(
-            "[0:v:0]crop={pw}:{ph}:{px}:{py},{}{},{look}setsar=1,format={},{SDR709},pad={w}:{h}:{}:{}:color=black{},{}[p]",
-            match st.alpha && !alpha {
-                true => render::still_over_black(0, (pw, ph)),
+            "[0:v:0]crop={pw}:{ph}:{px}:{py},{}{},{}setsar=1,format={},{SDR709},pad={w}:{h}:{}:{}:color=black{},{}[p]",
+            match over_black {
+                true => format!("{look}{}", render::still_over_black(0, (pw, ph))),
                 false => String::new(),
             },
             render::still_scale(alpha, (r.w.max(2), r.h.max(2))),
+            if over_black { "" } else { look },
             pix_fmt(alpha),
             r.x,
             r.y,
@@ -908,10 +1019,9 @@ pub(crate) fn make(
     let painter = painters
         .painter(job.paint, job.size, job.alpha)
         .map_err(|e| failed(job.first, e))?;
-    let (w, h) = job.size;
     let bytes = frame_len(job.size, job.alpha);
-    let pictures: Vec<(bool, Rect, usize)> = (job.streams.iter())
-        .map(|s| (s.alpha, s.inside, frame_len(job.size, s.alpha)))
+    let pictures: Vec<(bool, Rect, usize, (u32, u32))> = (job.streams.iter())
+        .map(|s| (s.alpha, s.inside, frame_len(s.size, s.alpha), s.size))
         .collect();
     let frames = Frames {
         count: u64::try_from(job.count).unwrap_or(0),
@@ -936,7 +1046,7 @@ pub(crate) fn make(
         let mut all: Vec<Picture> = Vec::with_capacity(pictures.len());
         if let Some(buf) = input {
             let mut at = 0;
-            for &(alpha, inside, len) in &pictures {
+            for &(alpha, inside, len, (w, h)) in &pictures {
                 let yuv = buf.get(at..at + len).ok_or("a frame of the wrong size")?;
                 all.push(Picture {
                     w,
@@ -1290,7 +1400,7 @@ impl<'a> Painting<'a> {
                 timeout: process::STALL,
                 max_stdout: 0,
             };
-            let bytes = frame_len(job.size, job.streams[k].alpha);
+            let bytes = frame_len(job.streams[k].size, job.streams[k].alpha);
             process::skip_frames(&mut decoder, count, bytes, limits, cancel)
                 .map_err(|e| of_clip(e, &job.paint.clip))?;
             self.wait(next, decoder);
@@ -1364,15 +1474,21 @@ pub(crate) fn segment_alpha(seg: &Segment) -> bool {
 /// The picture chain of a painted segment in the render's graph: the intermediate of `size`, read
 /// from its first frame, on the timeline's clock, graded by `look` (the segment's: a drawn source
 /// without effects keeps its look there, painted with its transparency and laid over black after
-/// it, [`segment_alpha`]).
+/// it, [`segment_alpha`]), placed by the clip's transform (`placing`) when it has one without keys
+/// on scale and position.
 pub(crate) fn segment_chain(
     k: usize,
     plan: &RenderPlan,
     seg: &Segment,
-    (w, h): (u32, u32),
+    size: (u32, u32),
     look: &str,
+    placing: Option<&render::Placing>,
 ) -> String {
     let fps = plan.fps.ratio();
+    let (cut, (w, h), pad) = match placing {
+        Some(p) => (p.cut_and_scale(""), (p.visible.2, p.visible.3), p.pad()),
+        None => (String::new(), size, String::new()),
+    };
     let black = match segment_alpha(seg) {
         true => format!(
             "format=rgba[pb{k}];color=c=black:s={w}x{h}:r={fps},format=rgba[pk{k}];[pk{k}][pb{k}]overlay=format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,"
@@ -1380,7 +1496,7 @@ pub(crate) fn segment_chain(
         false => String::new(),
     };
     format!(
-        "[{k}:v:0]{},fps={fps}:start_time=0,{look}{black}setsar=1,format=yuv420p,{SDR709},trim=end_frame={},setpts=PTS-STARTPTS",
+        "[{k}:v:0]{},fps={fps}:start_time=0,{cut}{look}{black}setsar=1,format=yuv420p,{SDR709},{pad}trim=end_frame={},setpts=PTS-STARTPTS",
         clock(plan),
         seg.frames
     )

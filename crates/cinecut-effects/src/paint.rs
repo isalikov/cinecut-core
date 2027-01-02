@@ -441,7 +441,7 @@ impl Stack {
 
     /// Where drawings and fills lie before their operations: the frame, or the clip of a
     /// placed source.
-    fn own_rect(&self) -> Rect {
+    pub(crate) fn own_rect(&self) -> Rect {
         match self.fit {
             Fit::Frame => Rect::full(self.size.0, self.size.1),
             Fit::Placed { clip, .. } => clip,

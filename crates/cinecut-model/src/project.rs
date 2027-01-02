@@ -34,6 +34,9 @@
 //! Following an object (`follow`): a project keeps every object followed with its places, so
 //! that a film renders the same later and elsewhere. A project with one is version 5, which 0.8.0
 //! refuses.
+//!
+//! A transform on V1 (a zoom or reframe of a clip on the main track) and a transform that fills
+//! the frame (`Transform::fill`) are version 6, which 0.9 refuses.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::pace::{Freeze, Pace, SpeedKey};
@@ -46,7 +49,8 @@ pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// The newest format version this build reads and writes. Version 1 is a project without
 /// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
 /// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture (0.8.0);
-/// version 5 has an object followed (0.9.0); version 6 has a colour wheel or a curve.
+/// version 5 has an object followed (0.9.0); version 6 has a colour wheel or a curve, a transform
+/// on V1 or one that fills the frame.
 pub const PROJECT_VERSION: u32 = 6;
 
 /// The length of a clip of a picture that nothing trims: the asset's `media.duration`. A picture
@@ -787,12 +791,14 @@ pub fn interpolate(points: &[(Time, f64)], t: Time) -> Option<f64> {
     Some(a.1 + (b.1 - a.1) * (t.0 - a.0.0) as f64 / span.max(1.0))
 }
 
-/// Where an overlay clip's picture goes. The source (after `crop`) is fitted into the frame
-/// keeping its aspect ratio, multiplied by `scale`, and centred at (`x`, `y`) fractions of
-/// the frame, so previews and exports show the same composition.
+/// Where a clip's picture goes, on V1 as on V2..V9. The source (after `crop`) is fitted into
+/// the frame keeping its aspect ratio (or made to cover it, with `fill`), multiplied by `scale`,
+/// and centred at (`x`, `y`) fractions of the frame, so previews and exports show the same
+/// composition.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
-    /// Size relative to the source fitted into the frame (1 = fitted).
+    /// Size relative to the source fitted into the frame (1 = fitted; with `fill`, 1 = covering
+    /// it).
     pub scale: f64,
     /// Centre of the picture as fractions of the frame width and height.
     pub x: f64,
@@ -801,6 +807,10 @@ pub struct Transform {
     pub opacity: f64,
     /// Fractions of the source cut from its left, top, right and bottom edges.
     pub crop: [f64; 4],
+    /// `scale` counts from the picture covering the frame (its sides cut) instead of fitting
+    /// into it. Written only when true (format version 6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill: bool,
 }
 
 impl Default for Transform {
@@ -811,6 +821,7 @@ impl Default for Transform {
             y: 0.5,
             opacity: 1.0,
             crop: [0.0; 4],
+            fill: false,
         }
     }
 }
@@ -851,6 +862,13 @@ fn even(v: f64) -> i64 {
 }
 
 impl Transform {
+    /// Frame pixels per pixel of a picture of `(cw, ch)` (the source after its crop) at scale 1:
+    /// fitted into the frame, or covering it with `fill`.
+    pub fn base(&self, (cw, ch): (f64, f64), (fw, fh): (u32, u32)) -> f64 {
+        let (a, b) = (f64::from(fw) / cw, f64::from(fh) / ch);
+        if self.fill { a.max(b) } else { a.min(b) }
+    }
+
     /// Pixel geometry for a source of display size `src` in a frame of size `frame`, or
     /// `None` for an empty source or crop (validation reports invalid transforms).
     pub fn rect(&self, (sw, sh): (u32, u32), (fw, fh): (u32, u32)) -> Option<OverlayRect> {
@@ -863,7 +881,7 @@ impl Transform {
         let cy = even(shf * t).clamp(0, sh as i64 - 2);
         let cw = even(swf * (1.0 - l - r)).clamp(2, sw as i64 - cx);
         let ch = even(shf * (1.0 - t - b)).clamp(2, sh as i64 - cy);
-        let f = (fw as f64 / cw as f64).min(fh as f64 / ch as f64) * self.scale;
+        let f = self.base((cw as f64, ch as f64), (fw, fh)) * self.scale;
         let w = even(cw as f64 * f).max(2);
         let h = even(ch as f64 * f).max(2);
         Some(OverlayRect {
@@ -1576,6 +1594,14 @@ impl Project {
         (whole && !on_v1.contains(id)).then_some(follows)
     }
 
+    /// Whether a clip on V1 (or in its sequences) has a transform or picture keys: a zoom or
+    /// reframe of a clip on the main track.
+    pub fn has_v1_transform(&self) -> bool {
+        let v1 = self.v1_clips();
+        (self.clips.values())
+            .any(|c| (c.transform.is_some() || c.keys.animates_picture()) && v1.contains(&c.id))
+    }
+
     /// The clips on V1 and in its sequences.
     fn v1_clips(&self) -> BTreeSet<String> {
         (self.main_track().items.iter())
@@ -1807,17 +1833,17 @@ impl Project {
     }
 
     /// The format version the project is written with: 6 when a look uses a colour wheel or a
-    /// curve; 5 when it follows an object; 4 when it has a picture; 3 when a clip has speed keys
-    /// or freezes, or an effect shows other clips or draws a transition; 2 when it has a drawing
-    /// or an effect, otherwise 1, so files without them stay byte for byte what 0.5.0 to 0.8.0
-    /// wrote.
+    /// curve, a clip on V1 has a transform or picture keys, or a transform fills the frame; 5 when
+    /// it follows an object; 4 when it has a picture; 3 when a clip has speed keys or freezes, or an
+    /// effect shows other clips or draws a transition; 2 when it has a drawing or an effect,
+    /// otherwise 1, so files without them stay byte for byte what 0.5.0 to 0.9 wrote.
     pub fn format_version(&self) -> u32 {
         let wheels = |l: &crate::look::Look| l.grade.has_wheels_or_curves();
         if self.settings.look.as_ref().is_some_and(wheels)
-            || self
-                .clips
-                .values()
-                .any(|c| c.look.as_deref().is_some_and(wheels))
+            || self.has_v1_transform()
+            || self.clips.values().any(|c| {
+                c.look.as_deref().is_some_and(wheels) || c.transform.is_some_and(|t| t.fill)
+            })
         {
             return 6;
         }

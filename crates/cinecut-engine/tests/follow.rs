@@ -420,6 +420,12 @@ fn marks_on_objects(
         let on_picture = |b: &Blob| b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh;
         for (i, (obj, mark)) in [(s.a, s.mark_a), (s.b, s.mark_b)].into_iter().enumerate() {
             let clip = &shows.clip;
+            // In a picture larger than the frame, what the frame's edge cuts has no middle to measure.
+            let half = 18.0 * shows.scale + 1.0;
+            let cut = obj.x.min(W as f64 - obj.x) < half || obj.y.min(H as f64 - obj.y) < half;
+            if shows.scale > 1.0 && cut {
+                continue;
+            }
             if (obj.n as f64) >= 0.85 * whole {
                 if mark.n < 8 {
                     failed.push(format!(
@@ -428,7 +434,12 @@ fn marks_on_objects(
                     continue;
                 }
                 let d = mark.dist(&obj);
-                if d > if shows.scale < 0.75 { 3.0 } else { 2.0 } {
+                let most = if shows.scale < 0.75 {
+                    3.0
+                } else {
+                    2.0 * shows.scale.max(1.0)
+                };
+                if d > most {
                     failed.push(format!(
                         "frame {k} ({clip}): mark {i} {d:.2} px from its object: {s:?}"
                     ));
@@ -584,6 +595,70 @@ fn marks_drawn_at_follows_lie_on_their_objects_in_every_frame() {
         one.text
     );
     assert_eq!(one.data, Value::clone(b));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A clip's own transform comes after its effects, so what an effect draws at a follow stays on its
+/// object when the clip is zoomed, moved, cropped or made to cover the frame, static or with keys.
+#[test]
+fn marks_stay_on_their_objects_in_zoomed_clips_on_v1() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = workdir("zoomed");
+    let mut e = engine(&dir);
+    let code = film(&dir);
+    let defs = &code[..code.find("plain = ").unwrap()];
+    eval(
+        &mut e,
+        &format!(
+            r#"{defs}
+z1 = walk | trim(0.2s, 1.2s) | marks(a=a, b=b) | transform(scale=1.5, pos=(0.6, 0.45))
+z2 = walk | trim(0.2s, 1.2s) | marks(a=a, b=b) | transform(scale=[(0s, 1), (1s, 1.5)], pos=[(0s, (0.5, 0.5)), (1s, (0.6, 0.45))])
+z3 = walk | trim(0.2s, 1.2s) | marks(a=a, b=b) | transform(crop=(0.1, 0.05, 0.3, 0.05))
+z4 = turned | trim(0.3s, 1.3s) | marks(a=ta, b=tb) | transform(fill=true, pos=(0.5, 0.6))
+z5 = walk | trim(0.2s, 1.2s) | marks(a=a, b=b) | transform(crop=(0.1, 0.05, 0.3, 0.05), fill=true, scale=[(0s, 1), (1s, 1.2)])
+timeline(z1, z2, z3, z4, z5)
+"#
+        ),
+    );
+    export(&mut e, "zoomed.mp4", None);
+    let frames = measure(&dir.join("zoomed.mp4"));
+    let size = (W as u32, H as u32);
+    let p = e.project();
+    let mut shows = Vec::new();
+    for x in p.layout() {
+        let PlacedKind::Clip { clip, .. } = &x.kind else {
+            panic!("only clips");
+        };
+        let c = &p.clips[clip];
+        let src = p.source_size(c).unwrap();
+        for k in 0..x.frames {
+            let t = c.transform_at(p.settings.fps.frames_to_time(k)).unwrap();
+            let r = t.rect(src, size).unwrap();
+            shows.push(Some(Shows {
+                // By half second, as the scale of a clip's mean is one.
+                clip: format!("{clip} {}", k / 15),
+                rect: [r.x as f64, r.y as f64, f64::from(r.w), f64::from(r.h)],
+                scale: f64::from(r.w) / f64::from(r.crop.2),
+            }));
+        }
+    }
+    let (seen, failed) = marks_on_objects(&frames, &shows);
+    eprintln!("marks against objects in zoomed clips (A, B): {seen:#?}");
+    assert!(
+        failed.is_empty(),
+        "{} frames failed: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(20)]
+    );
+    for clip in ["z1", "z2", "z3", "z4", "z5"] {
+        let n: usize = (seen.iter())
+            .filter(|(k, _)| k.starts_with(clip))
+            .map(|(_, f)| f[0].frames + f[1].frames)
+            .sum();
+        assert!(n >= 12, "{clip}: {n} frames checked");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

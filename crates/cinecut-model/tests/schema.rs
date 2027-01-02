@@ -433,6 +433,7 @@ fn clip(id: &str, asset: &str) -> Clip {
             y: 0.75,
             opacity: 0.9,
             crop: [0.0, 0.1, 0.0, 0.1],
+            fill: true,
         }),
         speed: Speed { num: 2, den: 1 },
         speed_keys: vec![SpeedKey {
@@ -803,7 +804,9 @@ fn a_version_holds_only_what_it_knows() {
     let mut v = full.clone();
     v["version"] = json!(5);
     fails(&v, "/clips/bed/look/grade/curve: not allowed here");
-    // Without wheels and curves, the next gate.
+    v["clips"]["bed"].as_object_mut().unwrap().remove("look");
+    fails(&v, "/clips/bed/transform/fill: not allowed here");
+    // Without wheels, curves and `fill`, the next gate.
     let plain = |g: &mut Value| {
         if let Some(g) = g.as_object_mut() {
             g.retain(|k, _| {
@@ -815,6 +818,9 @@ fn a_version_holds_only_what_it_knows() {
     grade(&mut full["settings"]);
     for c in full["clips"].as_object_mut().unwrap().values_mut() {
         grade(c);
+        if let Some(t) = c.get_mut("transform").and_then(Value::as_object_mut) {
+            t.remove("fill");
+        }
     }
     let mut v = full.clone();
     v["version"] = json!(4);
@@ -849,6 +855,26 @@ fn a_version_holds_only_what_it_knows() {
                 .values_mut()
                 .filter_map(|c| c.look.as_deref_mut())
                 .for_each(plain);
+            // Neither `fill` nor a transform on V1 (or in a sequence).
+            let v1: Vec<String> = (p.timeline.tracks.iter())
+                .filter(|t| t.id == "V1")
+                .flat_map(|t| t.items.iter())
+                .chain(p.sequences.values().flatten())
+                .filter_map(|x| match x {
+                    Item::Clip { clip } => Some(clip.clone()),
+                    _ => None,
+                })
+                .collect();
+            for c in p.clips.values_mut() {
+                if v1.contains(&c.id) {
+                    c.transform = None;
+                    (c.keys.scale, c.keys.pos, c.keys.opacity) =
+                        (Vec::new(), Vec::new(), Vec::new());
+                }
+                if let Some(t) = c.transform.as_mut() {
+                    t.fill = false;
+                }
+            }
         }
         if version < 5 {
             p.follows.clear();

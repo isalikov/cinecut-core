@@ -2124,7 +2124,7 @@ impl Ev<'_> {
                 Ok(Val::Clip(c))
             }
             "transform" => {
-                rest.check(0, &["scale", "pos", "opacity", "crop", "ease"])?;
+                rest.check(0, &["scale", "pos", "opacity", "crop", "fill", "ease"])?;
                 let ease = self.ease_arg(&rest)?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "transform needs a clip"))?;
                 c.id = None;
@@ -2200,6 +2200,9 @@ impl Ev<'_> {
                     for (k, it) in l.iter().enumerate() {
                         t.crop[k] = self.to_num(it, sp, "crop")?;
                     }
+                }
+                if let Some((v, sp)) = rest.kw("fill") {
+                    t.fill = self.to_bool(&v, sp, "fill")?;
                 }
                 c.clip.transform = Some(t);
                 Ok(Val::Clip(c))

@@ -165,6 +165,10 @@ pub struct Segment {
     /// The picture to show instead of the source's (a drawing or effects); the sound still
     /// comes from `source`.
     pub paint: Option<Box<Paint>>,
+    /// Where the clip's transform puts its picture (the source's, or `paint`'s), when it has one
+    /// that does something; scale and position with keys are placed by the painter instead
+    /// (`Paint::placed`), and this then holds only the opacity.
+    pub place: Option<Box<Place>>,
     /// With `dissolve_in`: the picture of the overlap when an effect draws the transition, shown
     /// for those frames between the previous segment and this one (both are cut there) instead of
     /// their mix. Its clip frames are the overlap's, from 0.
@@ -217,10 +221,10 @@ pub struct Paint {
     /// decoding footage, by the painter for a drawn source (the segment or overlay then has
     /// none). Without effects it is `None` and the look stays on the segment or overlay.
     pub look: Option<Look>,
-    /// With effects, the crop of the overlay's transform: fractions of the clip's own picture cut
-    /// from its left, top, right and bottom before the first effect, applied like `look` (by
-    /// media for footage, by the painter for a drawing; the overlay's transform then has none).
-    /// Zeros without effects (the crop stays in the transform) and on V1.
+    /// With effects or `placed`, the crop of the clip's transform: fractions of the clip's own
+    /// picture cut from its left, top, right and bottom before the first effect, applied like
+    /// `look` (by media for footage, by the painter for a drawing; the transform on the track
+    /// then has none). Zeros otherwise (the crop stays in the transform).
     pub crop: [f64; 4],
     /// The clips its effects (or the effect that draws it) show besides its own picture.
     pub clips: Vec<PaintClip>,
@@ -229,10 +233,12 @@ pub struct Paint {
     pub placed: Option<Box<Placed>>,
 }
 
-/// Where the painter puts a picture file on an overlay track whose size or position has keys
-/// (FFmpeg rounds both to even pixels at every frame, so a slow move would step): the clip's
-/// picture, cropped (`Paint::crop`) and fitted into the frame as without effects, made `scale`
-/// times larger about the frame's middle, which goes to `pos`, at each frame exactly.
+/// Where the painter puts a picture whose size or position has keys (FFmpeg rounds both to even
+/// pixels at every frame, so a slow move would step): a picture file on an overlay track, and any
+/// clip on V1. The clip's picture, cropped (`Paint::crop`) and fitted into the frame as without
+/// effects (or covering it, `fill`), made `scale` times larger about the frame's middle, which
+/// goes to `pos`, at each frame exactly. Footage without effects is placed from its own pixels
+/// ([`Paint::placed_size`]).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Placed {
     /// The transform's scale and position where they have no keys.
@@ -241,6 +247,36 @@ pub struct Placed {
     /// Their keys, at clip-local times.
     pub scale_keys: Vec<crate::project::Key>,
     pub pos_keys: Vec<crate::project::PosKey>,
+    /// Scale counts from covering the frame (`Transform::fill`); left out when false, so keys of
+    /// pictures placed before stay as they were.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fill: bool,
+}
+
+/// A part of a picture in its pixels: x, y, width, height.
+pub type PixelRect = (u32, u32, u32, u32);
+
+/// Where a V1 clip's transform puts its picture without keys on scale and position: the picture
+/// of display size `src_size` (the source's, or the frame's for a painted picture) cropped,
+/// fitted (or covering), scaled and centred as `Transform::rect` says, all even, over black, the
+/// clip's look applied before; then its opacity over black, or its opacity keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub transform: Transform,
+    pub src_size: (u32, u32),
+    /// Opacity keys at clip-local times (they replace `transform.opacity`).
+    pub opacity: Vec<Key>,
+}
+
+impl Place {
+    /// Whether it moves or cuts the picture (not only its opacity) in a frame of `frame` pixels.
+    pub fn moves(&self, frame: (u32, u32)) -> bool {
+        let t = Transform {
+            opacity: 1.0,
+            ..self.transform
+        };
+        t != Transform::default() || self.src_size != frame
+    }
 }
 
 impl Placed {
@@ -336,6 +372,36 @@ impl Paint {
         .rect(source, canvas)
     }
 
+    /// Footage placed by the painter (`placed`, without effects) is decoded cropped and at this
+    /// size for a canvas of `canvas` pixels, with the crop (in pixels of the source) and the part
+    /// of the source it covers: as large as its largest scale shows it, never larger than the
+    /// source's own pixels, even. `None` for any other paint.
+    pub fn placed_size(&self, canvas: (u32, u32)) -> Option<(PixelRect, (u32, u32))> {
+        let placed = self.placed.as_ref()?;
+        if !self.fx.is_empty() || self.drawing.is_some() {
+            return None;
+        }
+        let input = self.inputs.first().filter(|i| i.picture.still == 0)?;
+        let r = Transform {
+            crop: self.crop,
+            ..Transform::default()
+        }
+        .rect(input.size, canvas)?;
+        let (_, _, cw, ch) = r.crop;
+        let base = Transform {
+            fill: placed.fill,
+            ..Transform::default()
+        }
+        .base((f64::from(cw), f64::from(ch)), canvas);
+        let largest = (placed.scale_keys.iter().map(|k| k.v)).fold(placed.scale, f64::max);
+        let k = (base * largest.abs()).min(1.0);
+        let side = |v: u32| -> u32 {
+            let n = (f64::from(v) * k / 2.0).ceil() as u32 * 2;
+            n.clamp(2, v.max(2))
+        };
+        Some((r.crop, (side(cw), side(ch))))
+    }
+
     /// The files drawing it reads: the pictures and fonts of its drawing (template and
     /// arguments), of its definitions and of the arguments of its effects, the LUTs of its
     /// definitions, and the LUT of a drawn source's look (footage gets its look from the
@@ -420,6 +486,16 @@ impl Paint {
             v["placed"] = json!(p);
             v["look"] = json!(self.look);
             v["crop"] = json!(self.crop);
+            // Footage changes with time (a picture file does not, and keeps its keys).
+            if self.inputs.iter().any(|i| i.picture.still == 0) && self.drawing.is_none() {
+                v["clock"] = json!([self.src_in, self.speed, self.src_len]);
+                if let Some(pc) = &self.pace {
+                    v["pace"] = pc.key();
+                }
+                v["footage"] = (self.inputs.iter())
+                    .map(|i| json!([i.fingerprint, i.src_in, i.speed, i.size, i.picture]))
+                    .collect();
+            }
             v["inputs"] = json!(
                 self.inputs
                     .iter()
@@ -583,16 +659,114 @@ fn footage_of(
 /// position has keys.
 fn placed_of(project: &Project, c: &Clip) -> Option<Box<Placed>> {
     let a = project.assets.get(&c.asset)?;
-    if !a.is_picture() || (c.keys.scale.is_empty() && c.keys.pos.is_empty()) {
+    if !a.is_picture() {
         return None;
     }
+    keyed_place(c)
+}
+
+/// How the painter places clip `c` when its size or position has keys.
+fn keyed_place(c: &Clip) -> Option<Box<Placed>> {
+    if c.keys.scale.is_empty() && c.keys.pos.is_empty() {
+        return None;
+    }
+    Some(painter_place(c))
+}
+
+/// Clip `c`'s size and position for the painter, with keys or without.
+fn painter_place(c: &Clip) -> Box<Placed> {
     let t = c.transform.unwrap_or_default();
-    Some(Box::new(Placed {
+    Box::new(Placed {
         scale: t.scale,
         pos: [t.x, t.y],
         scale_keys: c.keys.scale.clone(),
         pos_keys: c.keys.pos.clone(),
-    }))
+        fill: t.fill,
+    })
+}
+
+/// The paint of a V1 clip of footage without effects whose size or position has keys: its
+/// footage, graded while decoded, for the painter to place.
+fn placed_paint(project: &Project, c: &Clip, a: &crate::project::Asset) -> Box<Paint> {
+    let fps = project.settings.fps;
+    let pace = paced(&c.pace(fps));
+    Box::new(Paint {
+        clip: c.id.clone(),
+        fps,
+        frame: (project.settings.width, project.settings.height),
+        drawing: None,
+        fx: Vec::new(),
+        effects: BTreeMap::new(),
+        src_in: c.src_in,
+        speed: c.speed,
+        pace: pace.clone(),
+        src_len: a.media.duration,
+        clip_frames: c.frames(fps).max(0),
+        inputs: footage_of(project, a, c, &pace),
+        look: c.look.as_deref().cloned(),
+        crop: [0.0; 4],
+        clips: Vec::new(),
+        placed: None,
+    })
+}
+
+/// The picture of a V1 clip and where its transform puts it: its paint (with `Paint::placed`
+/// when its size or position has keys) and the rest of its transform (`Place`), or neither for a
+/// clip without effects, drawing or transform. A transform that changes nothing is none.
+fn v1_picture(project: &Project, c: &Clip) -> (Option<Box<Paint>>, Option<Box<Place>>) {
+    let paint = paint_of(project, c);
+    let s = &project.settings;
+    let frame = (s.width, s.height);
+    let t = c.transform.unwrap_or_default();
+    if t == Transform::default() && !c.keys.animates_picture() {
+        return (paint, None);
+    }
+    let opacity = |t: &Transform| Place {
+        transform: Transform {
+            opacity: t.opacity,
+            ..Transform::default()
+        },
+        src_size: frame,
+        opacity: c.keys.opacity.clone(),
+    };
+    let only_opacity =
+        |p: Place| (p.transform.opacity < 1.0 || !p.opacity.is_empty()).then(|| Box::new(p));
+    // What covers the frame is the clip's picture, not the frame its effects are drawn in, which
+    // is all there is to place after them: the painter knows where the picture lies in it.
+    let covers = t.fill && !c.fx.is_empty();
+    if let Some(placed) = keyed_place(c).or_else(|| covers.then(|| painter_place(c))) {
+        let a = &project.assets[&c.asset];
+        let mut p = match paint {
+            Some(p) => p,
+            None if a.is_picture() => still_paint(project, c, a),
+            None => placed_paint(project, c, a),
+        };
+        p.crop = t.crop;
+        p.placed = Some(placed);
+        return (Some(p), only_opacity(opacity(&t)));
+    }
+    let place = match &paint {
+        // Effects come after the crop and before the rest; a drawing without them keeps its crop
+        // in the frame it is drawn at.
+        Some(p) => Place {
+            transform: Transform {
+                crop: if p.fx.is_empty() { t.crop } else { [0.0; 4] },
+                ..t
+            },
+            src_size: frame,
+            opacity: c.keys.opacity.clone(),
+        },
+        None => Place {
+            transform: t,
+            src_size: project.source_size(c).unwrap_or(frame),
+            opacity: c.keys.opacity.clone(),
+        },
+    };
+    let place = match place.moves(frame) {
+        true => Some(Box::new(place)),
+        false => only_opacity(place),
+    };
+    (paint, place)
 }
 
 /// The paint of a clip of a picture file without effects: its picture, graded, for the painter
@@ -749,8 +923,9 @@ fn shown_of(project: &Project, c: &Clip, depth: usize) -> Vec<PaintClip> {
 }
 
 /// The picture of clip `c` as it looks alone at the frame's size, for an effect that shows it: its
-/// footage or drawing, look and crop (`v1`: none, a V1 clip of a transition), its effects and the
-/// clips they show. `None` for a clip without a picture.
+/// footage or drawing, look and crop, its effects and the clips they show. A V1 clip of a
+/// transition (`v1`) is shown as the film shows it: placed by its transform when it has one
+/// (`Paint::placed`), so the transition does not move it. `None` for a clip without a picture.
 fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Box<Paint>> {
     let a = project.assets.get(&c.asset)?;
     if !(a.is_drawn() || a.media.video.is_some()) {
@@ -765,9 +940,12 @@ fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Bo
     );
     let pace = paced(&c.pace(fps));
     let inputs = footage_of(project, a, c, &pace);
-    let crop = match (v1, c.transform.as_ref()) {
-        (false, Some(t)) => t.crop,
-        _ => [0.0; 4],
+    let crop = c.transform.map_or([0.0; 4], |t| t.crop);
+    let placed = match (v1, c.transform) {
+        (true, Some(t)) if t != Transform::default() || c.keys.animates_picture() => {
+            Some(painter_place(c))
+        }
+        _ => None,
     };
     Some(Box::new(Paint {
         clip: c.id.clone(),
@@ -785,7 +963,7 @@ fn shown_paint(project: &Project, c: &Clip, v1: bool, depth: usize) -> Option<Bo
         look: c.look.as_deref().cloned(),
         crop,
         clips: shown_of(project, c, depth),
-        placed: None,
+        placed,
     }))
 }
 
@@ -1091,9 +1269,20 @@ pub fn still_step(project: &Project, a: &crate::project::Asset) -> u8 {
         let t = c.transform.unwrap_or_default();
         let [l, top, r, b] = t.crop;
         let part = (1.0 - l - r).min(1.0 - top - b).max(0.01);
-        let scale = (c.keys.scale.iter().map(|k| k.v))
+        let mut scale = (c.keys.scale.iter().map(|k| k.v))
             .fold(t.scale, f64::max)
             .abs();
+        // Covering the frame is a zoom of its own: by how much more than fitting.
+        if let (true, Some(v)) = (t.fill, a.media.video.as_ref()) {
+            let part = (
+                f64::from(v.display_width) * (1.0 - l - r),
+                f64::from(v.display_height) * (1.0 - top - b),
+            );
+            let frame = (project.settings.width, project.settings.height);
+            if part.0 > 0.0 && part.1 > 0.0 {
+                scale *= t.base(part, frame) / Transform::default().base(part, frame);
+            }
+        }
         let n = if !c.fx.is_empty() || moved_by_effect(project, &c.id) {
             2.0 * scale.max(1.0) / part
         } else {
@@ -1740,12 +1929,14 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             .as_ref()
             .map(|id| project.clips[id].keys.volume.clone())
             .unwrap_or_default();
-        let paint = clip
-            .as_ref()
-            .and_then(|id| paint_of(project, &project.clips[id]));
+        let (paint, place) = match &clip {
+            Some(id) => v1_picture(project, &project.clips[id]),
+            None => (None, None),
+        };
+        // A paint that grades the picture itself (effects, a placed picture) leaves none here.
         let look = clip
             .as_ref()
-            .filter(|_| paint.as_ref().is_none_or(|p| p.fx.is_empty()))
+            .filter(|_| (paint.as_ref()).is_none_or(|p| p.fx.is_empty() && p.look.is_none()))
             .and_then(|id| project.clips[id].look.as_deref().cloned());
         segments.push(Segment {
             timeline_start: a,
@@ -1771,6 +1962,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             look,
             clip_frame: head,
             paint,
+            place,
             overlap,
         });
     }

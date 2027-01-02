@@ -310,7 +310,7 @@ fn only_projects_with_drawings_or_effects_are_version_2() {
     q.assets.remove("d9");
     assert_eq!((q.to_json(), q.content_id()), (plain, id));
 
-    // Version 2 is read; a newer one than this build's (6: colour wheels and curves) is refused as
+    // Version 2 is read; a newer one than this build's (6: wheels, curves, a transform on V1) is refused as
     // before.
     assert_eq!(PROJECT_VERSION, 6);
     let v2 = film().to_json();
@@ -958,6 +958,7 @@ fn a_cropped_clip_with_an_effect_lands_where_it_would_without() {
         y: 0.4,
         opacity: 1.0,
         crop: [0.1, 0.05, 0.0, 0.15],
+        fill: false,
     });
     p.clips.insert("old".into(), c);
     p.overlay_track_mut("V4").items.push(Item::Placed {
