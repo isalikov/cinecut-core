@@ -17,9 +17,8 @@ jobs:
         # Each has another FFmpeg: 6.1 on Ubuntu 24.04 (named, because `ubuntu-latest` moves on),
         # the newest Ubuntu's, and Homebrew's current one.
         os: [ubuntu-24.04, ubuntu-latest, macos-26]
-    # GitHub often has no Apple-silicon machine and cancels the job after 15 minutes: that alone
-    # must not fail a commit. `homebrew-ffmpeg` covers its FFmpeg.
-    continue-on-error: ${{ matrix.os == 'macos-26' }}
+    # GitHub often has no Apple-silicon machine and cancels the job after 15 minutes without a step:
+    # ci-retry.yml starts it again then.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

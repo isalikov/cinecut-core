@@ -1,0 +1,26 @@
+name: CI retry
+
+# GitHub often has no Apple-silicon machine and cancels the macOS job of CI before its first step.
+# This starts such jobs again until they have run; jobs that ran and failed stay red.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: start jobs again that got no machine
+    # Only after the first attempt: the script waits for the ones it starts itself.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci_retry.sh "$RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
