@@ -2,6 +2,12 @@
 
 What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
 
+## Unreleased (0.11.1)
+
+### Fixed
+
+- With FFmpeg 6.1 a drawing (`draw()`) without effects on the main track came out in wrong colours when it had a grade or a LUT: the grade was mostly undone. FFmpeg 8.0 and 9.1 showed the right colours; releases between were not tried. Older versions of Cinecut Core have it too. Exports made before are told `stale` (D78).
+
 ## 0.11.0 — finals that reuse parts, bars, exact moves
 
 ### New

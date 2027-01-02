@@ -1518,7 +1518,13 @@ pub(crate) fn segment_chain(
         Some(p) => (p.cut_and_scale(""), (p.visible.2, p.visible.3), p.pad()),
         None => (String::new(), size, String::new()),
     };
-    let black = match segment_alpha(seg) {
+    // Laid over black in RGB, so the look stays in RGB (`render::LOOK_TO_YUV`).
+    let alpha = segment_alpha(seg);
+    let look = match alpha {
+        true => look.strip_suffix(render::LOOK_TO_YUV).unwrap_or(look),
+        false => look,
+    };
+    let black = match alpha {
         true => format!(
             "format=rgba[pb{k}];color=c=black:s={w}x{h}:r={fps},format=rgba[pk{k}];[pk{k}][pb{k}]overlay=format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,"
         ),

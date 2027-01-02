@@ -968,15 +968,12 @@ effect soft() { picture | blur(1) }
         for n in [0, 1, 7, 15, 22, 29] {
             let (a, b) = (&all[k * 30 + n], &all[(kinds.len() + k) * 30 + n]);
             let (big, mean) = diff(a, b);
-            // The mean is the noise of two encodes (FFmpeg 6.1: 0.37 at a cut to a small picture,
-            // in the black around it).
             assert!(
-                big <= 40 && mean < 0.5,
+                big <= 40 && mean < 0.25,
                 "{src}{before} frame {n}: V1 and V2 differ by {big}, {mean:.3} on average"
             );
         }
-        // The flat colour in the middle of the graded drawing, at its smallest and later: what
-        // differs above is at edges and around it, not its colour.
+        // The flat colour in the middle of the graded drawing: FFmpeg 6.1 changed it on V1 (D78).
         if before.contains("gain") {
             let film = dir.join("v2.mp4");
             for n in [0, 1, 15, 29] {

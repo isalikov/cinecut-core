@@ -191,7 +191,8 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// grid, not one cube of 33³ points (D69).
 /// 10: clips with keys on size or position placed exactly on overlay tracks too (D76); moving
 /// drawings on V1 move on every frame.
-pub const RENDER_VERSION: u32 = 10;
+/// 11: graded drawings on V1 keep their colours with FFmpeg 6.1 (D78).
+pub const RENDER_VERSION: u32 = 11;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -577,6 +578,10 @@ pub fn bake_look(
     Ok(())
 }
 
+/// How a look ends: back to limited-range BT.709 YUV. Only for a YUV picture after it: FFmpeg 6.1
+/// applies the range to RGB too (later releases do not).
+pub(crate) const LOOK_TO_YUV: &str = "scale=out_color_matrix=bt709:out_range=tv,";
+
 /// The filters that apply a baked look, ending with a comma (empty without a look, or for a
 /// look that changes nothing): to 16-bit RGB with the BT.709 matrix, its tables and cubes
 /// ([`look_luts`]), back to limited-range BT.709 YUV. `alpha` keeps an alpha plane through them.
@@ -593,7 +598,7 @@ pub(crate) fn look_filter(
         return Ok(String::new());
     }
     Ok(format!(
-        "scale=in_color_matrix=bt709:in_range=tv,format={},{luts}scale=out_color_matrix=bt709:out_range=tv,",
+        "scale=in_color_matrix=bt709:in_range=tv,format={},{luts}{LOOK_TO_YUV}",
         if alpha { "gbrap16le" } else { "gbrp16le" },
     ))
 }
