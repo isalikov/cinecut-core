@@ -1191,6 +1191,11 @@ dropped (the owner, 2026-12-28: not needed).
   measured, at the usual rates, for bands either way and whole frames; still and moving scenes, strobes and
   lamps switched on unchanged; ranges, parts and proxies as the whole; FFmpeg 6.1 and 9.1.
   Left out: bands slower than 1.5 Hz, screens, conformed slow motion.
+- [x] **P15.2 What agents are told.** Done. Agents given only the texts an MCP client or a reader of SKILL.md
+  gets were asked 25 things a client may want: nothing wrong, but 5 to 6 answers were "the texts do not say"
+  (all things Cinecut cannot do), and `deflicker` was found by luck. Now one topic says what it cannot do, one
+  what an export holds, every function's name and plain words find a topic, and SKILL.md lists every function.
+  Asked again (new agents, 30 questions): every one answered, with SKILL.md and without it.
 
 ---
 

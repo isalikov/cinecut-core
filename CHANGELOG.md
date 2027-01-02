@@ -2,6 +2,13 @@
 
 What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
 
+## Unreleased
+
+### Changed
+
+- What an agent reads says what the program does and does not do: help topics `export` and `limits`, topics found by the name of any function and by plain words (`zoom`, `crop`, `captions`, …), an overview of all functions in SKILL.md, the limits in one place. Topics `watch`, `editing`, `lint` and `follow` gained what only the files of the repository had (proxies, `project()`, undo after a restart, `min_clip`, a label beside someone).
+- `cinecut-core --help` names the mode `colour` of `watch`.
+
 ## 0.12.0 — flicker of artificial light
 
 ### New

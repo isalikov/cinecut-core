@@ -16,11 +16,11 @@ const USAGE: &str = "cinecut-core — agent-native headless video editing engine
 USAGE:
   cinecut-core --version                           the version of this program
   cinecut-core doctor                              check FFmpeg version, encoders, filters, cache
-  cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects, follow)
+  cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects, follow, export, limits)
   cinecut-core init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut-core probe <media>...                    media inventory (footage, sound, pictures)
   cinecut-core scan <media|dir>...                 inventory + shot/black/freeze/audio analysis (cached)
-  cinecut-core watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
+  cinecut-core watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio|colour]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...] [--format jpeg|png]
                                                    --times: up to 8 moments per call (frames); for more, a sheet with --n
   cinecut-core eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
@@ -813,6 +813,16 @@ mod recorded;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_names_every_topic_and_mode() {
+        for t in cinecut_lang::TOPICS {
+            assert!(USAGE.contains(t), "{t}");
+        }
+        for m in ["sheet", "shots", "frames", "audio", "colour"] {
+            assert!(USAGE.contains(m), "{m}");
+        }
+    }
 
     /// Commands, their options and arguments, exit codes and `--version` against the recorded
     /// list of the stable interface (docs/schema/contract.txt).

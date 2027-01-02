@@ -58,43 +58,64 @@ pub fn parse_time(text: &str, fps: cinecut_model::Rate) -> Result<cinecut_model:
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut-core spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
-a = load("a.mp4"|"b.jpg")   import, read-only
+a = load("a.mp4"|"b.jpg")   import
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
-c = a | shot(3)   3rd shot (needs watch mode="shots")
+c = a | shot(3)   needs watch mode="shots"
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
-| mute | loudness(-21) | volume(-6db|keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
+| mute | loudness(-21) | volume(-6db|keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) (picture+sound) | speed(2) | freeze(at=3s,dur=1s) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube") | deflicker()
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested V1 clip
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys
 bed = music(song, at=2s, duck=-12db)   on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
-subtitles("x.srt"|from=a)   burned-in cues; export kind=subtitles
+subtitles("x.srt"|from=a)   burned-in cues
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   del("name")
 dur(x) shots(a) beat(bed, 4) bar(bed, 2); t0 = 12.4s persists
-Reassigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c); end(): film's end). Topics: time lint watch annotations audio transitions speech titles subtitles overlays editing color effects (draw, effect) follow."#;
+Reassigning a name updates it. V1 is magnetic: clips butt together, gap() is black+silence, dissolve(d)/dip/wipe/slide overlap by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows c (also end(c); end(): film's end). Topics: time lint watch annotations audio transitions speech titles subtitles overlays editing color follow effects (draw, effect) export limits"#;
 
-/// Progressive documentation topics.
+/// Progressive documentation topics, by their names and by the words agents look for: every
+/// function and operation of the language is one of them (a test holds that).
 pub fn topic(name: &str) -> Option<&'static str> {
-    Some(match name.trim().to_ascii_lowercase().as_str() {
-        "time" | "speed" | "freeze" => TOPIC_TIME,
-        "lint" => TOPIC_LINT,
-        "watch" => TOPIC_WATCH,
-        "annotations" | "annotate" => TOPIC_ANNOTATIONS,
-        "audio" | "music" => TOPIC_AUDIO,
-        "transitions" | "transition" | "dissolve" => TOPIC_TRANSITIONS,
-        "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
-        "titles" | "title" | "text" => TOPIC_TITLES,
-        "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
-        "overlays" | "overlay" | "place" | "transform" | "pip" | "logo" | "watermark" => {
+    let name = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    Some(match name.as_str() {
+        "time" | "speed" | "freeze" | "slow_motion" | "slowmo" | "ramp" | "min" | "max" | "dur" => {
+            TOPIC_TIME
+        }
+        "lint" | "lint_policy" | "errors" => TOPIC_LINT,
+        "watch" | "proxy" | "proxies" | "sheet" | "frames" | "shot" | "shots" => TOPIC_WATCH,
+        "annotations" | "annotate" | "notes" => TOPIC_ANNOTATIONS,
+        "audio" | "music" | "sound" | "loudness" | "volume" | "mute" | "duck" | "ducking"
+        | "beat" | "beats" | "bar" | "bars" | "fade" | "fades" | "fade_in" | "fade_out"
+        | "remove_music" => TOPIC_AUDIO,
+        "transitions" | "transition" | "dissolve" | "crossfade" | "dip" | "wipe" | "slide" => {
+            TOPIC_TRANSITIONS
+        }
+        "speech" | "transcript" | "transcripts" | "phrase" | "search" => TOPIC_SPEECH,
+        "titles" | "title" | "text" | "remove_title" => TOPIC_TITLES,
+        "subtitles" | "subtitle" | "srt" | "captions" | "caption" | "remove_subtitles" => {
+            TOPIC_SUBTITLES
+        }
+        "overlays" | "overlay" | "place" | "transform" | "pip" | "picture_in_picture" | "logo"
+        | "watermark" | "zoom" | "ken_burns" | "crop" | "scale" | "fill" | "vertical" => {
             TOPIC_OVERLAYS
         }
         "editing" | "edit" | "split" | "picture" | "pictures" | "photo" | "photos" | "image"
-        | "still" | "slideshow" => TOPIC_EDITING,
-        "color" | "colour" | "grade" | "lut" | "hdr" => TOPIC_COLOR,
-        "effects" | "effect" | "draw" | "drawing" | "drawings" | "fx" => TOPIC_EFFECTS,
-        "follow" | "track" | "tracking" | "face" | "faces" | "smooth" => TOPIC_FOLLOW,
+        | "still" | "slideshow" | "load" | "trim" | "trim_in" | "trim_out" | "roll" | "slip"
+        | "timeline" | "append" | "insert" | "remove" | "del" | "gap" | "sequence"
+        | "sequences" | "marker" | "markers" | "remove_markers" | "start" | "end" | "project"
+        | "undo" | "redo" | "checkpoint" | "tx" => TOPIC_EDITING,
+        "color" | "colour" | "colors" | "colours" | "grade" | "lut" | "hdr" | "curves"
+        | "deflicker" | "flicker" => TOPIC_COLOR,
+        "effects" | "effect" | "draw" | "drawing" | "drawings" | "fx" | "svg" | "font"
+        | "import" | "packs" | "mask" | "blur" | "split_screen" | "remove_effects" => TOPIC_EFFECTS,
+        "follow" | "track" | "tracking" | "face" | "faces" | "smooth" | "label" => TOPIC_FOLLOW,
+        "export" | "exports" | "render" | "preview" | "mp4" | "codec" | "otio" | "edl"
+        | "fcpxml" | "thumbnail" => TOPIC_EXPORT,
+        "limits" | "limit" | "limitations" | "stabilize" | "reverse" | "chroma_key"
+        | "green_screen" | "keying" | "denoise" | "noise" | "equalizer" | "eq" | "reverb"
+        | "voice_over" | "sync" | "gif" | "h265" | "hevc" | "prores" | "bitrate" => TOPIC_LIMITS,
         _ => return None,
     })
 }
@@ -114,7 +135,28 @@ pub const TOPICS: &[&str] = &[
     "color",
     "effects",
     "follow",
+    "export",
+    "limits",
 ];
+
+const TOPIC_EXPORT: &str = r#"Export: files made from the timeline (export kind=..., out=...; from=, to= render a part of it)
+- final: an MP4 in the project's size and rate (project(size=(1920,1080), fps=30)): H.264, 8-bit SDR BT.709, with stereo AAC. Quality is fixed: there is no choice of codec, bitrate or container. It is checked against the plan (frames, duration, sound) before it gets its name; unchanged parts come from a cache. preview: the same cut at 640 px, fast.
+- eval and inspect q=status say whether the last whole export shows the current edit: fresh, or stale (export again).
+- subtitles (.srt, .vtt): the cues, also those with burn=false. project (.cinecut): the project itself.
+- For another editor: otio (OpenTimelineIO), fcpxml (FCPXML 1.10), edl (CMX3600). They refer to the source files and hold no rendered picture, so what Cinecut computes is not in them: check the cut there, or give the MP4 along.
+  otio: V1, overlay and audio tracks, gaps, dissolves, markers, speed; a clip's grade when it is exactly an ASC CDL. Titles, fades, levels, transforms and effects only as Cinecut's own metadata, which other programs ignore.
+  fcpxml: V1, overlays and audio on lanes, dissolves, markers, speed with ramps and freezes. Not fades, levels, transforms, grades, effects, titles, subtitles.
+  edl: V1 and the sound of A2, cuts, dissolves, one speed a clip; grades that are an ASC CDL. Nothing else.
+  edl and fcpxml write every transition as a dissolve of its length; otio keeps the kind of a dip, wipe or slide and writes one drawn by an effect as a dissolve. otio and edl were read back with OpenTimelineIO, fcpxml with its adapter; none was opened in an editing program, so say so when you hand one over. By what their makers say, Final Cut Pro takes fcpxml, DaVinci Resolve otio, fcpxml and edl, and current Premiere Pro otio.
+- A still of the film: watch target="timeline" mode="frames" times=[...] format="png" gives frames of up to 640 px with a label on them; there is no export of a clean still.
+- What no kind gives (sound alone, GIF, other codecs): topic limits."#;
+
+const TOPIC_LIMITS: &str = r#"What Cinecut does not do. Tell the user instead of imitating it; another program can often make a file that load() then takes.
+- Picture: no keying (chroma key, green screen), stabilizing, noise or grain reduction, playing backwards, new in-between frames for slow motion (frames repeat), grading by hue or brightness alone (a mask limits a grade to a place, topic effects). It does not find faces or things by itself: give follow() a box on one frame.
+- Sound: no noise or hiss removal, equalizer, compressor, reverb, choice of one channel, or sync of a separate recorder (place its sound by hand: mute the clip and music(rec, at=..., volume=0db)). There are volume and its keys, fades, loudness, ducking, and a peak limiter with a loudness target.
+- Making material: it generates no video, pictures, voice-over or music, and downloads nothing. Drawings are the SVG you write. Speech is only recognised where inspect q=doctor shows a transcription backend.
+- Output: video only as SDR H.264 MP4 with stereo AAC. No H.265, ProRes, choice of bitrate, HDR, transparent video, GIF, sound alone or clean still. With a shell, FFmpeg can make those from the exported MP4 (not HDR or transparency); Cinecut does not check such files.
+- Sources: HDR footage is tone-mapped to SDR, and refused where FFmpeg lacks zscale (inspect q=doctor). GIF, animated WebP and CMYK pictures are refused: convert them first."#;
 
 const TOPIC_TIME: &str = r#"Time semantics
 - Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
@@ -126,7 +168,7 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length.
 Speed (fast and slow motion): c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_SPEED otherwise; there is no reverse playback). The factor is an exact ratio (1.25 = 5/4).
-- A clip lasts round(source length / speed * fps) frames, ties to even; timeline frame k shows the source frame nearest to src_in + k*speed/fps (at 0.5x a source at the timeline rate shows each frame twice). trim/phrase still select source time; fades and dissolves are timeline durations; dur(c) is the timeline length.
+- A clip lasts round(source length / speed * fps) frames, ties to even; timeline frame k shows the source frame nearest to src_in + k*speed/fps (at 0.5x a source at the timeline rate shows each frame twice: no frames are made in between). trim/phrase still select source time; fades and dissolves are timeline durations; dur(c) is the timeline length.
 - Sound is time-stretched with its pitch kept (FFmpeg atempo, in steps of 0.5..2) and cut to the exact sample count; works on V1, overlay and A2 clips.
 - A range render that starts inside a sped clip decodes it from its start (a rate-converted one from near the range, through the same graph), so it shows exactly the frames of the full render.
 Speed keys (a ramp: one moment in slow motion): c | speed(keys=[(30.8s, 1), (31s, 0.25), (32s, 0.25), (32.4s, 1)]) changes speed smoothly. Key times are SOURCE times, like trim's (volume and transform keys are clip-local timeline times), so a change stays on its moment when the clip is trimmed, rolled or slipped. Speeds 0.1..10 in steps of 0.001, times increasing, at most 64 keys; the first key's speed holds before it, the last's after it; speed(f) drops the keys.
@@ -194,7 +236,7 @@ Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b
 Functions: min max (of numbers, or of one list) abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) (positions from 0, negative from the end) range(n) range(a, b) (whole numbers a, a+1 … b-1, below zero too: range(-2, 2) is [-2, -1, 0, 1]); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame (text_width of a text with line breaks is its widest line: text_width(join(wrap(…), "\n"), size) is the width of a wrapped text); mix(color, color, k).
 Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces. Loops nest, each with names of its own ({for row in rows}{for x in row}…{end}{end}); inside a loop no other value can be named: write the expression where it is needed.
 SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (the files load() takes as pictures); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
-Not possible: keying (chroma key, green screen), stabilizing. Where a face or a thing is in every frame: topic follow.
+Not possible: keying (chroma key, green screen), stabilizing (the whole list: topic limits). Where a face or a thing is in every frame: topic follow.
 Packs: import("packs/x.cine") reads effect definitions and comments, nothing else; imports do not nest. Paths in a pack (and its SVG files) are relative to the pack, in a script to the project folder.
   # packs/lower.cine
   effect strap(name, role="") {
@@ -241,22 +283,27 @@ face = follow(street, box=(0.44, 0.34, 0.08, 0.12), at=12.3s, from=10s, to=20s)
     picture | pixelate(h * 0.03) | mask("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<ellipse cx="{w * obj.x}" cy="{h * obj.y}" rx="{w * obj.w * grow / 2}" ry="{h * obj.h * grow / 2}" fill="white"/>{else}<rect width="{w}" height="{h}" fill="white"/>{end}</svg>""")
   }
   crossing = street | trim(11s, 19s) | hide(obj=face)
-hides the face, and the whole picture where it has no place. In a 9:16 project, a speaker kept in the middle of wide footage, the picture's edge never shown:
+hides the face, and the whole picture where it has no place. In a 9:16 project, a speaker kept in the middle of wide footage, the picture's edge never shown (s: the footage's shape over the frame's, 16/9 over 9/16; 4/3 footage: 4 / 3 * 16 / 9):
   effect reframe(obj) {
     s = 16 / 9 * 16 / 9
     picture | transform(scale=s, pos=(clamp(0.5 + (0.5 - obj.x) * s, lo=1 - s / 2, hi=s / 2), 0.5))
   }
   upright = talk | trim(2s, 12s) | reframe(obj=speaker | smooth(1s))
-More (a label beside someone): EFFECTS.md."##;
+A label beside someone who moves (not drawn where the follow has no place):
+  effect name_tag(obj, name="") {
+    picture
+    draw("""<svg viewBox="0 0 {w} {h}">{if obj.seen}<text x="{w * (obj.x + obj.w * 0.7)}" y="{h * obj.y}" font-size="{h * 0.045}" font-weight="700" fill="white">{name}</text>{end}</svg>""")
+  }
+  ann = talk | trim(1s, 5s) | name_tag(obj=runner | smooth(0.3s), name="Ann")"##;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_LEVEL BAD_DUCK BAD_SPEED BAD_FREEZE BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS BAD_FOLLOW (a follow missing, of another source, or of a file changed since) RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_LEVEL BAD_DUCK BAD_SPEED BAD_FREEZE BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS BAD_FOLLOW (a follow missing, of another source, or of a file changed since) RENDER_TOO_COMPLEX EMPTY_RENDER BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA (leaves the central 90%) TEXT_TOO_SMALL (font height under 3.5% of the frame's shorter side: 38 px at 1080p, 25 px at 720p) TEXT_MISSING_GLYPHS FONT_CHANGED IMAGE_CHANGED EFFECT_EMPTY FLASHING SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME OFF_FRAME (a V1 clip's transform leaves none of its picture in the frame) ANCHOR_LOST FOLLOW_LOST (frames an effect gets no place of its follow in) TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX UPSCALED (a V1 clip's transform shows a source pixel over more than 1.5 pixels of the frame) GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED DEFLICKERED NO_FLICKER (what deflicker() found in a source, once measured) HEAVY_SOURCE (4K or 10-bit without a proxy) SUBTITLE_UNCHECKED INPUT_HELD (a clip an effect shows ends first: its last frame holds) FOLLOW_CHECK (frames to watch: the place looks less like the boxes given)
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut-core scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript); inspect q=lint names the sound of V1 it could not check.
 Drawings and effects: TEXT_TOO_SMALL and TEXT_OUTSIDE_SAFE_AREA also judge texts in drawings, at about 5 frames a second (at most 39 a clip), placed by the overlay's transform; a text is outside when it leaves the 90% area in more than half of the frames that show it, and its size is the one it shows longest. EFFECT_EMPTY: a drawing that shows nothing, or an effect that shows nothing or only its picture unchanged, in every frame checked (with the box of what lies outside the frame). BAD_EFFECT also: a frame lint checks cannot be drawn though eval's first, middle and last could; strict eval refuses it when the frame is one lint reads for texts (also on every eval), and a frame found only while drawing for flashes stops an export before writing. FLASHING: only in inspect q=lint and before an export, never on eval; more than 3 flashes a second over a tenth of the frame (WCAG 2.3.1), judged over neutral grey: the footage, what lies under an overlay and red flashes are not judged. The same problem of one effect's definition on several clips is one finding, at the first clip, naming the others ("also on 5 more clips: …"). Texts of a clip an effect shows are judged where it shows them ("drawing of clip 'card'"); a transition drawn by an effect is judged as its V1 item (itemN, as BAD_TRANSITION names it), EFFECT_EMPTY when it never shows to.
 SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript verify=true) of the V1 sound under it does not confirm; it names them and what the passes heard; re-checking another range does not clear it, unless the word was at the edge of the checked range. SUBTITLE_UNCHECKED: burned transcript cues with words that no check covers, with the call to make. The line "subtitles: N of M cues compared with speech checks" above the findings says how many were compared. Lint never runs a check itself.
-Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
+Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=["LETTERBOX", ...]); lint_policy(min_clip=0.2s) sets the length below which SHORT_CLIP warns (0.5 s unless set). Both hold for the whole project, not for one clip."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
 target: asset id, clip id, a follow's name, or "timeline" (renders a cached low-res preview of the current state first). A follow shows its source over its range, each frame with its place drawn (green; orange where to check; blue on a box given) or LOST/OUTSIDE written; from/to are source times. A picture (a photo) shows its one frame, upright. A drawing (its clip or asset) is drawn directly, on grey where it is transparent; "effect:NAME" shows a definition alone, 3 s with its defaults, over a neutral picture of grey squares when it uses picture. A clip with effects is shown alone with them, without a render (no timeline scale, position, opacity or fades; on V2..V9 cropped, on grey); its times run from its first frame, captions add the source time.
@@ -266,6 +313,7 @@ n: frames per sheet (1-48, default 12). times=[...]: 1 to 8 moments per call; fo
 size: px of each frame's longer side, not of the whole image: sheet 96-640 (default 400, down to 160 as n grows), frames 96-1280 (default 960), never above the picture (the timeline's preview is 640); audio: image width 320-1600 (default 1200).
 Every frame is labelled with its asset or clip id and exact time (MM:SS.mmm): in a sheet under the frame, in mode frames over its top-left corner (22 px high; at size 320 up to the whole width). The text part repeats the mapping, and a time it prints names that frame again: paste it into trim(), at=, split() or times=[...].
 target="timeline" renders only the frames shown, by the faster route: one preview from the first to the last, or each frame alone when they lie more than 90 frames apart per frame shown; once all of the revision is rendered, that preview serves them. The reply says what was rendered.
+Proxies: inspect q=proxy id=a makes a 720p copy of a 4K or 10-bit source (lint HEAVY_SOURCE), which watch, analysis and previews then read, about 5x faster; exports use the original.
 Narrow down progressively: shots -> sheet of one range -> frames around a cut point."#;
 
 const TOPIC_ANNOTATIONS: &str = r#"Annotations: persistent, timestamped notes about source media, written by the agent after looking at it.
@@ -279,7 +327,11 @@ bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
 - duck=-12db (duck_fade=0.25s): the bed is turned down while V1 is heard — under the words of transcribed clips, otherwise wherever V1 sound is above -45 dBFS — with linear ramps; pauses under two ramps keep it down. Computed at render time (analysis runs if missing). duck=false turns it off. BAD_DUCK: -60..0 dB, ramp 0..5s.
 - c | loudness(-21): the clip (V1, overlay or bed) is brought to -21 LUFS — its whole source range is measured, so ranges and trims keep one gain; the gain replaces volume(db), volume keys keep their shape around it, and it never lifts the peak over -1 dBFS. Typical: speech -21..-23, ambience -28..-30, music beds via duck=. BAD_LEVEL: -60..-5. loudness(false) removes it.
 - beat(x, n): the n-th beat (from 1) of an asset in source time, or of a placed clip (a bed, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis (inspect q=asset id=song analyze=true lists tempo and beats). Cut on the beat: c = a | trim(0, beat(bed, 9) - 1s), marker(beat(bed, 17), "drop").
-- bar(x, n): the n-th downbeat (the first beat of a bar, from 1) in the same way, counting bars that start inside the clip; beats before the first bar (a pick-up) are not one. The metre (3 or 4 beats a bar) and the downbeats are read from the beats: an onset in the low band, the level of the bass and a change of the spectrum from bar to bar, not loudness (a snare on 2 and 4 is often louder than the kick). None when they are not clear; inspect q=asset shows them with how sure they are. An analysis made before 0.11.0 has none until analyze=true is run again.
+- bar(x, n): the n-th downbeat (the first beat of a bar, from 1) in the same way, counting bars that start inside the clip; beats before the first bar (a pick-up) are not one. The metre (3 or 4 beats a bar) and the downbeats are read from the beats: an onset in the low band, the level of the bass and a change of the spectrum from bar to bar, not loudness (a snare on 2 and 4 is often louder than the kick). None when they are not clear; inspect q=asset shows them with how sure they are. An analysis made before 0.11.0 has none until analyze=true is run again. To cut V1 on the bars, place the bed first and measure each clip from the cut so far, so that rounding to frames does not add up:
+  bed = music(song, at=0s)
+  timeline(a | trim(0s, bar(bed, 2)))
+  append(b | trim(0s, dur=bar(bed, 3) - dur()))
+  append(c | trim(0s, dur=bar(bed, 4) - dur()))
 - track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
 - at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.
@@ -370,6 +422,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 - at: timeline time, rounded to a frame; the item lasts the clip's frame count. Positioned, not magnetic: V1 edits never move it.
 - transform(scale=, pos=, opacity=, crop=, fill=) sets the picture, here and on V1: crop=(left, top, right, bottom) cuts fractions of the source first; the rest is fitted into the frame keeping its aspect ratio, times scale (1 = fitted; with fill=true 1 = covering the frame, the edges cut); pos=(x, y) is its centre as fractions of the frame (default (0.5, 0.5)); opacity 0..1. Without keys on them, sizes and positions round to even pixels per render, so previews and exports match; with keys each frame is placed exactly, so a slow move has no steps. Unspecified values keep the clip's current ones; transform() with no arguments removes it.
 - On V1 the picture lies over black: transform(scale=1.3, pos=(0.5, 0.45)) is a punch-in, transform(scale=[(0s, 1), (4s, 1.2)]) a push-in. It comes after the clip's look, crop and effects and before its fades and transitions (a dissolve blends both placed pictures); places from follow() stay on the picture. To place point (x, y) of the picture in the middle: pos=(0.5 + (0.5 - x) * s, 0.5 + (0.5 - y) * s) for scale s when the picture has the frame's shape.
+- A vertical film from wide footage: project(size=(1080,1920)), then transform(fill=true, pos=(x, 0.5)) on each clip (x above 0.5 shows more of its left); to keep someone who moves in the middle: topic follow.
 - Keyframes: scale=, pos=, opacity= also take a list of (time, value) pairs, e.g. transform(scale=[(0s, 0.2), (1s, 0.6)], pos=[(0s, (0.25, 0.5)), (1s, (0.75, 0.5))], opacity=[(0s, 0), (0.5s, 1)]): times from the clip's start, linear between keys unless eased (per key: (1s, 0.6, "ease"), or transform(..., ease="ease_out")), held outside; a plain value drops that property's keys. BAD_KEYS for times that do not increase from 0, values out of range, or not finite; OVERLAY_OUTSIDE_FRAME is checked at every key time.
 - fade_in/fade_out on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
 - Sound: the clip's source audio is mixed like V1 audio (volume/fades apply); | mute silences it.
@@ -380,7 +433,7 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 const TOPIC_EDITING: &str = r#"Editing operations
 split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change, also inside a ramp or a freeze (c_a keeps its share of the hold; a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
-Pictures: photo = load("IMG_0042.heic") (png jpg jpeg heic heif avif webp tif tiff) is a picture: no length and no sound of its own, shown upright as the camera held it; photo | trim(0s, 3s) is a clip of any length (5 s untrimmed), used like any other on V1 and V2..V9, with transitions, grade, lut, fades and effects (a slideshow: timeline(p1, dissolve(0.5s), p2, ...), then music(song | trim(0s, dur()), at=0s); a slow zoom: transform(scale=[(0s, 1), (4s, 1.2)]); no bars: transform(fill=true)). speed(), freeze() and slip() are errors (it does not move); split, trim_in/trim_out and roll work. watch shows its one frame; a transparent picture is transparent on V2..V9 and over black on V1. Refused with the reason: GIF, animated WebP, CMYK or CIELab files, over 200 MP, damaged files; convert one to PNG or JPEG first (a moving one to a video). A still of a video is freeze(), topic time.
+Pictures: photo = load("IMG_0042.heic") (png jpg jpeg heic heif avif webp tif tiff) is a picture: no length and no sound of its own, shown upright as the camera held it; photo | trim(0s, 3s) is a clip of any length (5 s untrimmed), used like any other on V1 and V2..V9, with transitions, grade, lut, fades and effects (a slideshow: timeline(p1, dissolve(0.5s), p2, ...), then music(song | trim(0s, dur()), at=0s); a slow zoom: transform(scale=[(0s, 1), (4s, 1.2)]); no bars: transform(fill=true)). speed(), freeze() and slip() are errors (it does not move); split, trim_in/trim_out and roll work. watch shows its one frame; a transparent picture is transparent on V2..V9 and over black on V1. Refused with the reason: GIF, animated WebP, CMYK or CIELab files, over 200 MP, damaged files; convert one to PNG or JPEG first (a moving one to a video). A still of a video is freeze(), topic time. image("logo.png") is not a clip but a value for a drawing (topic effects).
 Anchors: place/music/title at=start(c)+0.3s or end(c)-1s follows V1 clip c through every V1 edit (ANCHOR_LOST if c leaves V1); end() is the end of V1, so at=end()-2s stays 2 s before the film's end. dur= of a drawing (draw(), an effect clip) follows them too (topic effects). Anywhere else they are times fixed when computed (marker(end(), "x") stays). Whole-edit scripts: eval(file="edit.cine", replace=true) rebuilds from the script each time (assets and annotations kept).
 Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):
 c = c | trim_in(+0.5s)   start 0.5 s later (negative: earlier); V1 is magnetic, so everything after it moves (ripple). Keyframes stay with the material.
@@ -394,6 +447,7 @@ marker(12s, "drop")      add one (the same time and label once); several may sha
 marker("drop")           its time, usable anywhere a time is: music(song, at=marker("drop")), place(c, at=marker("beat", n=3)); n= picks among markers with that label (required when there are several)
 remove_markers("beat")   remove those with the label; remove_markers() removes all
 BAD_MARKER (empty label, negative time), MARKER_PAST_END (info).
+Project: project("Name", fps=30, size=(1920,1080), sample_rate=48000, loudness=-14) sets the film's name, rate, size, sound and loudness target; only what is given changes. tx undo, redo, checkpoint and rollback cover every edit, and with a project file (--project, or tx save) they survive a restart of the server; rolling back never deletes exported files.
 remove(c|N) takes a clip off V1 and the overlay tracks (the clip stays; del("c") deletes it); insert(item, at=N|before=c|after=c); append(...); timeline(...) replaces V1.
 Names a clip or value cannot have: annotate append beat del dip dissolve dur end fade fade_in fade_out false gap grade insert lint_policy load loudness lut marker music mute phrase place project remove remove_markers remove_music remove_subtitles remove_title roll sequence shot shots slide slip speed split start subtitles timeline title transform trim trim_in trim_out true volume wipe."#;
 

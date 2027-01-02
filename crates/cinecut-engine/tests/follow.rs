@@ -871,11 +871,9 @@ fn definition(head: &str) -> String {
     let start = doc.find(head).unwrap();
     let end = start + doc[start..].find("\n}\n").unwrap() + 2;
     let d = doc[start..end].to_string();
-    if head != "effect name_tag(" {
-        let topic = cinecut_lang::topic("follow").unwrap();
-        let indented: String = d.lines().map(|l| format!("  {l}\n")).collect();
-        assert!(topic.contains(&indented), "the topic differs:\n{d}");
-    }
+    let topic = cinecut_lang::topic("follow").unwrap();
+    let indented: String = d.lines().map(|l| format!("  {l}\n")).collect();
+    assert!(topic.contains(&indented), "the topic differs:\n{d}");
     if head == "effect hide(obj" {
         let skill = include_str!("../../../SKILL.md").replace("\r\n", "\n");
         assert!(skill.contains(&d), "SKILL.md differs:\n{d}");

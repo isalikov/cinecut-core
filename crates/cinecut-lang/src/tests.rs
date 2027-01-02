@@ -554,6 +554,40 @@ fn spec_is_compact() {
     }
 }
 
+/// An agent learns what there is from SKILL.md and the topics: nothing may be missing there.
+#[test]
+fn every_function_is_in_the_skill_and_has_a_topic() {
+    let skill = include_str!("../../../SKILL.md");
+    let words = |t: &str| -> std::collections::BTreeSet<String> {
+        t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map(str::to_string)
+            .collect()
+    };
+    // The overview names functions as code: prose ("start", "end") does not count.
+    let code: String = skill
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let named = words(&code);
+    for f in crate::eval::FUNCTIONS.iter().chain(crate::eval::PIPE_OPS) {
+        assert!(named.contains(*f), "SKILL.md does not name {f}");
+        let t = topic(f).unwrap_or_else(|| panic!("no topic is found by '{f}'"));
+        assert!(
+            words(t).contains(*f),
+            "the topic found by '{f}' does not name it"
+        );
+    }
+    for t in TOPICS {
+        assert!(named.contains(*t), "SKILL.md does not name the topic {t}");
+        assert!(words(SPEC).contains(*t), "SPEC does not name the topic {t}");
+    }
+    for w in ["Green screen", "ken-burns", "zoom", "captions", "gif"] {
+        assert!(topic(w).is_some(), "{w}");
+    }
+}
+
 #[test]
 fn parse_time_arguments() {
     let fps = Rate::fps(25);

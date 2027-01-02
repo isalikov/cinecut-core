@@ -85,7 +85,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
 - ✅ Profiling (`benchmarks/profile.py`, docs/VERIFICATION.md) and native bindings evaluated: not worth it, a start of FFmpeg is about 50 ms per run against seconds of decoding (D75); detection and the probes of a script's loads run side by side
 - ✅ One-command install (`install.sh`: FFmpeg, the release binary or a source build, MCP server + skill for Claude Code and Codex)
-- ✅ Release binaries on tags (macOS arm64/x86_64, Linux x86_64/aarch64 musl, Windows x86_64) with SHA256SUMS
+- ✅ Release binaries on tags (macOS arm64, Linux x86_64/aarch64 musl, Windows x86_64) with SHA256SUMS
 - ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs
 - ✅ Undo history and checkpoints persist next to the project file (size-capped sidecar)
 - ✅ Progress of long calls with the name of the stage (MCP `notifications/progress`, a line of the CLI on a terminal)

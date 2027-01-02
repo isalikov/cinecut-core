@@ -27,7 +27,7 @@ The end of a session (D63). When stdin ends, the calls already received still ru
 
 Progress (D64). A `tools/call` whose `params._meta` holds a `progressToken` (a string or an integer) gets `notifications/progress` while it runs, in both protocol eras: `{"progressToken": ..., "progress": 0.42, "total": 1, "message": "picture (part 2 of 3)"}`. `progress` is the share of the whole call, each greater than the last, at most four a second; the last, 1 (its `message` may be empty), comes just before the response of a call that succeeded, after the output was verified, and none comes after the response or a cancel. Exports, previews, `inspect q=proxy`, analysis (`inspect ... analyze=true`, the analysis behind a `watch`), transcription and the copies of pictures a `watch` needs report it; stages are named (`preparing pictures`, `checking flashes`, `rendering`, `painting`, `picture`, `sound`, `joining`, `verifying`, `measuring the mix`, `measuring loudness`, `making the proxy`, `analyzing the picture`, `analyzing the sound`, `extracting speech`, `transcribing`). A call without a token costs nothing more, and the output is the same byte for byte.
 
-## Tools (1,487 o200k tokens in total)
+## Tools (1,488 o200k tokens in total)
 
 ### eval `{code | file, replace?=false, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically: `code`, or the `.cine` script `file` (inside the allowed roots; up to 4 MB) so a long script is not sent with every call. `replace=true` runs it on the project with its edit cleared (assets and annotations kept), so a script that builds the whole edit can be re-run after every change with nothing stale left over. Reply:

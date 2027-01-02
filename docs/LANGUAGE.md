@@ -37,7 +37,7 @@ Arithmetic: `+ -` on times; `*` `/` between a time and a number; `time / time` g
 - a time/number/string — a named value that persists in the project;
 - a follow (from `follow()`) — where a face or a thing is in each frame of footage, for effects; see [Following a face or a thing](#following-a-face-or-a-thing).
 
-Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; the error offers a free name (`use another, such as place_1`) and lists them all, as `spec topic=editing` does (one line generated from the functions and operations, so it cannot fall behind). Names that came later (`draw`, `image`, `font`, `import`, `min`, `max`, `remove_effects`, `freeze`) may still be assigned, so older scripts keep working. Assets, clips, annotations and values share one namespace; effects have names of their own.
+Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; the error offers a free name (`use another, such as place_1`) and lists them all, as `spec topic=editing` does (one line generated from the functions and operations, so it cannot fall behind). Names that came later (`draw`, `image`, `font`, `import`, `min`, `max`, `remove_effects`, `freeze`, `follow`, `smooth`, `bar`, `deflicker`) may still be assigned, so older scripts keep working. Assets, clips, annotations and values share one namespace; effects have names of their own.
 
 ## Functions (statements)
 
