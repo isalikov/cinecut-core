@@ -171,9 +171,10 @@ pub fn make_proxy(
         )
         .and_then(|(_, fin)| process::check(&fin, "proxy"))
     };
+    let mut fast = args.clone();
+    args.splice(reader..reader, crate::decode::threads());
     let run = match hwaccel {
         Some(hw) => {
-            let mut fast = args.clone();
             fast.splice(reader..reader, ["-hwaccel".into(), hw.into()]);
             match attempt(&fast) {
                 Err(e) if !matches!(e, MediaError::Cancelled) => {

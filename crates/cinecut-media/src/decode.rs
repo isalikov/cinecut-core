@@ -500,6 +500,19 @@ pub fn analyze_video(
     )
 }
 
+/// Input options that decode one source from end to end in software with fewer threads than FFmpeg
+/// takes by itself (one a core and one more): half the cores, at least six. Every thread holds
+/// frames of its own; measured with 4K60 H.264 and 10-bit HEVC on ten cores (D77), six are as fast
+/// within about 6 % and need 20 to 30 % less memory. The frames are the same for any number.
+pub(crate) fn threads() -> [OsString; 2] {
+    let cores = std::thread::available_parallelism().map_or(6, usize::from);
+    ["-threads".into(), threads_of(cores).to_string().into()]
+}
+
+fn threads_of(cores: usize) -> usize {
+    (cores / 2).max(6).min(cores.max(1))
+}
+
 fn analyze_video_once(
     backend: &Backend,
     path: &Path,
@@ -513,6 +526,8 @@ fn analyze_video_once(
     if let Some(hw) = hwaccel {
         args.push("-hwaccel".into());
         args.push(hw.into());
+    } else {
+        args.extend(threads());
     }
     let read = entry::whole(entries, &[Stream::Video]);
     args.extend(read.args);
@@ -631,6 +646,12 @@ pub fn analyze_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_source_is_decoded_by_half_the_cores_but_six_at_least() {
+        let of: Vec<usize> = [0, 1, 4, 6, 8, 10, 16, 24].map(threads_of).to_vec();
+        assert_eq!(of, [1, 1, 4, 6, 6, 6, 8, 12]);
+    }
 
     #[test]
     fn dense_picks_select_in_order() {

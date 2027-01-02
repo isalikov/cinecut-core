@@ -7,6 +7,7 @@ What changes from release to release, for people and applications that use Cinec
 ### Changed
 
 - Clips on V2..V9 with keys on `scale` or `pos` are placed exactly on every frame, as on V1; they were rounded to even pixels, so slow moves went in steps. Films with such moves change slightly and take longer there (about 60 ms of CPU per 1080p frame); every export made before is told `stale` (D76).
+- Analysis, proxies and `follow()` decode footage with fewer threads: 20 to 30 % less memory with 4K on ten cores, about 6 % slower, the same frames (D77).
 
 ### Fixed
 

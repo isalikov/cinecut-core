@@ -74,6 +74,8 @@ pub fn frames(
         .collect();
     if let Some(hw) = src.hwaccel {
         args.extend(["-hwaccel".into(), hw.into()]);
+    } else {
+        args.extend(crate::decode::threads());
     }
     args.extend(["-protocol_whitelist".into(), "file".into()]);
     args.extend(read.args);

@@ -671,3 +671,19 @@ Tested: seven kinds of clips (10-bit, turned with `fill`, cropped and graded, wi
 FFmpeg's way for moving overlays is removed with its workarounds (filters run early because `geq` and `lut` kept the first frame's size, blending in 4:2:0).
 
 Found on the way, in 0.10.0: a drawing on V1 with keys was copied from the frame before when its layers had not changed, though its place had, and its crop was left out.
+
+## D77. Decoding threads, and when footage is turned
+
+FFmpeg decodes with one thread a core and one more, each holding frames of its own. Measured on ten cores (six of them fast) with five seconds of generated 4K60 footage, the computer in ordinary use, wall time and peak memory:
+
+| Decode | automatic | 6 | 4 | 3 |
+|---|---|---|---|---|
+| analysis, H.264 | 1.30 s, 411 MB | 1.38 s, 296 MB | 1.59 s, 275 MB | 1.81 s, 224 MB |
+| analysis, 10-bit HEVC | 1.63 s, 613 MB | 1.72 s, 423 MB | 2.18 s, 362 MB | 2.57 s, 322 MB |
+| proxy, H.264 | 1.50 s, 570 MB | 1.55 s, 457 MB | 1.74 s, 425 MB | 2.29 s, 387 MB |
+| 16 cuts of a render, H.264 | 7.9 s, 2.8 GB | 7.1 s, 2.4 GB | 7.5 s, 2.3 GB | 8.7 s, 2.2 GB |
+| 16 cuts of a render, 10-bit HEVC | 13.4 s, 3.1 GB | 15.5 s, 2.5 GB | 18.5 s, 2.7 GB | 23.4 s, 3.0 GB |
+
+The decoded frames had the same hash for every number of threads. So what reads one source from end to end in software (analysis, proxies, `follow()`, which reads as analysis does) uses half the cores, at least six, never more than there are (`decode::threads`). Renders keep FFmpeg's number: HEVC would lose 16 %, and their memory is bounded by the size of their runs.
+
+**The turn stays before the scaling.** FFmpeg turns upright footage (phones) at its full size, then it is scaled. Scaling first and turning the small picture took 20 to 30 % less CPU (about 9 ms per 4K frame), but other pixels: 0.16 to 0.6 levels on average, up to 49 at edges. Every film, preview, analysis and cached picture of upright footage would change for a gain of a few seconds a minute of footage, so it is not done.

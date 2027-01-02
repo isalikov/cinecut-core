@@ -1125,7 +1125,8 @@ dropped (the owner, 2026-12-28: not needed).
   - [x] Frames read for `watch` were 1 to 3 levels of 255 too dark on every FFmpeg version (films are
     exact). Done: `decode.rs` converts with `accurate_rnd+full_chroma_int`; measured on known colours,
     off by up to 8 levels before, by rounding only now, for some 10 to 40 % more CPU of the decode. New keys of kept frames.
-- [ ] **P14.7 FFmpeg's threads and the turn of 4K footage.** Found while following objects (D67).
+- [x] **P14.7 FFmpeg's threads and the turn of 4K footage.** Done (D77): proxies, analysis and
+  follows decode with half the cores, at least six threads; renders and the turn stay. Found while following objects (D67).
   It concerns every decode of 4K footage (proxies, analysis, renders, follows), so it is an item of
   its own.
   - Memory. FFmpeg decoding a minute of 4K at 60 fps for a follow (read at 640 px) took about
