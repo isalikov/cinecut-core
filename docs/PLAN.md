@@ -1183,6 +1183,15 @@ dropped (the owner, 2026-12-28: not needed).
   raise `RENDER_VERSION`, say so in the changelog. Accept: marks within 0.05 px of a smooth move; the same
   picture as on V1; ranges and parts give the whole's frames; clips without such keys keep their arguments.
 
+### P15 — After the plan (opened 2027-01-02)
+
+- [x] **P15.1 Flicker of artificial light.** Done (D79). Asked for by the owner: much footage pulses or has
+  rolling bands from lamps on mains power. `c | deflicker()`; nothing suggests it. Accepted on made footage
+  (the owner gives none): what is left is at least 6 to 8 times smaller in every test and 10 to 20 times as
+  measured, at the usual rates, for bands either way and whole frames; still and moving scenes, strobes and
+  lamps switched on unchanged; ranges, parts and proxies as the whole; FFmpeg 6.1 and 9.1.
+  Left out: bands slower than 1.5 Hz, screens, conformed slow motion.
+
 ---
 
 ## 3. Definition of done (every item)

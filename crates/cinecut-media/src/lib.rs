@@ -3,7 +3,7 @@
 //! Cinecut owns timeline semantics, validation and render planning (`cinecut-model`); this
 //! crate only executes: probing (`probe`), where reading starts in sources FFmpeg does not seek
 //! exactly (`entry`), frame and sample decoding for perception (`decode`), the frames following
-//! an object reads (`follow`),
+//! an object reads (`follow`), the flicker of artificial light (`flicker`),
 //! compiling/executing/verifying render plans (`render`), pictures painted before
 //! a render (`painted`: drawn sources and effects, through painters the engine provides), the
 //! sound of clips with speed keys or freezes (`stretched`), and optional speech transcription
@@ -15,6 +15,7 @@ pub mod config;
 pub mod decode;
 pub mod entry;
 pub mod error;
+pub mod flicker;
 pub mod follow;
 pub mod fonts;
 mod lock;

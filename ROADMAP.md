@@ -91,6 +91,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Progress of long calls with the name of the stage (MCP `notifications/progress`, a line of the CLI on a terminal)
 - ✅ The server ends with its client: what it started (FFmpeg, whisper.cpp, temporary files) ends with it, also when it is killed (on Unix)
 - ✅ More kinds of files: `.dv`, `.qt`, `.caf`, `.oga`, `.wma`, each measured
+- ✅ Flicker of artificial light taken out of footage: `deflicker()` (D79)
 - ⬜ Stable API and project schema
 
 ## Ideas (no promise)

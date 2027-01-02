@@ -51,6 +51,11 @@ unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+# Its algorithms go over every pixel: tests and debug builds are several times faster so, with the
+# checks of a debug build kept.
+[profile.dev.package.cinecut-perception]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

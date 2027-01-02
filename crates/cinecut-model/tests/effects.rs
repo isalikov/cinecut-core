@@ -310,25 +310,25 @@ fn only_projects_with_drawings_or_effects_are_version_2() {
     q.assets.remove("d9");
     assert_eq!((q.to_json(), q.content_id()), (plain, id));
 
-    // Version 2 is read; a newer one than this build's (6: wheels, curves, a transform on V1) is refused as
+    // Version 2 is read; a newer one than this build's (7: a clip deflickered) is refused as
     // before.
-    assert_eq!(PROJECT_VERSION, 6);
+    assert_eq!(PROJECT_VERSION, 7);
     let v2 = film().to_json();
     assert_eq!(Project::from_json(&v2).unwrap().version, 2);
-    let v7 = v2.replace("\"version\": 2,", "\"version\": 7,");
+    let v8 = v2.replace("\"version\": 2,", "\"version\": 8,");
     assert_eq!(
-        Project::from_json(&v7).unwrap_err(),
-        "project format version 7 is newer than this build supports (6)"
+        Project::from_json(&v8).unwrap_err(),
+        "project format version 8 is newer than this build supports (7)"
     );
     // Also when it holds something this build has no name for; in a version it reads, that is
     // an invalid file.
     let kind = "\"type\": \"text\"";
-    assert!(v7.contains(kind));
+    assert!(v8.contains(kind));
     let unknown =
         |v: &str| Project::from_json(&v.replace(kind, "\"type\": \"smell\"")).unwrap_err();
     assert_eq!(
-        unknown(&v7),
-        "project format version 7 is newer than this build supports (6)"
+        unknown(&v8),
+        "project format version 8 is newer than this build supports (7)"
     );
     assert!(unknown(&v2).starts_with("invalid project file: unknown variant `smell`"));
 }

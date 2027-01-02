@@ -215,6 +215,7 @@ const NEW_NAMES: &[&str] = &[
     "follow",
     "smooth",
     "bar",
+    "deflicker",
 ];
 
 /// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
@@ -264,6 +265,7 @@ pub const PIPE_OPS: &[&str] = &[
     "trim_out",
     "grade",
     "lut",
+    "deflicker",
     "remove_effects",
     "smooth",
 ];
@@ -2030,6 +2032,25 @@ impl Ev<'_> {
                 Ok(Val::Clip(cv.ok_or_else(|| {
                     LangError::new(span, "mute needs a clip")
                 })?))
+            }
+            // A project's own effect of that name, older than the operation, stays what it is.
+            "deflicker" if !self.is_effect(&op.name) => {
+                rest.check(1, &["on"])?;
+                let on = match rest.get(0, "on") {
+                    Some((v, sp)) => self.to_bool(&v, sp, "deflicker")?,
+                    None => true,
+                };
+                let mut c = cv.ok_or_else(|| LangError::new(span, "deflicker needs a clip"))?;
+                let a = self.asset(&c.clip.asset);
+                if on && !(a.is_footage() && a.media.video.is_some()) {
+                    return Err(LangError::new(
+                        span,
+                        format!("deflicker() is for footage; '{}' is none", c.clip.asset),
+                    ));
+                }
+                c.clip.deflicker = on;
+                c.id = None;
+                Ok(Val::Clip(c))
             }
             "loudness" => {
                 rest.check(1, &["lufs"])?;

@@ -164,9 +164,13 @@ impl Engine {
         cancel: &CancelToken,
     ) -> usize {
         let mut clocks: Vec<(String, Clock)> = Vec::new();
+        let mut lights = Vec::new();
         let proxies: BTreeMap<&str, PathBuf> = (p.assets.values())
             .filter_map(|a| {
                 let proxy = self.proxy_of(a)?;
+                if let Some(l) = self.proxy_light(plan, a).ok()? {
+                    lights.push((proxy.to_string_lossy().into_owned(), l));
+                }
                 if plan.clocks.contains_key(&a.path) {
                     let c = self.proxy_clock(a, &proxy, cancel).ok()?;
                     clocks.push((proxy.to_string_lossy().into_owned(), c));
@@ -181,7 +185,7 @@ impl Engine {
             for input in &mut paint.inputs {
                 if let Some(proxy) = proxies.get(input.asset.as_str()) {
                     input.path = proxy.to_string_lossy().into_owned();
-                    input.picture = SourcePicture::default();
+                    input.picture = of_proxy(&input.picture);
                     input.size = proxy_size(input.size);
                     input.fingerprint = format!("proxy-{}:{}", input.size.1, input.fingerprint);
                     n += usize::from(shown);
@@ -205,7 +209,7 @@ impl Engine {
                 && let Some(proxy) = proxies.get(asset.as_str())
             {
                 *path = proxy.to_string_lossy().into_owned();
-                *picture = SourcePicture::default();
+                *picture = of_proxy(picture);
                 // A transform cuts in pixels of the picture read, as an overlay's crop.
                 if let (Some(place), None) = (seg.place.as_deref_mut(), &seg.paint) {
                     place.src_size = proxy_size(place.src_size);
@@ -217,7 +221,7 @@ impl Engine {
             let asset = p.clips.get(&o.clip).map(|c| c.asset.as_str());
             if let Some(proxy) = asset.and_then(|a| proxies.get(a)) {
                 o.path = proxy.to_string_lossy().into_owned();
-                o.picture = SourcePicture::default();
+                o.picture = of_proxy(&o.picture);
                 // The crop is cut in pixels of the picture read: the proxy's. A painted
                 // overlay's picture is the frame's size and stays.
                 if o.paint.is_none() {
@@ -227,7 +231,17 @@ impl Engine {
             }
         }
         plan.clocks.extend(clocks);
+        plan.lights.extend(lights);
         n
+    }
+}
+
+/// What the pictures of a proxy need where those of its source needed `p`: only its light
+/// evened out.
+fn of_proxy(p: &SourcePicture) -> SourcePicture {
+    SourcePicture {
+        deflicker: p.deflicker,
+        ..SourcePicture::default()
     }
 }
 

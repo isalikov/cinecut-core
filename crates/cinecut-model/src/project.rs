@@ -36,7 +36,8 @@
 //! refuses.
 //!
 //! A transform on V1 (a zoom or reframe of a clip on the main track) and a transform that fills
-//! the frame (`Transform::fill`) are version 6, which 0.9 refuses.
+//! the frame (`Transform::fill`) are version 6, which 0.9 refuses. A clip whose
+//! flicker of artificial light is taken out (`Clip::deflicker`) is version 7, which 0.11 refuses.
 
 use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::pace::{Freeze, Pace, SpeedKey};
@@ -50,8 +51,8 @@ pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
 /// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture (0.8.0);
 /// version 5 has an object followed (0.9.0); version 6 has a colour wheel or a curve, a transform
-/// on V1 or one that fills the frame.
-pub const PROJECT_VERSION: u32 = 6;
+/// on V1 or one that fills the frame (0.10.0); version 7 has a clip that is deflickered.
+pub const PROJECT_VERSION: u32 = 7;
 
 /// The length of a clip of a picture that nothing trims: the asset's `media.duration`. A picture
 /// has no length of its own; 5 s is about as long as a photo holds the eye in a slideshow.
@@ -439,6 +440,10 @@ pub struct Clip {
     /// the gain to reach it (peaks kept under −1 dBFS); omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f64>,
+    /// Flicker of artificial light is taken out of the picture: renders measure it in the whole
+    /// source (omitted when unset).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deflicker: bool,
     /// Effects on the picture, in the order applied (omitted when there are none). They come
     /// after speed and look, before transform and fades; the sound is untouched.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -918,6 +923,7 @@ impl Clip {
             look: None,
             duck: None,
             level: None,
+            deflicker: false,
             fx: Vec::new(),
         }
     }
@@ -1832,12 +1838,15 @@ impl Project {
         Some((v.display_width, v.display_height))
     }
 
-    /// The format version the project is written with: 6 when a look uses a colour wheel or a
+    /// The format version the project is written with: 7 when a clip is deflickered; 6 when a look uses a colour wheel or a
     /// curve, a clip on V1 has a transform or picture keys, or a transform fills the frame; 5 when
     /// it follows an object; 4 when it has a picture; 3 when a clip has speed keys or freezes, or an
     /// effect shows other clips or draws a transition; 2 when it has a drawing or an effect,
     /// otherwise 1, so files without them stay byte for byte what 0.5.0 to 0.9 wrote.
     pub fn format_version(&self) -> u32 {
+        if self.clips.values().any(|c| c.deflicker) {
+            return 7;
+        }
         let wheels = |l: &crate::look::Look| l.grade.has_wheels_or_curves();
         if self.settings.look.as_ref().is_some_and(wheels)
             || self.has_v1_transform()
@@ -2382,7 +2391,7 @@ impl Project {
         serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
     }
 
-    /// Reads versions 1 to 6; `version` is then the one the content needs.
+    /// Reads versions 1 to 7; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
         /// What says whether this build can read the file at all.
         #[derive(Deserialize)]

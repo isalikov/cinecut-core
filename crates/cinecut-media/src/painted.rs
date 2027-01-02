@@ -587,6 +587,7 @@ fn shown_decode(
         (input.src_in, a)
     };
     let cut = render::Cut {
+        path: &input.path,
         speed: input.speed,
         pace: input.pace.as_deref(),
         skip,
@@ -626,7 +627,7 @@ fn shown_decode(
         "-filter_complex".into(),
         format!(
             "[0:v:0]{}{}{},setsar=1,format=yuv420p,{SDR709},trim={}end_frame={},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}[p]",
-            render::timed(plan, input.speed, input.pace.as_deref(), lead),
+            render::timed(plan, (0, &input.path, picture), input.speed, input.pace.as_deref(), lead),
             render::stretch(picture),
             render::letterboxed(&fit, &pad, &render::tonemap(picture), look),
             if skip > lead.cut {
@@ -847,7 +848,7 @@ fn overlay_decode(
         "-filter_complex".into(),
         format!(
             "[0:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,{trim}[p]",
-            render::timed(plan, o.speed, o.pace.as_deref(), lead),
+            render::timed(plan, (0, &o.path, &o.picture), o.speed, o.pace.as_deref(), lead),
             render::stretch(&o.picture),
             r.w,
             r.h,

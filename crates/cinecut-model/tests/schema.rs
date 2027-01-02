@@ -483,11 +483,12 @@ fn clip(id: &str, asset: &str) -> Clip {
             fade: ms(250),
         })),
         level: Some(-21.0),
+        deflicker: true,
         fx: vec![use_of("tint")],
     }
 }
 
-/// A project that sets every field of every type in a file (format version 6).
+/// A project that sets every field of every type in a file (format version 7).
 fn every_field() -> Project {
     let mut assets = BTreeMap::new();
     assets.insert(
@@ -627,7 +628,7 @@ fn every_field() -> Project {
     };
     Project {
         format: "cinecut-project".into(),
-        version: 6,
+        version: 7,
         name: "Every field".into(),
         settings: Settings {
             fps: Rate {
@@ -718,7 +719,7 @@ fn a_project_with_every_field_passes_and_reads_back() {
     let p = every_field();
     let text = p.to_json();
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], 6);
+    assert_eq!(v["version"], 7);
     passes(&v);
     // What is written is read back as it was.
     assert_eq!(Project::from_json(&text).unwrap(), p);
@@ -802,6 +803,12 @@ fn files_of_the_tests_and_documents_pass() {
 fn a_version_holds_only_what_it_knows() {
     let mut full: Value = serde_json::from_str(&every_field().to_json()).unwrap();
     let mut v = full.clone();
+    v["version"] = json!(6);
+    fails(&v, "deflicker: not allowed here");
+    for c in full["clips"].as_object_mut().unwrap().values_mut() {
+        c.as_object_mut().unwrap().remove("deflicker");
+    }
+    let mut v = full.clone();
     v["version"] = json!(5);
     fails(&v, "/clips/bed/look/grade/curve: not allowed here");
     v["clips"]["bed"].as_object_mut().unwrap().remove("look");
@@ -835,8 +842,11 @@ fn a_version_holds_only_what_it_knows() {
     v["version"] = json!(1);
     fails(&v, "not allowed here");
     // And what each version holds agrees with the version the model writes it with.
-    for version in 1..=6 {
+    for version in 1..=7 {
         let mut p = every_field();
+        if version < 7 {
+            p.clips.values_mut().for_each(|c| c.deflicker = false);
+        }
         if version < 6 {
             let plain = |l: &mut Look| {
                 l.grade = Grade {
@@ -955,6 +965,6 @@ fn broken_files_fail() {
     v["format"] = json!("other");
     fails(&v, "/format");
     let mut v = full;
-    v["version"] = json!(7);
-    fails(&v, "/version: 7 is above 6");
+    v["version"] = json!(8);
+    fails(&v, "/version: 8 is above 7");
 }

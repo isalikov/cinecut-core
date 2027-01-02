@@ -2,6 +2,17 @@
 
 What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
 
+## Unreleased (0.12.0)
+
+### New
+
+- `c | deflicker()` takes the flicker of artificial light out of footage: lamps on mains power make the picture pulse or bands roll through it. It is measured once in the whole source and undone on every frame, for each part of the frame and each colour, before grades and effects, in previews and finals, on V1 and V2..V9. Footage without it comes out as before, and changes of light that are no such flicker are kept. `inspect q=lint` says what was found after a render (`DEFLICKERED`, `NO_FLICKER`). Limits are in [LANGUAGE.md](docs/LANGUAGE.md); it was tested on made footage only (D79).
+
+### Changed
+
+- Projects that use `deflicker()` are written as format version 7, which 0.11 refuses; others keep their version and bytes.
+- `deflicker` became a function of the pipe. Scripts that use it as a name of their own run as before.
+
 ## 0.11.1 — graded drawings with FFmpeg 6.1
 
 ### Fixed

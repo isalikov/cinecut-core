@@ -85,6 +85,9 @@ fn clip_meta(c: &Clip) -> Value {
     if !c.keys.is_empty() {
         m["keys"] = json!(c.keys);
     }
+    if c.deflicker {
+        m["deflicker"] = json!(true);
+    }
     if let Some(l) = &c.look {
         m["look"] = json!(l);
     }

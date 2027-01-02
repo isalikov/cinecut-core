@@ -15,6 +15,7 @@ pub mod hearing;
 pub mod history;
 pub mod host;
 mod level;
+mod light;
 pub mod lint;
 pub mod proxy;
 pub mod speech;
@@ -882,10 +883,11 @@ impl Engine {
                 plan.clocks.insert(path, c);
             }
         }
+        let quiet = cancel.reporting(cinecut_media::process::Progress::default());
+        self.give_lights(p, plan, &quiet)?;
         // Copies are prepared first in a call that reports them (`prepare_stills_first`); one
         // made here is not reported, as it has no room in the call's progress.
         let jobs = self.still_jobs(p, plan);
-        let quiet = cancel.reporting(cinecut_media::process::Progress::default());
         let copies = self.prepare_stills(p, &jobs, &quiet)?;
         for ((path, step, _, _), st) in jobs.iter().zip(copies) {
             plan.stills.insert(plan::still_key(path, *step), st);
@@ -947,8 +949,8 @@ impl Engine {
         Ok(copies)
     }
 
-    /// Prepares the copies of pictures `plan` reads that are not in the cache, as the first step
-    /// of `cancel`'s progress, weighed against `rest`, what the rest of the call costs in the
+    /// Prepares the copies of pictures `plan` reads that are not in the cache and measures the
+    /// flicker it takes out where that is not known yet, as the first steps of `cancel`'s progress, weighed against `rest`, what the rest of the call costs in the
     /// unit of `render::cost` (D64). The token for the rest of the call; nothing to prepare,
     /// nothing reported.
     pub(crate) fn prepare_stills_first(
@@ -960,14 +962,21 @@ impl Engine {
     ) -> Result<CancelToken, String> {
         let jobs = self.still_jobs(p, plan);
         let cost: f64 = jobs.iter().map(|j| j.3).sum();
-        if cost <= 0.0 {
+        let lights = self.light_jobs(p, plan);
+        let light: f64 = lights.iter().map(|j| j.1).sum();
+        if cost + light <= 0.0 {
             return Ok(cancel.clone());
         }
-        let steps = cancel
-            .progress()
-            .steps(&[("preparing pictures", cost), ("", rest)]);
-        self.prepare_stills(p, &jobs, &cancel.reporting(steps[0].clone()))?;
-        Ok(cancel.reporting(steps[1].clone()))
+        let steps = cancel.progress().steps(&[
+            ("measuring flicker", light),
+            ("preparing pictures", cost),
+            ("", rest),
+        ]);
+        self.measure_lights(&lights, &cancel.reporting(steps[0].clone()))?;
+        if cost > 0.0 {
+            self.prepare_stills(p, &jobs, &cancel.reporting(steps[1].clone()))?;
+        }
+        Ok(cancel.reporting(steps[2].clone()))
     }
 
     /// `prepare_stills_first` for a render of `range` of `p`, the rest of the call `times` the
@@ -3357,6 +3366,9 @@ fn v1_flags(c: &cinecut_model::Clip) -> Vec<String> {
         f.extend(transform_flags(&c.transform.unwrap_or_default()));
     }
     f.extend(c.pace_label());
+    if c.deflicker {
+        f.push("deflicker".into());
+    }
     f.extend(key_flags(c).into_iter().filter(|x| x.starts_with("keys: ")));
     f
 }
@@ -3386,6 +3398,9 @@ fn overlay_flags(c: &cinecut_model::Clip) -> Vec<String> {
         Some(t) => f.extend(transform_flags(t)),
     }
     f.extend(c.pace_label());
+    if c.deflicker {
+        f.push("deflicker".into());
+    }
     f.extend(key_flags(c));
     if c.mute {
         f.push("mute".into());

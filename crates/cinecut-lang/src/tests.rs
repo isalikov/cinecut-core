@@ -2824,6 +2824,31 @@ fn names_a_script_may_assign() {
 }
 
 #[test]
+fn deflicker_is_for_footage_and_an_effect_of_that_name_stays() {
+    let film = "project(fps=25, size=(1920,1080))\ntalk = load(\"talk.mp4\")\n";
+    let on = |src: &str| {
+        run_on(&Project::new("t"), &format!("{film}{src}"))
+            .unwrap()
+            .project
+    };
+    let p = on("x = talk | trim(0s, 2s) | deflicker()\ny = x | deflicker(false)\ntimeline(x, y)\n");
+    assert!(p.clips["x"].deflicker && !p.clips["y"].deflicker);
+    assert_eq!(p.format_version(), 7);
+    // A split keeps it on both halves.
+    let p = on("x = talk | deflicker() | trim(0s, 2s)\ntimeline(x)\nsplit(x, at=1s)\n");
+    assert!(p.clips["x_a"].deflicker && p.clips["x_b"].deflicker);
+    let mut base = Project::new("t");
+    base.effects.insert(
+        "deflicker".into(),
+        EffectDef::new("effect deflicker(k=0.5) {\n  picture | opacity(k)\n}"),
+    );
+    let src = format!("{film}x = talk | trim(0s, 2s) | deflicker(k=0.2)\ntimeline(x)\n");
+    let p = run_on(&base, &src).unwrap().project;
+    assert_eq!(p.clips["x"].fx[0].effect, "deflicker");
+    assert!(!p.clips["x"].deflicker);
+}
+
+#[test]
 fn effects_named_like_operations_on_pixels_still_work() {
     // Projects of 0.6.0 may hold effects named like operations added later.
     let mut base = Project::new("t");
@@ -2848,7 +2873,7 @@ fn effects_named_like_operations_on_pixels_still_work() {
         ),
         (
             "talk = load(\"talk.mp4\")\nx = talk | vignette()",
-            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth",
+            "line 2:12: unknown operation '| vignette' ('vignette' works on the layers of an effect: effect name() { picture | vignette(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, deflicker, remove_effects, smooth",
         ),
     ] {
         assert_eq!(first_err(src), want, "{src}");

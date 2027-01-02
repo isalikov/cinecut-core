@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/isalikov/cinecut-core/master/docs/schema/project.schema.json",
-  "title": "Cinecut Core project file (.cinecut), format versions 1 to 6",
+  "title": "Cinecut Core project file (.cinecut), format versions 1 to 7",
   "description": "What Cinecut Core writes (docs/PROJECT_FORMAT.md). Times are integer flicks. A file is written with the lowest version its content needs; a newer release reads every older version. Readers ignore fields they do not know; this schema does not allow them.",
   "type": "object",
   "properties": {
     "format": {"const": "cinecut-project"},
-    "version": {"type": "integer", "minimum": 1, "maximum": 6},
+    "version": {"type": "integer", "minimum": 1, "maximum": 7},
     "name": {"type": "string"},
     "settings": {"$ref": "#/$defs/settings"},
     "assets": {"type": "object", "additionalProperties": {"$ref": "#/$defs/asset"}},
@@ -30,6 +30,10 @@
   "required": ["format", "version", "name", "settings", "timeline"],
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {"properties": {"version": {"maximum": 6}}},
+      "then": {"properties": {"clips": {"additionalProperties": {"properties": {"deflicker": false}}}}}
+    },
     {
       "if": {"properties": {"version": {"maximum": 5}}},
       "then": {
@@ -303,6 +307,7 @@
         "look": {"$ref": "#/$defs/look"},
         "duck": {"$ref": "#/$defs/duck"},
         "level": {"type": "number"},
+        "deflicker": {"type": "boolean", "description": "version 7"},
         "fx": {"type": "array", "items": {"$ref": "#/$defs/effect_use"}, "description": "version 2"}
       },
       "required": ["id", "asset", "src_in", "src_out"],

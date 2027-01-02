@@ -274,6 +274,8 @@ A grade (`look.grade` of a clip, or of `settings` for the whole frame) holds `ex
 
 A project is version 6 too when a clip used on V1 (also in a sequence) has a `transform` or keys on scale, position or opacity, or when any transform has `"fill": true` (D70). Cinecut 0.9 refused such clips on V1 and knows no `fill`.
 
+A project with a clip whose flicker of artificial light is taken out (`"deflicker": true` on the clip, written only when true, D79) is version 7. What was measured and the gains are not in the project but in the cache, and are made again when they are missing. Cinecut Core 0.11 refuses such a file and leaves it untouched.
+
 ```json
 "look": { "grade": { "exposure": 0.0, "contrast": 1.0, "saturation": 1.0, "temp": 0.0, "tint": 0.0,
                      "lift": [0.0, 0.0, 0.03], "curve": [[0.25, 0.2], [0.75, 0.8]] } }

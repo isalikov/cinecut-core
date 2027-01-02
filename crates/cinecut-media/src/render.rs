@@ -225,6 +225,8 @@ pub(crate) struct Lead {
     pub video: Shift,
     pub audio: Shift,
     pub exact: Option<i64>,
+    /// The source time at which the graph's timestamps are 0 (where the input is sought).
+    pub from: Time,
 }
 
 impl Lead {
@@ -236,6 +238,7 @@ impl Lead {
             video: Shift::None,
             audio: Shift::None,
             exact: None,
+            from: Time::ZERO,
         }
     }
 }
@@ -298,6 +301,7 @@ fn input(
         video: read.video,
         audio: read.audio,
         exact,
+        from: seek,
     };
     (args, lead)
 }
@@ -446,9 +450,19 @@ pub(crate) fn timing(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead:
 /// say), then the frames it drops right after `fps`: the last frame is repeated first, so that a
 /// run starting past the source's end gets it too. The frames kept keep their timestamps, so
 /// expressions of time (an overlay's keys) give what they give in the graph from the in point,
-/// bit for bit.
-pub(crate) fn timed(plan: &RenderPlan, speed: Speed, pace: Option<&Pace>, lead: Lead) -> String {
+/// bit for bit. Before all of it, the light of a source that flickers is evened out
+/// (`flicker::evened`): `k` is the input, `path` its file.
+pub(crate) fn timed(
+    plan: &RenderPlan,
+    (k, path, picture): (usize, &str, &SourcePicture),
+    speed: Speed,
+    pace: Option<&Pace>,
+    lead: Lead,
+) -> String {
     let mut out = lead.video.filters();
+    if let Some(light) = plan.lights.get(path).filter(|_| picture.deflicker > 0) {
+        out.push_str(&crate::flicker::evened(light, k, lead.from));
+    }
     out.push_str(&timing(plan, speed, pace, lead));
     if lead.cut > 0 {
         out.push_str(&format!(
@@ -749,6 +763,8 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
 /// a part keeps (`painted::link`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cut<'a> {
+    /// The source's file.
+    pub path: &'a str,
     pub speed: Speed,
     pub pace: Option<&'a Pace>,
     pub skip: i64,
@@ -759,6 +775,10 @@ pub(crate) struct Cut<'a> {
 impl<'a> Cut<'a> {
     pub(crate) fn of(seg: &'a Segment) -> Cut<'a> {
         Cut {
+            path: match &seg.source {
+                SegmentSource::Media { path, .. } => path,
+                SegmentSource::Gap => "",
+            },
             speed: seg.speed,
             pace: seg.pace.as_deref(),
             skip: seg.skip,
@@ -915,7 +935,7 @@ pub(crate) fn fitted_segment_picture(
     let skip = cut.skip - lead.cut;
     format!(
         "[{k}:v:0]{}{}{},setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-        timed(plan, cut.speed, cut.pace, lead),
+        timed(plan, (k, cut.path, picture), cut.speed, cut.pace, lead),
         stretch(picture),
         letterboxed(&fit, &pad, &tonemap(picture), look),
         if skip > 0 {
@@ -1124,7 +1144,7 @@ pub(crate) fn placed_segment_picture(
     let skip = cut.skip - lead.cut;
     format!(
         "[{k}:v:0]{}{}{}{}{look}setsar=1,format=yuv420p,{SDR709},{}tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-        timed(plan, cut.speed, cut.pace, lead),
+        timed(plan, (k, cut.path, picture), cut.speed, cut.pace, lead),
         stretch(picture),
         placing.cut_and_scale(&convert(picture)),
         tonemap(picture),
@@ -1475,10 +1495,7 @@ fn build(
                     let off = seek_point(*src_in).1;
                     let lead = Lead {
                         off,
-                        cut: 0,
-                        video: Shift::None,
-                        audio: Shift::None,
-                        exact: None,
+                        ..Lead::none()
                     };
                     (usize::MAX, lead)
                 };
@@ -1919,7 +1936,13 @@ fn build(
             }
             (None, None) => format!(
                 "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{scale}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-                timed(plan, o.speed, o.pace.as_deref(), lead),
+                timed(
+                    plan,
+                    (k, &o.path, &o.picture),
+                    o.speed,
+                    o.pace.as_deref(),
+                    lead
+                ),
                 stretch(&o.picture),
                 convert(&o.picture),
                 tonemap(&o.picture),
@@ -3471,6 +3494,7 @@ mod tests {
             entries: Default::default(),
             clocks: Default::default(),
             stills: Default::default(),
+            lights: Default::default(),
         }
     }
 

@@ -132,6 +132,7 @@ diag BAD_TRANSITION error
 diag BLACK_FRAMES warn
 diag BLURRY_SHOT warn
 diag CUT_IN_SPEECH warn
+diag DEFLICKERED info
 diag EFFECT_EMPTY warn
 diag EFFECT_UNKNOWN error
 diag EMPTY_RENDER error
@@ -159,6 +160,7 @@ diag MISSING_LUT error
 diag MISSING_MEDIA error
 diag NO_AUDIO info
 diag NO_AUDIO_STREAM error
+diag NO_FLICKER info
 diag NO_VIDEO error
 diag OFF_FRAME warn
 diag OUT_OF_RANGE error

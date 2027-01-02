@@ -37,6 +37,8 @@ const MEASURE: f64 = 0.0020;
 /// put together here, WebP and TIFF by FFmpeg). The copy's size hardly counts: a 24 MP photo
 /// took as long for a copy of 640, 3840 or 6000 pixels across (measured, 12 to 48 MP).
 const STILL: f64 = 0.05;
+/// Measuring flicker (`flicker::measure`, D79), per frame, and per frame and megapixel decoded.
+const LIGHT: [f64; 2] = [0.0006, 0.0009];
 const STILL_READ: [(&str, f64); 6] = [
     ("jpeg", 0.0095),
     ("png", 0.0185),
@@ -73,6 +75,11 @@ pub fn estimate_still(kind: &str, (w, h): (u32, u32)) -> f64 {
         .find(|(k, _)| *k == kind)
         .map_or(0.019, |(_, c)| *c);
     STILL + f64::from(w) * f64::from(h) / 1e6 * read
+}
+
+/// What measuring the flicker of a source of `frames` frames of `size` pixels costs (D79).
+pub fn estimate_light(frames: f64, (w, h): (u32, u32)) -> f64 {
+    frames.max(1.0) * (LIGHT[0] + LIGHT[1] * f64::from(w) * f64::from(h) / 1e6)
 }
 
 /// What measuring the mix of `parts` costs (their sound runs).

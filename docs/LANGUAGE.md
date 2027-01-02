@@ -95,6 +95,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b), fill=)` | clip/asset | size, position, opacity and crop of a clip's picture, on V1 (over black) and on overlay tracks; `fill=true` covers the frame; scale/pos/opacity also take keyframes; `transform()` removes it; see [Overlays](#overlay-tracks-v2v9) |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=, lift=, gamma=, gain=, curve=, curve_r=, curve_g=, curve_b=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
 | `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
+| `deflicker()` / `deflicker(false)` | clip/asset (footage) | take the flicker of artificial light out of the picture: lamps on mains power pulse 100 or 120 times a second, which a camera shows as a pulsing picture or as bands that roll through it. Renders measure it once in the whole source (the first render takes longer by about one read of the file) and even out every frame before anything else is done to it, on any video track, under effects, in previews and finals. Light that changes otherwise (a lamp switched on, a fade, a cloud), movement and footage without such flicker stay as they are; lint then says `NO_FLICKER`, otherwise `DEFLICKERED` with what was found. Not evened out: bands that stand still or drift slower than 1.5 times a second (120 Hz at 29.97 fps, 100 Hz at 25 fps), footage of under 24 frames, slow motion whose file does not play at the speed it was filmed, and screens filmed. `watch` of a source, or of a clip without effects, shows it as filmed; the timeline is shown evened out |
 | `NAME(args)` | clip/asset | put the effect `NAME` on the clip's picture (after its look and crop, in the order written); see [Drawings and effects](#drawings-and-effects) |
 | `remove_effects()` / `remove_effects("NAME")` | clip | take all effects off / one |
 | `smooth(d)` | follow | given to an effect: its places, each the mean of those within `d / 2` of source time; see [Following a face or a thing](#following-a-face-or-a-thing) |
@@ -675,7 +676,7 @@ ERR line 4:27: soft on clip 's', frame 0: line 2:18: blur: radius 1280 is outsid
 f = follow(talk | trim(4s, 7s), box=(0.5, 0.5, 0.1, 0.1), at=0.5s)
 ERR line 1:59: at=0.5s lies outside 4s-7s: at is source time, like trim; 0.5s into the clip shows source 4.5s (watch target=<clip> gives both: the time into the clip after +, the source time below it)
 x = talk | blur(5)
-ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth
+ERR line 1:12: unknown operation '| blur' ('blur' works on the layers of an effect: effect name() { picture | blur(...) }, then x | name()); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, deflicker, remove_effects, smooth
 ```
 
 Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS`, `BAD_FOLLOW` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)); texts of a clip an effect shows are judged where it shows them, a transition drawn by an effect as its V1 item (`EFFECT_EMPTY` when it never shows `to`), and a shown clip that ends first is the info `INPUT_HELD`.
@@ -696,7 +697,7 @@ project(loudness=-14)      # LUFS (YouTube and Spotify play at -14, EBU broadcas
 Errors name the line and column and show a caret:
 
 ```
-ERR line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, remove_effects, smooth
+ERR line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: loudness, trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform, speed, freeze, trim_in, trim_out, grade, lut, deflicker, remove_effects, smooth
   c = a | trimm(1s, 2s)
           ^
 rolled back: rev=0 unchanged

@@ -181,6 +181,28 @@ pub fn checks(
             None => {}
         }
     }
+    // What was found in the sources whose flicker is taken out, once they are measured.
+    let lit: std::collections::BTreeSet<&str> = (used.iter())
+        .filter_map(|id| p.clips.get(*id))
+        .filter(|c| c.deflicker)
+        .map(|c| c.asset.as_str())
+        .collect();
+    for a in lit.iter().filter_map(|id| p.assets.get(*id)) {
+        let (code, what) = match crate::light::known(cache, a) {
+            Some(Some(f)) => ("DEFLICKERED", crate::light::said(&f)),
+            Some(None) => (
+                "NO_FLICKER",
+                "no flicker of artificial light found; deflicker() changes nothing".to_string(),
+            ),
+            None => continue,
+        };
+        out.push(Diagnostic::new(
+            Severity::Info,
+            code,
+            a.id.clone(),
+            format!("'{}': {what}", a.file_name()),
+        ));
+    }
     // LUTs of the whole frame and of the clips on video tracks.
     let mut looks: Vec<(String, &cinecut_model::look::Lut)> = Vec::new();
     if let Some(l) = p.settings.look.as_ref().and_then(|l| l.lut.as_ref()) {

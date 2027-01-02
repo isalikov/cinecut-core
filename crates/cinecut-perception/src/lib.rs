@@ -15,6 +15,7 @@ pub mod beats;
 pub mod colour;
 pub mod encode;
 pub mod exif;
+pub mod flicker;
 pub mod heif;
 pub mod icc;
 pub mod image;

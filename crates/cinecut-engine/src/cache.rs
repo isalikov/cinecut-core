@@ -300,6 +300,27 @@ impl Cache {
         Self::write_json(&self.clock_path(fp, proxy), c)
     }
 
+    /// Where the gains that even out the light of a source are kept (D79).
+    pub fn light_file(&self, fp: &str) -> PathBuf {
+        crate::light::files(self.media_dir(fp), &self.backend_tag).1
+    }
+
+    /// The flicker of a source as measured before (`Some(None)`: it has none).
+    pub fn light(&self, fp: &str) -> Option<Option<cinecut_media::flicker::Found>> {
+        Self::read_json(&crate::light::files(self.media_dir(fp), &self.backend_tag).0)
+    }
+
+    pub fn put_light(
+        &self,
+        fp: &str,
+        f: &Option<cinecut_media::flicker::Found>,
+    ) -> Result<(), String> {
+        Self::write_json(
+            &crate::light::files(self.media_dir(fp), &self.backend_tag).0,
+            f,
+        )
+    }
+
     fn follow_path(&self, fp: &str, key: &str) -> PathBuf {
         // k2: with the stretches where the boxes disagree.
         self.media_dir(fp).join(format!(

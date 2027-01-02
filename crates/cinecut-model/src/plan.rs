@@ -96,6 +96,30 @@ pub struct RenderPlan {
     /// the step its clips need (`SourcePicture::still`). `plan()` leaves it empty; the engine
     /// fills it.
     pub stills: BTreeMap<String, PreparedStill>,
+    /// What takes the flicker of artificial light out of the sources of clips that ask for it
+    /// (`SourcePicture::deflicker`), by path (D79); none for a source without flicker. `plan()`
+    /// leaves it empty; the engine fills it from what it measured.
+    pub lights: BTreeMap<String, Light>,
+}
+
+/// The gains that even out the light of a source (D79): a video of a few pixels (`file`), one
+/// frame for each of the source's, each shown from up to half a second before its frame until the
+/// next one's, all [`Light::LATE`] later than the source. An encoded R'G'B' value `v` (0..1)
+/// becomes `(v + lift) * gain - lift`; a stored 1 is a gain of 8.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    pub file: std::path::PathBuf,
+    pub lift: f64,
+    /// The size of the source's frames as they are decoded (turned upright, not stretched).
+    pub size: (u32, u32),
+    /// It has transparency.
+    pub alpha: bool,
+    /// What its values are, not what they are converted to.
+    pub picture: SourcePicture,
+}
+
+impl Light {
+    pub const LATE: Time = Time(2 * crate::time::FLICKS);
 }
 
 /// A picture made ready for renders: upright, in sRGB, scaled down to what the film can show (a
@@ -647,7 +671,7 @@ fn footage_of(
             speed: c.speed,
             pace: pace.clone(),
             size: (v.display_width, v.display_height),
-            picture: picture_of(project, a),
+            picture: picture_of(project, a, c),
             seek: seek_of(project, &a.id, c.speed, pace),
         }],
         _ => Vec::new(),
@@ -1228,7 +1252,15 @@ pub struct SourcePicture {
     /// keys of footage stay as they were.
     #[serde(skip_serializing_if = "is_zero")]
     pub still: u8,
+    /// Flicker of artificial light is taken out (`RenderPlan::lights`) when not 0: the version of
+    /// its measurement ([`LIGHT_VERSION`]). Omitted when 0, as `still`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub deflicker: u8,
 }
+
+/// The version of the measurement of flicker and of what is made of it: raise it when the same
+/// footage would get other gains.
+pub const LIGHT_VERSION: u8 = 1;
 
 fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -1306,16 +1338,20 @@ fn moved_by_effect(project: &Project, id: &str) -> bool {
         }
 }
 
-/// [`source_picture`] of asset `a` in `project`, with the step a picture is prepared at.
-pub fn picture_of(project: &Project, a: &crate::project::Asset) -> SourcePicture {
+/// [`source_picture`] of asset `a` in `project` as clip `c` shows it, with the step a picture is
+/// prepared at.
+pub fn picture_of(project: &Project, a: &crate::project::Asset, c: &Clip) -> SourcePicture {
     let mut s = source_picture(a);
+    if c.deflicker && a.is_footage() {
+        s.deflicker = LIGHT_VERSION;
+    }
     if s.still > 0 {
         s.still = still_step(project, a);
     }
     s
 }
 
-/// As derived, without `still` when it is false: render parts are found from hashes of this text
+/// As derived, without `still` and `deflicker` when they are 0: render parts are found from hashes of this text
 /// (`cache_parts`), which must not change for projects without pictures.
 impl std::fmt::Debug for SourcePicture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1326,6 +1362,9 @@ impl std::fmt::Debug for SourcePicture {
             .field("full_range", &self.full_range);
         if self.still > 0 {
             d.field("still", &self.still);
+        }
+        if self.deflicker > 0 {
+            d.field("deflicker", &self.deflicker);
         }
         d.finish()
     }
@@ -1365,6 +1404,7 @@ pub fn source_picture(a: &crate::project::Asset) -> SourcePicture {
         full_range: v.color_range.as_deref() == Some("pc")
             || v.pix_fmt.as_deref().is_some_and(|f| f.starts_with("yuvj")),
         still: 0,
+        deflicker: 0,
     }
 }
 
@@ -1606,6 +1646,31 @@ impl RenderPlan {
             }
         }
         out.extend(self.overlays.iter().map(|o| o.path.as_str()));
+        for p in self.paints() {
+            paint(p, &mut out);
+        }
+        out
+    }
+
+    /// The sources whose flicker it takes out (`SourcePicture::deflicker`), by path.
+    pub fn deflickered(&self) -> BTreeSet<&str> {
+        fn paint<'a>(p: &'a Paint, out: &mut BTreeSet<&'a str>) {
+            let lit = p.inputs.iter().filter(|i| i.picture.deflicker > 0);
+            out.extend(lit.map(|i| i.path.as_str()));
+            for c in &p.clips {
+                paint(&c.paint, out);
+            }
+        }
+        let mut out = BTreeSet::new();
+        for s in &self.segments {
+            if let SegmentSource::Media { path, picture, .. } = &s.source
+                && picture.deflicker > 0
+            {
+                out.insert(path.as_str());
+            }
+        }
+        let overlays = self.overlays.iter().filter(|o| o.picture.deflicker > 0);
+        out.extend(overlays.map(|o| o.path.as_str()));
         for p in self.paints() {
             paint(p, &mut out);
         }
@@ -1896,7 +1961,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                         path: at.path.clone(),
                         src_in: src_in.saturating_add(fps.frames_to_time(moved)),
                         has_audio: at.media.audio.is_some(),
-                        picture: picture_of(project, at),
+                        picture: picture_of(project, at, c),
                     },
                     Some(clip.clone()),
                     if head <= fi { fi } else { 0 },
@@ -2037,7 +2102,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 speed: c.speed,
                 pace: pace.clone(),
                 seek: seek_of(project, &x.asset, c.speed, &pace),
-                picture: picture_of(project, a),
+                picture: picture_of(project, a, c),
                 opacity: c.keys.opacity.clone(),
                 look,
                 paint: Some(p),
@@ -2070,7 +2135,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 speed: c.speed,
                 pace: pace.clone(),
                 seek: seek_of(project, &x.asset, c.speed, &pace),
-                picture: picture_of(project, a),
+                picture: picture_of(project, a, c),
                 opacity: c.keys.opacity.clone(),
                 look: (c.look.as_deref().cloned()).filter(|_| c.fx.is_empty()),
                 paint,
@@ -2168,6 +2233,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         entries: BTreeMap::new(),
         clocks: BTreeMap::new(),
         stills: BTreeMap::new(),
+        lights: BTreeMap::new(),
     })
 }
 
