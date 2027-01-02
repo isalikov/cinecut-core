@@ -409,8 +409,8 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// The key of the pictures of `paint`, for caches: its own key, the renderer's version, and
-    /// the current fingerprint of every file it draws with that changed since it was chosen (a
+    /// The key of the pictures of `paint`, for caches: its own key, the renderer's version (and
+    /// `cinecut_effects::LOOKS_VERSION` where it bakes a look or a LUT), and the current fingerprint of every file it draws with that changed since it was chosen (a
     /// changed picture is drawn as it is now and never reuses a picture of the old one). `None`
     /// for a paint that was not prepared.
     pub fn key(&self, paint: &Paint) -> Option<&str> {
@@ -523,6 +523,14 @@ fn effects_picture(p: cinecut_media::Picture) -> cinecut_effects::Picture {
     }
 }
 
+/// Whether the painter bakes a look or a LUT into the pictures of `paint` (a drawn source's look,
+/// `lut(…)` in its effects, the same in the clips they show).
+fn bakes_looks(paint: &Paint) -> bool {
+    paint.look.is_some()
+        || !paint.files().luts.is_empty()
+        || paint.clips.iter().any(|c| bakes_looks(&c.paint))
+}
+
 impl Shelf {
     /// Loads the files of `paints` (see `Paint::files`) and keys their pictures. Every file
     /// must exist: a missing one is an error here, as in lint.
@@ -570,7 +578,12 @@ impl Shelf {
             }
             changed.sort();
             let own = paint.key();
-            let key = json!([own, cinecut_effects::RENDERER_VERSION, changed]);
+            let mut key = json!([own, cinecut_effects::RENDERER_VERSION, changed]);
+            if bakes_looks(paint)
+                && let Some(k) = key.as_array_mut()
+            {
+                k.push(json!({ "looks": cinecut_effects::LOOKS_VERSION }));
+            }
             keys.insert(own, format!("{:016x}", fnv1a64(key.to_string().as_bytes())));
             for f in files.images {
                 if !images.contains(&f) {

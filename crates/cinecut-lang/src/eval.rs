@@ -1137,7 +1137,23 @@ impl Ev<'_> {
     ) -> Result<Option<Look>, LangError> {
         let mut look = current.unwrap_or_default();
         if op == "grade" {
-            a.check(0, &["exposure", "contrast", "saturation", "temp", "tint"])?;
+            a.check(
+                0,
+                &[
+                    "exposure",
+                    "contrast",
+                    "saturation",
+                    "temp",
+                    "tint",
+                    "lift",
+                    "gamma",
+                    "gain",
+                    "curve",
+                    "curve_r",
+                    "curve_g",
+                    "curve_b",
+                ],
+            )?;
             if a.kw.is_empty() {
                 look.grade = Grade::default();
             }
@@ -1151,6 +1167,25 @@ impl Ev<'_> {
             ] {
                 if let Some((v, sp)) = a.kw(name) {
                     *slot = self.to_num(&v, sp, name)?;
+                }
+            }
+            for (name, slot) in [
+                ("lift", &mut g.lift),
+                ("gamma", &mut g.gamma),
+                ("gain", &mut g.gain),
+            ] {
+                if let Some((v, sp)) = a.kw(name) {
+                    *slot = self.to_rgb(&v, sp, name)?;
+                }
+            }
+            for (name, slot) in [
+                ("curve", &mut g.curve),
+                ("curve_r", &mut g.curve_r),
+                ("curve_g", &mut g.curve_g),
+                ("curve_b", &mut g.curve_b),
+            ] {
+                if let Some((v, sp)) = a.kw(name) {
+                    *slot = self.to_points(&v, sp, name)?;
                 }
             }
             return Ok(look.non_neutral());
@@ -1185,6 +1220,47 @@ impl Ev<'_> {
             },
         }
         Ok(look.non_neutral())
+    }
+
+    /// One number for the three channels, or `(r, g, b)`.
+    fn to_rgb(&self, v: &Val, span: Span, what: &str) -> Result<[f64; 3], LangError> {
+        match v {
+            Val::List(l) if l.len() == 3 => Ok([
+                self.to_num(&l[0], span, what)?,
+                self.to_num(&l[1], span, what)?,
+                self.to_num(&l[2], span, what)?,
+            ]),
+            Val::List(_) => Err(LangError::new(
+                span,
+                format!("{what} must be a number or (r, g, b)"),
+            )),
+            other => Ok([self.to_num(other, span, what)?; 3]),
+        }
+    }
+
+    /// Points `[(x, y), ...]` of a curve; `[]` takes the curve away.
+    fn to_points(&self, v: &Val, span: Span, what: &str) -> Result<Vec<[f64; 2]>, LangError> {
+        let wrong = || {
+            LangError::new(
+                span,
+                format!(
+                    "{what} must be points [(x, y), ...] of BT.709 values, e.g. {what}=[(0.25, 0.2), (0.75, 0.8)]"
+                ),
+            )
+        };
+        let Val::List(items) = v else {
+            return Err(wrong());
+        };
+        items
+            .iter()
+            .map(|p| match p {
+                Val::List(xy) if xy.len() == 2 => Ok([
+                    self.to_num(&xy[0], span, what)?,
+                    self.to_num(&xy[1], span, what)?,
+                ]),
+                _ => Err(wrong()),
+            })
+            .collect()
     }
 
     fn to_str<'v>(&self, v: &'v Val, span: Span, what: &str) -> Result<&'v str, LangError> {

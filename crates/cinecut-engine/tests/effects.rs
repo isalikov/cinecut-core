@@ -566,3 +566,101 @@ fn prepared_paints_load_the_luts_their_effects_use() {
     assert!(e.contains("grade.cube"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Looks became exact (D69): a picture the painter baked a look or a LUT into is drawn again,
+/// while the keys of other pictures stay as they were.
+#[test]
+fn pictures_with_looks_are_not_reused_from_before_looks_became_exact() {
+    let dir = workdir("looks");
+    let fs = policy(&dir);
+    let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    std::fs::write(dir.join("grade.cube"), cube).expect("cube");
+    let lut = LutFile {
+        path: dir.join("grade.cube").to_string_lossy().into_owned(),
+        fingerprint: fingerprint(&dir.join("grade.cube")).expect("fp"),
+    };
+    let mut p = Project::new("looks");
+    (p.settings.width, p.settings.height) = (320, 180);
+    let mut def = EffectDef::new("effect graded() {\n  picture | lut(\"grade.cube\")\n}");
+    def.luts.insert("grade.cube".into(), lut);
+    p.effects.insert("graded".into(), def);
+    p.effects.insert(
+        "same".into(),
+        EffectDef::new("effect same() {\n  picture\n}"),
+    );
+    let drawing = Drawing {
+        source: DrawingSource::Svg {
+            text: "<svg viewBox=\"0 0 {w} {h}\"><rect width=\"{w}\" height=\"{h}\"/></svg>".into(),
+            file: None,
+            images: BTreeMap::new(),
+            fonts: BTreeMap::new(),
+        },
+        args: BTreeMap::new(),
+        follows: None,
+    };
+    let id = p.next_drawing_id();
+    p.assets.insert(
+        id.clone(),
+        Asset::drawn(&id, drawing, Time::from_secs(2), &p.settings),
+    );
+    let plain = Clip::new("plain", &id, Time::ZERO, Time::from_secs(1));
+    let same = vec![EffectUse::new("same", BTreeMap::new())];
+    let mut with_fx = Clip::new("with_fx", &id, Time::ZERO, Time::from_secs(1));
+    with_fx.fx = same.clone();
+    // A clip's look comes before its effects: the painter applies it to a drawn source.
+    let mut graded = Clip::new("graded", &id, Time::ZERO, Time::from_secs(1));
+    graded.fx = same;
+    graded.look = Some(Box::new(cinecut_model::look::Look {
+        grade: cinecut_model::look::Grade {
+            exposure: 0.5,
+            contrast: 1.2,
+            saturation: 1.1,
+            ..Default::default()
+        },
+        lut: None,
+    }));
+    let mut lut = Clip::new("lut", &id, Time::ZERO, Time::from_secs(1));
+    lut.fx = vec![EffectUse::new("graded", BTreeMap::new())];
+    for (name, c) in [
+        ("plain", plain),
+        ("with_fx", with_fx),
+        ("graded", graded),
+        ("lut", lut),
+    ] {
+        p.main_track_mut()
+            .items
+            .push(Item::Clip { clip: name.into() });
+        p.clips.insert(name.into(), c);
+    }
+    let plan = cinecut_model::plan::plan(&p, None).expect("a plan");
+    let paints: Vec<_> = (plan.segments.iter())
+        .map(|s| s.paint.as_deref().expect("a paint").clone())
+        .collect();
+    let prepared = Shelf::new()
+        .prepare(&fs, &dir, paints.iter())
+        .expect("prepared");
+    // The key every picture had before (no file changed since it was chosen).
+    let before = |paint: &cinecut_model::plan::Paint| {
+        let key = serde_json::json!([
+            paint.key(),
+            cinecut_effects::RENDERER_VERSION,
+            serde_json::json!([])
+        ]);
+        format!(
+            "{:016x}",
+            cinecut_model::project::fnv1a64(key.to_string().as_bytes())
+        )
+    };
+    let now: Vec<String> = (paints.iter())
+        .map(|paint| prepared.key(paint).expect("a key").to_string())
+        .collect();
+    assert_eq!(now[0], before(&paints[0]), "a drawing");
+    assert_eq!(now[1], before(&paints[1]), "a drawing under an effect");
+    assert_ne!(
+        now[2],
+        before(&paints[2]),
+        "a graded drawing under an effect"
+    );
+    assert_ne!(now[3], before(&paints[3]), "an effect with lut()");
+    let _ = std::fs::remove_dir_all(dir);
+}

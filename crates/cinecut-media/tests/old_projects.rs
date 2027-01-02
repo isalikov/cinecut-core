@@ -3,7 +3,7 @@
 //! any FFmpeg version, and a difference shows which filter changed. Nothing here runs FFmpeg or
 //! opens a file, and every path is made up, so the text is the same on every machine.
 //!
-//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced five times after
+//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced six times after
 //! 0.6.0: when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps),
 //! when the growing logo ("mark", with scale keys) was blended in 4:2:0, `format=yuv420` in its
 //! six `overlay` lines (with the transitions on V1, FFmpeg 9 blended it in 4:4:4 and held it at
@@ -14,8 +14,10 @@
 //! longer refuses a film with a clip from after the end of its source's sound, and when every read
 //! of a source's sound was placed by its timestamps (`aresample=48000:first_pts=0`), A2..A9 were
 //! read from half a second before their in points as V1 is, and sound read from its source's start
-//! was no longer sought (D61): the sound runs only. A change that is meant to alter how
-//! existing films look replaces it with the file named in the failure; nothing else does.
+//! was no longer sought (D61): the sound runs only; and when every look was baked exactly, as a
+//! table per channel, a cube of saturation and the LUT on its own grid instead of one cube of 33³
+//! points (D69): the looks' filters only. A change that is meant to alter how existing films look
+//! replaces it with the file named in the failure; nothing else does.
 
 use cinecut_media::Profile;
 use cinecut_media::render::{LookFiles, TitleImage, compile_part_picture, compile_part_sound};
@@ -23,6 +25,7 @@ use cinecut_model::Project;
 use cinecut_model::duck::duck_keys;
 use cinecut_model::plan::{Master, RenderPlan, plan};
 use cinecut_model::time::Time;
+use cinecut_perception::look::{Stage, stages};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -69,19 +72,32 @@ fn planned(p: &Project, range: Option<(i64, i64)>) -> RenderPlan {
     plan
 }
 
-/// The files a render writes first: one image per title, one baked cube per look, named after
-/// what it does.
+/// The files a render writes first: one image per title, one file per stage of each look (a
+/// table, a cube of saturation, the LUT; `perception::look::stages`), named after what it does.
 fn made_up_files(plan: &RenderPlan) -> (Vec<TitleImage>, LookFiles) {
     let titles = plan.titles.iter().enumerate().map(|(j, t)| TitleImage {
         path: PathBuf::from(format!("/titles/{}.png", t.id)),
         x: 100 + j as i64,
         y: 200 - j as i64,
     });
-    let looks = (plan.segments.iter().filter_map(|s| s.look.as_ref()))
+    let mut looks = LookFiles::new();
+    for l in (plan.segments.iter().filter_map(|s| s.look.as_ref()))
         .chain(plan.overlays.iter().filter_map(|o| o.look.as_ref()))
         .chain(plan.look.as_ref())
-        .map(|l| (l.key(), PathBuf::from(format!("/looks/{}.cube", l.key()))));
-    (titles.collect(), looks.collect())
+    {
+        // The LUTs are made up too: each a 3D cube, applied on its own grid.
+        let grade = stages(&l.grade, None);
+        let kinds = (grade.iter().map(Stage::is_table)).chain(l.lut.as_ref().map(|_| false));
+        let files = kinds.enumerate().map(|(k, table)| {
+            let name = match k {
+                0 => format!("/looks/{}.cube", l.key()),
+                k => format!("/looks/{}.{k}.cube", l.key()),
+            };
+            (PathBuf::from(name), table)
+        });
+        looks.insert(l.key(), files.collect());
+    }
+    (titles.collect(), looks)
 }
 
 /// One argument per line, and one filter chain per line of the graph.

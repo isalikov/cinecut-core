@@ -40,8 +40,13 @@ pub use facts::{
 };
 pub use image::{image_size, still_canvas};
 pub use library::Library;
-pub use paint::{Canvas, Painter, check, check_drawing, draw};
+pub use paint::{Canvas, Painter, check, check_drawing, draw, paint_grade, paint_look};
 pub use yuv::{Planes, Rect};
 
 /// Part of every cache key of a picture this crate makes. Raise it when pixels change.
 pub const RENDERER_VERSION: u32 = 1;
+
+/// Part of the cache key of a picture with a look or a LUT, which the painter bakes (kept out of
+/// the keys of other pictures). Raise it when baked looks change.
+/// 2: every look baked exactly, in the stages FFmpeg gets too, not one cube of 33³ points (D69).
+pub const LOOKS_VERSION: u32 = 2;

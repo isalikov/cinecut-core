@@ -1072,7 +1072,13 @@ dropped (the owner, 2026-12-28: not needed).
     to watch a hidden face through. Two boxes that lead to different places are named in the
     reply, lint and `watch`; a project file is not trusted (places and follows out of range are
     refused on open, `smooth` costs time in proportion to the frames).
-- [ ] **P14.2 Colour wheels and curves.**
+- [x] **P14.2 Colour wheels and curves.** Done (D69): `lift`, `gamma`, `gain` (exactly an ASC CDL),
+  `curve`, `curve_r/_g/_b` (Fritsch-Carlson monotone cubic, ends implied); every look baked in stages
+  (a 65,536-point table per channel, a 2³ cube for saturation, the LUT on its own grid, each left out
+  where it changes nothing), within 1 level of the arithmetic in FFmpeg, the painter and layers, older
+  grades and LUTs included (they were up to 3 levels off, more for strong ones); `RENDER_VERSION` 9,
+  `cinecut_effects::LOOKS_VERSION` 2; format version 6 only for projects with wheels or curves. Not
+  done here: exchanging grades as CDL (ROADMAP).
   - `grade()` gains `lift`, `gamma`, `gain` (one number or `(r, g, b)`; ASC CDL is the alternative:
     choose one, say why) and `curve` (points `[(x, y), ...]` of the BT.709 values, monotone cubic so
     that it never overshoots; `curve_r`, `curve_g`, `curve_b` likewise). On clips, overlays, the
@@ -1080,7 +1086,9 @@ dropped (the owner, 2026-12-28: not needed).
     ROADMAP's "keyframed grades" is done by effects; say so there).
   - The 33-point table of `bake`: measure its error against the exact arithmetic for steep curves;
     raise the size or bake one-dimensional curves apart if a pixel can be more than one 8-bit level
-    off. Neutral values leave the table and the arguments of existing films unchanged.
+    off. Neutral values leave the table and the arguments of existing films unchanged. (Changed in
+    the work: every look is baked exactly, so films with a grade or a LUT get new look filters and
+    colours within 1 level; films without one keep their arguments.)
   - OTIO/FCPXML metadata, `Look::key`, `split`, lint `BAD_GRADE`, project format (version rises only
     for projects that use them).
 - [ ] **P14.3 Downbeats.**
@@ -1137,6 +1145,12 @@ dropped (the owner, 2026-12-28: not needed).
     at once (a new key of kept frames, proxies made again, the goldens of renders checked).
   - Accept: memory, CPU and time before and after on the same footage, at 640 px and at the
     proxy's 720p; no frame changes where no change is intended.
+- [ ] **P14.9 Numbers to judge colour by.** Proposed in P14.2. `watch` shows exact frames, but a
+  model reads small casts poorly from a picture: matching two cameras or "cooler shadows" wants
+  numbers. `inspect q=colour target= times=` would give for each frame the mean R, G, B of the darkest
+  tenth, the middle and the brightest tenth of luma, and the share clipped at either end, from the
+  frames `watch` decodes anyway. Cost: about 20 o200k tokens of schema, of the 18 left (1,472 of 1,490):
+  make room first or raise the budget with the owner. No text may suggest grading.
 
 ---
 

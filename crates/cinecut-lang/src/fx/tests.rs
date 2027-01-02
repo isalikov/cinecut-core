@@ -916,7 +916,7 @@ fn definitions_are_checked_with_places() {
         ),
         (
             "effect e() {\n  picture | grade(saturaton=0)\n}",
-            "line 2:19: grade() has no argument 'saturaton' (did you mean 'saturation'?); it takes exposure, contrast, saturation, temp, tint",
+            "line 2:19: grade() has no argument 'saturaton' (did you mean 'saturation'?); it takes exposure, contrast, saturation, temp, tint, lift, gamma, gain, curve, curve_r, curve_g, curve_b",
         ),
         (
             "effect e() {\n  k = 1\n}",
@@ -2094,4 +2094,40 @@ fn an_effect_that_shows_from_or_to_is_a_transition() {
     // A parameter or a name of its own called `from` is a value, as before.
     let fx = compile("effect e(from=0) {\n  picture | opacity(from)\n}");
     assert!(!fx.is_transition());
+}
+
+#[test]
+fn wheels_and_curves_on_a_layer_follow_time() {
+    let fx = compile(
+        "effect warm() {\n  picture | grade(lift=(0, 0, 0.02 * p), gamma=1 + p, curve=[(0.5, 0.5 + 0.1 * p)], curve_b=[(0.5, 0.45)])\n}",
+    );
+    let b = bind(&fx);
+    let at = |t: f64| match &b.frame(secs(t), &Mono).unwrap()[0].ops[0] {
+        LayerOp::Grade(g) => g.clone(),
+        other => panic!("{other:?}"),
+    };
+    let (start, end) = (at(0.0), at(2.0));
+    assert_eq!(start.lift, [0.0; 3]);
+    assert_eq!(start.gamma, [1.0; 3]);
+    assert_eq!(start.curve, vec![[0.5, 0.5]]);
+    assert_eq!(start.curve_b, vec![[0.5, 0.45]]);
+    assert!(end.lift[2] > 0.019 && end.gamma[0] > 1.9 && end.curve[0][1] > 0.59);
+    // Kinds are checked as the effect is defined, values at each frame.
+    assert!(
+        compile_err("effect x() {\n  picture | grade(curve=0.5)\n}")
+            .contains("curve must be points [(x, y), ...], got a number")
+    );
+    assert!(
+        compile_err("effect x() {\n  picture | grade(lift=\"a\")\n}")
+            .contains("lift must be a number or (r, g, b), got a text")
+    );
+    let bad = compile("effect x() {\n  picture | grade(curve=[(0.5, 0.5), (0.5 - p, 0.6)])\n}");
+    let err = bind(&bad).frame(secs(0.5), &Mono).unwrap_err().to_string();
+    assert!(err.contains("x must rise"), "{err}");
+    let bad = compile("effect x() {\n  picture | grade(gain=(1, 1))\n}");
+    let err = bind(&bad).frame(secs(0.5), &Mono).unwrap_err().to_string();
+    assert!(
+        err.contains("gain must be a number or (r, g, b), got a list of 2"),
+        "{err}"
+    );
 }

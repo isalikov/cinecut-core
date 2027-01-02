@@ -1735,6 +1735,37 @@ fn grades_and_luts_on_clips_and_the_whole_frame() {
     assert_eq!((d.grade.exposure, d.grade.contrast), (0.5, 1.1));
     let whole = p.settings.look.clone().unwrap();
     assert_eq!((whole.grade.temp, whole.lut.unwrap().mix), (-0.2, 1.0));
+    // Wheels take one number or (r, g, b), curves points; they change only what is given.
+    let p = run(&format!(
+        "{src}\nw = c | grade(lift=(0, 0, 0.03), gamma=1.2, curve=[(0.25, 0.2), (0.75, 0.8)], curve_r=[(0.5, 0.55)])\nv = w | grade(curve_r=[])"
+    ))
+    .unwrap()
+    .project;
+    let w = p.clips["w"].look.clone().unwrap().grade;
+    assert_eq!(
+        w,
+        Grade {
+            exposure: 0.5,
+            saturation: 1.2,
+            lift: [0.0, 0.0, 0.03],
+            gamma: [1.2; 3],
+            curve: vec![[0.25, 0.2], [0.75, 0.8]],
+            curve_r: vec![[0.5, 0.55]],
+            ..Grade::default()
+        }
+    );
+    let v = p.clips["v"].look.clone().unwrap().grade;
+    assert!(v.curve_r.is_empty() && v.curve == w.curve);
+    assert!(
+        run(&format!("{src}\nx = c | grade(lift=(1, 2))"))
+            .unwrap_err()
+            .contains("lift must be a number or (r, g, b)")
+    );
+    assert!(
+        run(&format!("{src}\nx = c | grade(curve=[0.5, 0.6])"))
+            .unwrap_err()
+            .contains("curve must be points [(x, y), ...]")
+    );
     // grade() and lut() reset; a neutral look is not stored.
     let p = run(&format!("{src}\nc = c | grade() | lut()\ngrade()\nlut()"))
         .unwrap()
@@ -1750,7 +1781,7 @@ fn grades_and_luts_on_clips_and_the_whole_frame() {
             .unwrap_err()
             .contains("give the file first")
     );
-    assert!(run("a = load(\"a.mp4\")\nc = a | grade(gamma=2)").is_err());
+    assert!(run("a = load(\"a.mp4\")\nc = a | grade(hue=2)").is_err());
 }
 
 #[test]

@@ -366,6 +366,13 @@ fn look() -> Look {
             saturation: 1.2,
             temp: 0.1,
             tint: -0.1,
+            lift: [0.0, 0.0, 0.02],
+            gamma: [1.1, 1.0, 1.0],
+            gain: [1.05, 1.0, 0.95],
+            curve: vec![[0.25, 0.2], [0.75, 0.8]],
+            curve_r: vec![[0.5, 0.55]],
+            curve_g: vec![[0.0, 0.02], [1.0, 0.98]],
+            curve_b: vec![[0.5, 0.45]],
         },
         lut: Some(Lut {
             path: "/abs/warm.cube".into(),
@@ -479,7 +486,7 @@ fn clip(id: &str, asset: &str) -> Clip {
     }
 }
 
-/// A project that sets every field of every type in a file (format version 5).
+/// A project that sets every field of every type in a file (format version 6).
 fn every_field() -> Project {
     let mut assets = BTreeMap::new();
     assets.insert(
@@ -619,7 +626,7 @@ fn every_field() -> Project {
     };
     Project {
         format: "cinecut-project".into(),
-        version: 5,
+        version: 6,
         name: "Every field".into(),
         settings: Settings {
             fps: Rate {
@@ -710,7 +717,7 @@ fn a_project_with_every_field_passes_and_reads_back() {
     let p = every_field();
     let text = p.to_json();
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], 5);
+    assert_eq!(v["version"], 6);
     passes(&v);
     // What is written is read back as it was.
     assert_eq!(Project::from_json(&text).unwrap(), p);
@@ -792,7 +799,23 @@ fn files_of_the_tests_and_documents_pass() {
 /// The version gates: content a version did not know is refused in a file of that version.
 #[test]
 fn a_version_holds_only_what_it_knows() {
-    let full: Value = serde_json::from_str(&every_field().to_json()).unwrap();
+    let mut full: Value = serde_json::from_str(&every_field().to_json()).unwrap();
+    let mut v = full.clone();
+    v["version"] = json!(5);
+    fails(&v, "/clips/bed/look/grade/curve: not allowed here");
+    // Without wheels and curves, the next gate.
+    let plain = |g: &mut Value| {
+        if let Some(g) = g.as_object_mut() {
+            g.retain(|k, _| {
+                !["lift", "gamma", "gain"].contains(&k.as_str()) && !k.starts_with("curve")
+            });
+        }
+    };
+    let grade = |v: &mut Value| v.pointer_mut("/look/grade").map(plain);
+    grade(&mut full["settings"]);
+    for c in full["clips"].as_object_mut().unwrap().values_mut() {
+        grade(c);
+    }
     let mut v = full.clone();
     v["version"] = json!(4);
     fails(&v, "/follows: not allowed here");
@@ -806,8 +829,27 @@ fn a_version_holds_only_what_it_knows() {
     v["version"] = json!(1);
     fails(&v, "not allowed here");
     // And what each version holds agrees with the version the model writes it with.
-    for version in 1..=5 {
+    for version in 1..=6 {
         let mut p = every_field();
+        if version < 6 {
+            let plain = |l: &mut Look| {
+                l.grade = Grade {
+                    lift: [0.0; 3],
+                    gamma: [1.0; 3],
+                    gain: [1.0; 3],
+                    curve: Vec::new(),
+                    curve_r: Vec::new(),
+                    curve_g: Vec::new(),
+                    curve_b: Vec::new(),
+                    ..l.grade.clone()
+                };
+            };
+            p.settings.look.iter_mut().for_each(plain);
+            p.clips
+                .values_mut()
+                .filter_map(|c| c.look.as_deref_mut())
+                .for_each(plain);
+        }
         if version < 5 {
             p.follows.clear();
             for c in p.clips.values_mut() {
@@ -887,6 +929,6 @@ fn broken_files_fail() {
     v["format"] = json!("other");
     fails(&v, "/format");
     let mut v = full;
-    v["version"] = json!(6);
-    fails(&v, "/version: 6 is above 5");
+    v["version"] = json!(7);
+    fails(&v, "/version: 7 is above 6");
 }

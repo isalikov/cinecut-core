@@ -1270,8 +1270,33 @@ fn fill(dst: &mut [u8], c: [u8; 4], k: u32, first: bool) {
     }
 }
 
-/// A grade for 8-bit values: white balance, exposure and contrast per channel from tables, then
-/// saturation, exactly as `cinecut_perception::look::grade_rgb` computes them.
+/// Straight 8-bit colours through a look as the painter applies it to a clip's picture (`lut`
+/// is the LUT file with its mix), so a check can hold them against FFmpeg's filters.
+pub fn paint_look(
+    grade: &Grade,
+    lut: Option<(&cinecut_perception::look::Cube, f64)>,
+    colours: &[[u8; 3]],
+) -> Vec<[u8; 3]> {
+    let baked = Baked::new(grade, lut);
+    colours.iter().map(|&c| baked.rgb(c)).collect()
+}
+
+/// Straight 8-bit colours through `grade(...)` on a layer of an effect.
+pub fn paint_grade(grade: &Grade, colours: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let t = GradeTable::new(grade);
+    colours
+        .iter()
+        .map(|&[r, g, b]| {
+            let mut px = [r, g, b, 255];
+            t.apply(&mut px);
+            [px[0], px[1], px[2]]
+        })
+        .collect()
+}
+
+/// A grade for 8-bit values: every step before saturation per channel from tables (white
+/// balance, exposure, contrast, wheels, curves), then saturation, exactly as
+/// `cinecut_perception::look::grade_rgb` computes them.
 struct GradeTable {
     pre: [[f64; 256]; 3],
     saturation: f64,
@@ -1279,15 +1304,11 @@ struct GradeTable {
 
 impl GradeTable {
     fn new(g: &Grade) -> GradeTable {
-        use cinecut_perception::look::{from_linear, mid_grey, to_linear};
-        let gain = 2f64.powf(g.exposure);
-        let wb = [1.0 + 0.2 * g.temp, 1.0 - 0.2 * g.tint, 1.0 - 0.2 * g.temp];
-        let p = mid_grey();
+        let p = cinecut_perception::look::Prepared::new(g);
         let mut pre = [[0.0; 256]; 3];
         for (i, table) in pre.iter_mut().enumerate() {
             for (v, out) in table.iter_mut().enumerate() {
-                let c = from_linear((to_linear(v as f64 / 255.0) * wb[i] * gain).clamp(0.0, 1.0));
-                *out = p + (c - p) * g.contrast;
+                *out = p.channel(i, v as f64 / 255.0);
             }
         }
         GradeTable {
@@ -1364,6 +1385,7 @@ mod tests {
             saturation: 0.4,
             temp: 0.5,
             tint: -0.3,
+            ..Grade::default()
         };
         let t = GradeTable::new(&g);
         for &rgb in &[[255u8, 0, 0], [10, 200, 90], [128, 128, 128], [0, 0, 0]] {

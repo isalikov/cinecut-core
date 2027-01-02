@@ -95,14 +95,26 @@ const fn op(name: &'static str, params: &'static [&'static str], required: usize
     }
 }
 
+/// The parameters of `grade()`, in the order of `Op::Grade`.
+pub(crate) const GRADE: &[&str] = &[
+    "exposure",
+    "contrast",
+    "saturation",
+    "temp",
+    "tint",
+    "lift",
+    "gamma",
+    "gain",
+    "curve",
+    "curve_r",
+    "curve_g",
+    "curve_b",
+];
+
 /// Operations on layers: name and parameters. `mask` also takes the named values of its drawing.
 pub(crate) const OPS: &[Sig] = &[
     op("opacity", &["value"], 1),
-    op(
-        "grade",
-        &["exposure", "contrast", "saturation", "temp", "tint"],
-        0,
-    ),
+    op("grade", GRADE, 0),
     op("lut", &["file", "mix"], 1),
     op(
         "transform",
@@ -146,6 +158,10 @@ enum Want {
     List4,
     /// A number, or `(x, y)`.
     NumOrList2,
+    /// A number, or `(r, g, b)`.
+    NumOrList3,
+    /// Points `[(x, y), ...]`.
+    Points,
 }
 
 impl Want {
@@ -156,6 +172,8 @@ impl Want {
             Want::List2 => "(x, y)",
             Want::List4 => "(left, top, right, bottom)",
             Want::NumOrList2 => "a number or (x, y)",
+            Want::NumOrList3 => "a number or (r, g, b)",
+            Want::Points => "points [(x, y), ...]",
         }
     }
 }
@@ -662,14 +680,21 @@ impl<'a> Compiler<'a> {
         let mut args = Vec::new();
         for (e, name) in given.into_iter().zip(sig.params) {
             let v = self.arg_at(c, e)?;
-            self.numeric(
-                &v,
-                if sig.name == "opacity" {
-                    "opacity"
-                } else {
-                    name
-                },
-            )?;
+            match *name {
+                // Wheels take a number or (r, g, b), curves a list of points.
+                "lift" | "gamma" | "gain" => self.wanted(&v, "grade", name, Want::NumOrList3)?,
+                "curve" | "curve_r" | "curve_g" | "curve_b" => {
+                    self.wanted(&v, "grade", name, Want::Points)?;
+                }
+                _ => self.numeric(
+                    &v,
+                    if sig.name == "opacity" {
+                        "opacity"
+                    } else {
+                        name
+                    },
+                )?,
+            }
             args.push(v);
         }
         Ok(match sig.name {
@@ -809,7 +834,10 @@ impl<'a> Compiler<'a> {
             Want::Num => matches!(kind, Kind::Number | Kind::Bool),
             Want::Text => kind == Kind::Text,
             Want::List2 | Want::List4 => kind == Kind::List,
-            Want::NumOrList2 => matches!(kind, Kind::Number | Kind::Bool | Kind::List),
+            Want::NumOrList2 | Want::NumOrList3 => {
+                matches!(kind, Kind::Number | Kind::Bool | Kind::List)
+            }
+            Want::Points => kind == Kind::List,
         };
         if ok {
             return Ok(());

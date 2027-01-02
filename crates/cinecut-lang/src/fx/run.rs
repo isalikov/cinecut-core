@@ -235,35 +235,7 @@ impl Cx<'_> {
             Op::Mask(m) => self.mask(m)?,
             Op::Opacity(v) => LayerOp::Opacity(self.unit(v, "opacity")?),
             Op::Grade(values) => {
-                let mut g = Grade::default();
-                let fields = [
-                    &mut g.exposure,
-                    &mut g.contrast,
-                    &mut g.saturation,
-                    &mut g.temp,
-                    &mut g.tint,
-                ];
-                for (slot, v) in fields.into_iter().zip(values.iter()) {
-                    if let Some((n, at)) = v {
-                        *slot = self.num(n, *at, "a grade value")?;
-                    }
-                }
-                if let Some((name, v, range)) = g.invalid() {
-                    let at = values
-                        .iter()
-                        .zip(["exposure", "contrast", "saturation", "temp", "tint"])
-                        .find(|(_, k)| *k == name)
-                        .and_then(|(v, _)| v.as_ref())
-                        .map(|v| v.1)
-                        .unwrap_or_default();
-                    return fail(
-                        at,
-                        format!(
-                            "grade: {name} {} is outside {range}",
-                            super::value::num_text(v)
-                        ),
-                    );
-                }
+                let g = self.grade(values)?;
                 LayerOp::Grade(g)
             }
             Op::Lut(file, mix) => {
@@ -547,6 +519,96 @@ impl Cx<'_> {
             V::List(items) => Err(wrong(format!("a list of {}", items.len()))),
             other => Err(wrong(a(other.kind()).to_string())),
         }
+    }
+
+    /// The grade of `grade(...)` on a layer at this frame, every value checked.
+    fn grade(&mut self, values: &[Option<(Node, Pos)>; 12]) -> R<Grade> {
+        let mut g = Grade::default();
+        let at = |name: &str| {
+            super::compile::GRADE
+                .iter()
+                .position(|n| *n == name)
+                .and_then(|i| values[i].as_ref())
+        };
+        let numbers = [
+            &mut g.exposure,
+            &mut g.contrast,
+            &mut g.saturation,
+            &mut g.temp,
+            &mut g.tint,
+        ];
+        for (slot, v) in numbers.into_iter().zip(values.iter()) {
+            if let Some((n, at)) = v {
+                *slot = self.num(n, *at, "a grade value")?;
+            }
+        }
+        for (i, name) in [(5, "lift"), (6, "gamma"), (7, "gain")] {
+            if let Some(v) = &values[i] {
+                let rgb = self.numbers::<3>(v, "grade", name, "a number or (r, g, b)", true)?;
+                match name {
+                    "lift" => g.lift = rgb,
+                    "gamma" => g.gamma = rgb,
+                    _ => g.gain = rgb,
+                }
+            }
+        }
+        for (i, name) in [
+            (8, "curve"),
+            (9, "curve_r"),
+            (10, "curve_g"),
+            (11, "curve_b"),
+        ] {
+            if let Some(v) = &values[i] {
+                let points = self.points(v, name)?;
+                match i {
+                    8 => g.curve = points,
+                    9 => g.curve_r = points,
+                    10 => g.curve_g = points,
+                    _ => g.curve_b = points,
+                }
+            }
+        }
+        if let Some((name, v, range)) = g.invalid() {
+            return fail(
+                at(name).map(|v| v.1).unwrap_or_default(),
+                format!(
+                    "grade: {name} {} is outside {range}",
+                    super::value::num_text(v)
+                ),
+            );
+        }
+        if let Some((name, msg)) = g.fault() {
+            return fail(
+                at(name).map(|v| v.1).unwrap_or_default(),
+                format!("grade: {msg}"),
+            );
+        }
+        Ok(g)
+    }
+
+    /// Points `[(x, y), ...]` of a curve.
+    fn points(&mut self, (n, at): &(Node, Pos), name: &str) -> R<Vec<[f64; 2]>> {
+        let wrong = |got: String| {
+            Fail::at(
+                *at,
+                format!("grade: {name} must be points [(x, y), ...], got {got}"),
+            )
+        };
+        let items = match self.eval(n)? {
+            V::List(items) => items,
+            other => return Err(wrong(a(other.kind()).to_string())),
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items.iter() {
+            match item {
+                V::List(p) if p.len() == 2 => match (&p[0], &p[1]) {
+                    (V::Num(x), V::Num(y)) => out.push([*x, *y]),
+                    _ => return Err(wrong("a point that is not two numbers".into())),
+                },
+                other => return Err(wrong(format!("a list with {}", a(other.kind())))),
+            }
+        }
+        Ok(out)
     }
 
     /// A number in 0..1 (rounding error just outside it is clamped).

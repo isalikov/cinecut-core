@@ -46,8 +46,8 @@ pub const PROJECT_FORMAT: &str = "cinecut-project";
 /// The newest format version this build reads and writes. Version 1 is a project without
 /// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them (0.6.0);
 /// version 3 has a clip with speed keys or freezes (0.7.0); version 4 has a picture (0.8.0);
-/// version 5 has an object followed.
-pub const PROJECT_VERSION: u32 = 5;
+/// version 5 has an object followed (0.9.0); version 6 has a colour wheel or a curve.
+pub const PROJECT_VERSION: u32 = 6;
 
 /// The length of a clip of a picture that nothing trims: the asset's `media.duration`. A picture
 /// has no length of its own; 5 s is about as long as a photo holds the eye in a slideshow.
@@ -1806,11 +1806,21 @@ impl Project {
         Some((v.display_width, v.display_height))
     }
 
-    /// The format version the project is written with: 5 when it follows an object; 4 when it
-    /// has a picture; 3 when a clip has speed keys or freezes, or an effect shows other clips or
-    /// draws a transition; 2 when it has a drawing or an effect, otherwise 1, so files without
-    /// them stay byte for byte what 0.5.0 to 0.8.0 wrote.
+    /// The format version the project is written with: 6 when a look uses a colour wheel or a
+    /// curve; 5 when it follows an object; 4 when it has a picture; 3 when a clip has speed keys
+    /// or freezes, or an effect shows other clips or draws a transition; 2 when it has a drawing
+    /// or an effect, otherwise 1, so files without them stay byte for byte what 0.5.0 to 0.8.0
+    /// wrote.
     pub fn format_version(&self) -> u32 {
+        let wheels = |l: &crate::look::Look| l.grade.has_wheels_or_curves();
+        if self.settings.look.as_ref().is_some_and(wheels)
+            || self
+                .clips
+                .values()
+                .any(|c| c.look.as_deref().is_some_and(wheels))
+        {
+            return 6;
+        }
         if !self.follows.is_empty() {
             return 5;
         }
@@ -2346,7 +2356,7 @@ impl Project {
         serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
     }
 
-    /// Reads versions 1 to 5; `version` is then the one the content needs.
+    /// Reads versions 1 to 6; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
         /// What says whether this build can read the file at all.
         #[derive(Deserialize)]

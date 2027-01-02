@@ -21,9 +21,15 @@ Replies now follow two rules: data is always an object, and times are seconds (e
 
 - [docs/API.md](docs/API.md): what is stable, the units, how a change is announced. [docs/schema/project.schema.json](docs/schema/project.schema.json): the project file in JSON Schema 2020-12, every format version. [docs/schema/contract.txt](docs/schema/contract.txt): the tools, arguments, reply fields, diagnostic codes, commands and exit codes, checked by tests.
 - When lint stops a call (`eval` in strict mode, `export`, `watch target=timeline`), the error carries `structuredContent.diagnostics`. The CLI decides exit code 3 from them, no longer from the text.
+- Colour wheels and curves: `grade(lift=, gamma=, gain=)`, each one number or `(r, g, b)` (lift is where black goes, gain where white goes, gamma bends the middle; together exactly an ASC CDL), and `grade(curve=[(x, y), ...])`, `curve_r`, `curve_g`, `curve_b` (monotone cubics through up to 16 points, `(0, 0)` and `(1, 1)` implied). On clips, overlays, the whole frame and in effects, where they may change on every frame. Renders apply them within 1 level of 255 of their arithmetic, steep curves and strong gammas included (D69). A project that uses them is written as format version 6; OTIO keeps them in `metadata.cinecut.look`.
+
+### Changed
+
+- Grades and LUTs are exact: exposure, contrast, saturation, temperature, tint and LUTs are now applied within 1 level of 255 of their arithmetic, in FFmpeg and in pictures Cinecut draws. Renders baked each look into one cube of 33³ points, which was up to about 3 levels of 255 off for ordinary grades (exposure 0.3, contrast 1.1, saturation 1.2, temperature 0.2: 3.2 at most, 6 % of colours more than one level off), 5 for contrast 3, 7 for saturation 4, 29 for contrast 4 with saturation 4, about 2.5 for a grade followed by a LUT and 1.2 for a 65-point LUT alone (D69). A film with a grade or a LUT exported again has slightly different colours. Every export made before is told `stale` (made before a fix of the renderer), and previews are made again once. Films without a grade or a LUT keep their FFmpeg arguments and pixels.
 
 ### Fixed
 
+- A clip's grade and LUT change its picture only: on the main track they coloured the black bars beside it, and the black where a photo or a drawing is transparent, too (a lifted black made the bars grey). The whole frame's look still applies to all of it.
 - Frames `watch` shows have the exact colours of their source: they were up to 3 levels of 255 too dark in greys and up to 8 off in colours. Films were always exact.
 - The info `LETTERBOX` said "with black bars" also where an effect or a zoom on the clip may fill the frame; there it now says so.
 

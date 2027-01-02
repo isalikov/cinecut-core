@@ -187,7 +187,9 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// sound that starts after the picture, and Matroska and WebM sought between a key frame and the
 /// next block of sound; A2..A9 decoded from half a second before their in point (D61).
 /// 8: a join of the picture with a piece of one frame counts its frames again (D66).
-pub const RENDER_VERSION: u32 = 8;
+/// 9: every look baked exactly, a table per channel, then saturation and the LUT on its own
+/// grid, not one cube of 33³ points (D69).
+pub const RENDER_VERSION: u32 = 9;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -480,12 +482,40 @@ pub(crate) fn convert(p: &SourcePicture) -> String {
 pub(crate) const SDR709: &str =
     "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
-/// Baked looks of a render: one 3D `.cube` per distinct look (`Look::key`).
-pub type LookFiles = std::collections::BTreeMap<String, PathBuf>;
+/// Baked looks of a render, by `Look::key`: the `.cube` files of each distinct look in the order
+/// they apply, `true` for a table (`lut1d`), `false` for a cube (`lut3d`).
+#[derive(Debug, Clone, Default)]
+pub struct LookFiles(std::collections::BTreeMap<String, Vec<(PathBuf, bool)>>);
+
+impl LookFiles {
+    pub fn new() -> LookFiles {
+        LookFiles::default()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&[(PathBuf, bool)]> {
+        self.0.get(key).map(Vec::as_slice)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn insert(&mut self, key: String, files: Vec<(PathBuf, bool)>) {
+        self.0.insert(key, files);
+    }
+}
 
 /// Bake every look the plans use (clips, the whole frame, and footage decoded for its effects)
-/// into `dir`: the grade, then the LUT file read again and blended by its mix, as one 33³ LUT
-/// (`perception::look::bake`).
+/// into `dir`: the grade, then the LUT file read again and blended by its mix, in the stages of
+/// `perception::look::stages`.
 pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaError> {
     let mut files = LookFiles::new();
     let looks = plans.iter().flat_map(|p| {
@@ -502,31 +532,50 @@ pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaEr
             .chain(painted)
     });
     for look in looks {
-        let key = look.key();
-        if files.contains_key(&key) {
-            continue;
-        }
-        let cube = match &look.lut {
-            Some(l) => {
-                let text = std::fs::read_to_string(&l.path)
-                    .map_err(|e| MediaError::Io(format!("cannot read LUT '{}': {e}", l.path)))?;
-                let cube = cinecut_perception::look::parse_cube(&text)
-                    .map_err(|e| MediaError::Parse(format!("LUT '{}': {e}", l.path)))?;
-                Some((cube, l.mix))
-            }
-            None => None,
-        };
-        let text = cinecut_perception::look::bake(&look.grade, cube.as_ref().map(|(c, m)| (c, *m)));
-        let file = dir.join(format!("look{}.cube", files.len()));
-        std::fs::write(&file, text).map_err(|e| MediaError::Io(e.to_string()))?;
-        files.insert(key, file);
+        bake_look(look, dir, &mut files)?;
     }
     Ok(files)
 }
 
-/// The filters that apply a baked look, ending with a comma (empty without a look): to
-/// 16-bit RGB with the BT.709 matrix, `lut3d`, back to limited-range BT.709 YUV. `alpha` keeps
-/// an alpha plane through the LUT.
+/// Bake one look into `dir`, once (`files` holds the looks baked before).
+pub fn bake_look(
+    look: &cinecut_model::look::Look,
+    dir: &Path,
+    files: &mut LookFiles,
+) -> Result<(), MediaError> {
+    let key = look.key();
+    if files.contains_key(&key) {
+        return Ok(());
+    }
+    let cube = match &look.lut {
+        Some(l) => {
+            let text = std::fs::read_to_string(&l.path)
+                .map_err(|e| MediaError::Io(format!("cannot read LUT '{}': {e}", l.path)))?;
+            let cube = cinecut_perception::look::parse_cube(&text)
+                .map_err(|e| MediaError::Parse(format!("LUT '{}': {e}", l.path)))?;
+            Some((cube, l.mix))
+        }
+        None => None,
+    };
+    let stages = cinecut_perception::look::stages(&look.grade, cube.as_ref().map(|(c, m)| (c, *m)));
+    let n = files.len();
+    let mut baked = Vec::with_capacity(stages.len());
+    for (k, stage) in stages.iter().enumerate() {
+        let file = dir.join(if k == 0 {
+            format!("look{n}.cube")
+        } else {
+            format!("look{n}.{k}.cube")
+        });
+        std::fs::write(&file, stage.text()).map_err(|e| MediaError::Io(e.to_string()))?;
+        baked.push((file, stage.is_table()));
+    }
+    files.insert(key, baked);
+    Ok(())
+}
+
+/// The filters that apply a baked look, ending with a comma (empty without a look, or for a
+/// look that changes nothing): to 16-bit RGB with the BT.709 matrix, its tables and cubes
+/// ([`look_luts`]), back to limited-range BT.709 YUV. `alpha` keeps an alpha plane through them.
 pub(crate) fn look_filter(
     look: Option<&cinecut_model::look::Look>,
     files: &LookFiles,
@@ -535,14 +584,34 @@ pub(crate) fn look_filter(
     let Some(look) = look else {
         return Ok(String::new());
     };
-    let file = files
+    let luts = look_luts(look, files)?;
+    if luts.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "scale=in_color_matrix=bt709:in_range=tv,format={},{luts}scale=out_color_matrix=bt709:out_range=tv,",
+        if alpha { "gbrap16le" } else { "gbrp16le" },
+    ))
+}
+
+/// The `lut1d` and `lut3d` filters of a baked look on 16-bit RGB, each ending with a comma.
+pub fn look_luts(
+    look: &cinecut_model::look::Look,
+    files: &LookFiles,
+) -> Result<String, MediaError> {
+    let baked = files
         .get(&look.key())
         .ok_or_else(|| MediaError::Unsupported("a look was not baked before rendering".into()))?;
-    Ok(format!(
-        "scale=in_color_matrix=bt709:in_range=tv,format={},lut3d=file='{}':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,",
-        if alpha { "gbrap16le" } else { "gbrp16le" },
-        file.to_string_lossy().replace('\'', "'\\''")
-    ))
+    let mut s = String::new();
+    for (file, table) in baked {
+        let file = file.to_string_lossy().replace('\'', "'\\''");
+        if *table {
+            s.push_str(&format!("lut1d=file='{file}':interp=linear,"));
+        } else {
+            s.push_str(&format!("lut3d=file='{file}':interp=tetrahedral,"));
+        }
+    }
+    Ok(s)
 }
 
 /// Tone mapping of an HDR (PQ or HLG, BT.2020) picture to SDR BT.709: to linear light at a
@@ -802,9 +871,9 @@ fn sound_input(
     )
 }
 
-/// A segment's picture from input `k`: resampled to the timeline rate, stretched, fitted and
-/// letterboxed, converted, graded (`look`, from `look_filter`), padded by repeating its last
-/// frame and cut to its frames.
+/// A segment's picture from input `k`: resampled to the timeline rate, stretched, fitted,
+/// converted, graded (`look`, from `look_filter`), letterboxed, padded by repeating its last
+/// frame and cut to its frames. The look grades the picture, not the bars beside it.
 pub(crate) fn segment_picture(
     k: usize,
     plan: &RenderPlan,
@@ -815,12 +884,16 @@ pub(crate) fn segment_picture(
     look: &str,
 ) -> String {
     let skip = cut.skip - lead.cut;
+    let fit = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{}",
+        convert(picture)
+    );
+    let pad = format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,");
     format!(
-        "[{k}:v:0]{}{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+        "[{k}:v:0]{}{}{},setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
         timed(plan, cut.speed, cut.pace, lead),
         stretch(picture),
-        convert(picture),
-        tonemap(picture),
+        letterboxed(&fit, &pad, &tonemap(picture), look),
         if skip > 0 {
             format!("start_frame={skip}:")
         } else {
@@ -828,6 +901,18 @@ pub(crate) fn segment_picture(
         },
         cut.end - lead.cut
     )
+}
+
+/// A picture fitted (`fit`, without a comma), tone mapped (`tonemap`) and graded (`look`) before
+/// it is letterboxed (`pad`), so that a look leaves the bars black; without a look, letterboxed
+/// first, as films without one always were. Ends without a comma.
+pub(crate) fn letterboxed(fit: &str, pad: &str, tonemap: &str, look: &str) -> String {
+    let body = if look.is_empty() {
+        format!("{fit},{pad}{tonemap}")
+    } else {
+        format!("{fit},{tonemap}{look}{pad}")
+    };
+    body.trim_end_matches(',').to_string()
 }
 
 /// The frame of an overlay item its picture is decoded from: its start when a fade reaches
@@ -983,7 +1068,8 @@ pub(crate) fn still_crop(
 }
 
 /// A picture on V1 from input `k`: fitted into the frame as V1 fits footage (`painted::fitted`
-/// of its upright size `src`), converted and graded once, then `n` frames of it.
+/// of its upright size `src`), converted and graded once (`look`, made with the picture's alpha
+/// where it has one), letterboxed, then `n` frames of it.
 pub(crate) fn still_segment_picture(
     k: usize,
     plan: &RenderPlan,
@@ -997,11 +1083,17 @@ pub(crate) fn still_segment_picture(
         true => still_over_black(k, still.size),
         false => String::new(),
     };
+    let scale = still_scale(false, (r.w.max(2), r.h.max(2)));
+    let pad = format!("pad={w}:{h}:{}:{}:color=black,", r.x, r.y);
+    // A look grades the picture: before it is laid over black where it is transparent (`look`
+    // keeps its alpha then), and before the bars.
+    let body = match (look.is_empty(), still.alpha) {
+        (true, _) => format!("{black}{scale},{pad}"),
+        (false, true) => format!("{look}{black}{scale},{pad}"),
+        (false, false) => format!("{scale},{look}{pad}"),
+    };
     format!(
-        "[{k}:v:0]{black}{},pad={w}:{h}:{}:{}:color=black,{look}setsar=1,format=yuv420p,{SDR709},{}",
-        still_scale(false, (r.w.max(2), r.h.max(2))),
-        r.x,
-        r.y,
+        "[{k}:v:0]{body}setsar=1,format=yuv420p,{SDR709},{}",
         still_loop(plan, n)
     )
 }
@@ -1147,20 +1239,21 @@ fn build(
                     (usize::MAX, lead)
                 };
                 let off = lead.off;
-                let look = if video {
-                    look_filter(seg.look.as_ref(), looks, false)?
-                } else {
-                    String::new()
+                // With the alpha of a picture that has one, so that a look grades what it shows.
+                let look = |alpha: bool| match video {
+                    true => look_filter(seg.look.as_ref(), looks, alpha),
+                    false => Ok(String::new()),
                 };
                 let v = match painted {
                     Some(file) => {
                         args.extend(painted_input(file));
                         input += 1;
-                        painted::segment_chain(input - 1, plan, seg, &look)
+                        let alpha = painted::segment_alpha(seg);
+                        painted::segment_chain(input - 1, plan, seg, (w, h), &look(alpha)?)
                     }
                     None => match still {
-                        Some(st) => still_segment_picture(k, plan, st, n, (w, h), &look),
-                        None => segment_picture(k, plan, cut, picture, lead, (w, h), &look),
+                        Some(st) => still_segment_picture(k, plan, st, n, (w, h), &look(st.alpha)?),
+                        None => segment_picture(k, plan, cut, picture, lead, (w, h), &look(false)?),
                     },
                 };
                 let a = if let Some(file) = stretched {
@@ -3899,5 +3992,119 @@ mod tests {
             grid > 100 && near > 10 * grid && kept > 10_000,
             "{near} {grid} {kept}"
         );
+    }
+
+    /// Looks became exact (D69, `RENDER_VERSION` 9): a part kept from before with a look is never
+    /// taken for one made now. Its key holds the arguments with each baked file replaced by its
+    /// content, and both changed: the filters of a grade, and the files of a look that is still
+    /// one `lut3d` (saturation alone, a LUT alone), from one cube of 33³ points to the exact one.
+    #[test]
+    fn parts_with_looks_kept_from_before_are_not_reused() {
+        use cinecut_model::look::{Grade, Look, Lut};
+        let root = std::env::temp_dir().join(format!("cinecut-old-looks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut lut = String::from("LUT_3D_SIZE 3\n");
+        for b in 0..3 {
+            for g in 0..3 {
+                for r in 0..3 {
+                    let v = |x: i32| f64::from(x) / 2.0;
+                    lut.push_str(&format!("{} {} {}\n", v(r) * 0.9, v(g), v(b) * 0.8 + 0.1));
+                }
+            }
+        }
+        let lut_file = root.join("film.cube");
+        std::fs::write(&lut_file, &lut).unwrap();
+        let backend = Backend {
+            ffmpeg: "ffmpeg".into(),
+            ffprobe: "ffprobe".into(),
+            caps: crate::backend::Capabilities {
+                ffmpeg: "ffmpeg".into(),
+                ffprobe: "ffprobe".into(),
+                version: "9.1".into(),
+                video_encoder: Some("libx264".into()),
+                aac: true,
+                missing_filters: Vec::new(),
+                hwaccels: Vec::new(),
+                tonemap: false,
+            },
+        };
+        let cache = PartCache::new(root.join("parts"), 1 << 30);
+        let out = root.join("out.mp4");
+        let key = |filter: &str, dir: &Path| {
+            let args: Vec<OsString> = ["-i", "file:/m/a.mp4", "-filter_complex", filter]
+                .into_iter()
+                .map(OsString::from)
+                .chain([out.clone().into_os_string()])
+                .collect();
+            cache.key(&backend, &args, &out, &[dir], &[])
+        };
+        let looks = [
+            Grade {
+                exposure: 0.3,
+                contrast: 1.2,
+                saturation: 1.1,
+                ..Grade::default()
+            },
+            Grade {
+                saturation: 0.7,
+                ..Grade::default()
+            },
+            Grade::default(),
+        ]
+        .map(|grade| Look {
+            lut: grade.is_neutral().then(|| Lut {
+                path: lut_file.to_string_lossy().into_owned(),
+                fingerprint: "f".into(),
+                mix: 0.8,
+            }),
+            grade,
+        });
+        for (i, look) in looks.iter().enumerate() {
+            // Now, in two folders: the key follows the content, not the folder.
+            let mut now = Vec::new();
+            for k in 0..2 {
+                let dir = root.join(format!("now{i}-{k}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut files = LookFiles::new();
+                bake_look(look, &dir, &mut files).unwrap();
+                now.push(key(&look_filter(Some(look), &files, false).unwrap(), &dir));
+            }
+            assert_eq!(now[0], now[1]);
+            // Before: one cube of 33³ points of the look, as 0.9 baked it.
+            let dir = root.join(format!("before{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let cube = cinecut_perception::look::parse_cube(&lut).unwrap();
+            let lut = look.lut.as_ref().map(|l| (&cube, l.mix));
+            let mut text = String::from("TITLE \"cinecut look\"\nLUT_3D_SIZE 33\n");
+            for b in 0..33 {
+                for g in 0..33 {
+                    for r in 0..33 {
+                        let c = [r, g, b].map(|v| f64::from(v) / 32.0);
+                        let o = cinecut_perception::look::look_rgb(&look.grade, lut, c);
+                        text.push_str(&format!("{:.6} {:.6} {:.6}\n", o[0], o[1], o[2]));
+                    }
+                }
+            }
+            let file = dir.join("look0.cube");
+            std::fs::write(&file, text).unwrap();
+            let before = format!(
+                "scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='{}':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,",
+                file.display()
+            );
+            let now_filter = {
+                let mut files = LookFiles::new();
+                bake_look(look, &root.join(format!("now{i}-0")), &mut files).unwrap();
+                look_filter(Some(look), &files, false).unwrap()
+            };
+            // Saturation alone and a LUT alone are still one `lut3d`: only the content tells.
+            assert_eq!(
+                now_filter.matches("lut").count() == 1,
+                i > 0,
+                "{now_filter}"
+            );
+            assert_ne!(key(&before, &dir), now[0], "look {i}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

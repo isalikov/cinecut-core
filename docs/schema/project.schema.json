@@ -6,7 +6,7 @@
   "type": "object",
   "properties": {
     "format": {"const": "cinecut-project"},
-    "version": {"type": "integer", "minimum": 1, "maximum": 5},
+    "version": {"type": "integer", "minimum": 1, "maximum": 6},
     "name": {"type": "string"},
     "settings": {"$ref": "#/$defs/settings"},
     "assets": {"type": "object", "additionalProperties": {"$ref": "#/$defs/asset"}},
@@ -30,6 +30,15 @@
   "required": ["format", "version", "name", "settings", "timeline"],
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {"properties": {"version": {"maximum": 5}}},
+      "then": {
+        "properties": {
+          "settings": {"properties": {"look": {"properties": {"grade": {"$ref": "#/$defs/grade_before_6"}}}}},
+          "clips": {"additionalProperties": {"properties": {"look": {"properties": {"grade": {"$ref": "#/$defs/grade_before_6"}}}}}}
+        }
+      }
+    },
     {
       "if": {"properties": {"version": {"maximum": 4}}},
       "then": {"properties": {"follows": false}}
@@ -145,9 +154,35 @@
         "contrast": {"type": "number"},
         "saturation": {"type": "number"},
         "temp": {"type": "number"},
-        "tint": {"type": "number"}
+        "tint": {"type": "number"},
+        "lift": {"$ref": "#/$defs/rgb"},
+        "gamma": {"$ref": "#/$defs/rgb"},
+        "gain": {"$ref": "#/$defs/rgb"},
+        "curve": {"$ref": "#/$defs/curve"},
+        "curve_r": {"$ref": "#/$defs/curve"},
+        "curve_g": {"$ref": "#/$defs/curve"},
+        "curve_b": {"$ref": "#/$defs/curve"}
       },
       "additionalProperties": false
+    },
+    "grade_before_6": {
+      "description": "what a grade holds in format versions 1 to 5: no wheels or curves",
+      "properties": {
+        "lift": false,
+        "gamma": false,
+        "gain": false,
+        "curve": false,
+        "curve_r": false,
+        "curve_g": false,
+        "curve_b": false
+      }
+    },
+    "rgb": {"type": "array", "description": "red, green, blue", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "curve": {
+      "type": "array",
+      "description": "points [x, y] of BT.709 values, x rising; (0, 0) and (1, 1) implied",
+      "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+      "maxItems": 16
     },
     "lut": {
       "type": "object",

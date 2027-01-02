@@ -54,7 +54,7 @@ fn the_version_2_example_reads_and_is_written_back_the_same() {
     let p = Project::from_json(&text).unwrap();
     assert_eq!(p.version, 2);
     assert_eq!(p.format_version(), 2);
-    assert_eq!(PROJECT_VERSION, 5);
+    assert_eq!(PROJECT_VERSION, 6);
     let written: Value = serde_json::from_str(&p.to_json()).unwrap();
     let documented: Value = serde_json::from_str(&text).unwrap();
     if let Some(d) = first_difference("", &documented, &written) {

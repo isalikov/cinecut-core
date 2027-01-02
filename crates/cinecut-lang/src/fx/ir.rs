@@ -105,8 +105,8 @@ pub(crate) enum Src {
 #[derive(Debug)]
 pub(crate) enum Op {
     Opacity((Node, Pos)),
-    /// exposure, contrast, saturation, temp, tint.
-    Grade(Box<[Option<(Node, Pos)>; 5]>),
+    /// The values of `compile::GRADE`, in its order.
+    Grade(Box<[Option<(Node, Pos)>; 12]>),
     Lut(Arc<LutFile>, Option<(Node, Pos)>),
     /// An operation on the pixels of a layer: its values in the order of its parameters, and
     /// the place of the call.

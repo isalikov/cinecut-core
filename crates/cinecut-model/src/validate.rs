@@ -257,11 +257,14 @@ pub fn freezes_problem(c: &crate::project::Clip, asset: &str, len: Time) -> Opti
     None
 }
 
-/// `BAD_GRADE` for a grade value or LUT mix outside its range.
+/// `BAD_GRADE` for a grade value or LUT mix outside its range, a gain not above its lift or a
+/// curve that is not rising points within 0..1.
 fn bad_look(look: Option<&crate::look::Look>, object: &str) -> Option<Diagnostic> {
     let look = look?;
     let msg = if let Some((name, v, range)) = look.grade.invalid() {
         format!("grade {name}={v} must be within {range}")
+    } else if let Some((_, msg)) = look.grade.fault() {
+        format!("grade: {msg}")
     } else {
         let l = look
             .lut

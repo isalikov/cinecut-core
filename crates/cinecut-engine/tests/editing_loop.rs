@@ -215,6 +215,25 @@ fn export_state_is_told_from_the_disk() {
     assert!(s.contains(before), "{s}");
     let s = noted(&|n| n["renderer"]["drawings"] = json!(0));
     assert!(s.contains("export: fresh (out.mp4)"), "{s}");
+    // The renderer before looks were baked exactly (D69): a film without a look is told stale
+    // too, as after every fix (the line cannot tell whether a fix shows in a film), and so is a
+    // graded one.
+    let last = json!(cinecut_media::render::RENDER_VERSION - 1);
+    let s = noted(&|n| n["renderer"]["render"] = last.clone());
+    assert!(s.contains(before), "{s}");
+    let mut e = engine(&dir, Some("edit.cinecut"));
+    let graded = "r1 = red | trim(1s, 2s) | grade(exposure=0.3, contrast=1.1, saturation=1.2)";
+    assert!(e.eval(graded, &EvalOpts::default(), &c).ok);
+    final_out(&mut e);
+    assert!(status(&mut e).contains("export: fresh (out.mp4)"));
+    drop(e);
+    let text = std::fs::read_to_string(&note).unwrap();
+    let mut n: serde_json::Value = serde_json::from_str(&text).unwrap();
+    n["renderer"]["render"] = last;
+    std::fs::write(&note, n.to_string()).unwrap();
+    let s = status(&mut engine(&dir, Some("edit.cinecut")));
+    assert!(s.contains(before), "{s}");
+    std::fs::write(&note, &text).unwrap();
     // A note that names a file outside the allowed roots is not followed.
     let inside = dir.canonicalize().unwrap().join("out.mp4");
     let moved = text.replace(&inside.display().to_string(), "/etc/hosts.mp4");

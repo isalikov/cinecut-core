@@ -297,6 +297,7 @@ pub(crate) fn jobs<'a>(
                 let cut = render::Cut::of(seg);
                 let decode = if picture.still > 0 {
                     let st = render::still_of(plan, path, picture.still)?;
+                    let look = render::look_filter(paint.look.as_ref(), looks, st.alpha)?;
                     still_segment_decode(plan, st, seg.frames, size, &look)
                 } else {
                     segment_decode(plan, cut, *src_in, path, picture, size, &look)
@@ -343,7 +344,7 @@ pub(crate) fn jobs<'a>(
             first: seg.clip_frame,
             count: seg.frames,
             size,
-            alpha: false,
+            alpha: segment_alpha(seg),
             streams,
             own,
             fps: fps.clone(),
@@ -461,7 +462,10 @@ fn shown_streams<'a>(
                     let at = shown_inside(shown.paint, size);
                     still_decode(plan, st, r.crop, at, count, size, &look, false)
                 }
-                _ => still_segment_decode(plan, st, count, size, &look),
+                _ => {
+                    let look = render::look_filter(shown.paint.look.as_ref(), looks, st.alpha)?;
+                    still_segment_decode(plan, st, count, size, &look)
+                }
             };
             (args, 0)
         } else {
@@ -545,34 +549,39 @@ fn shown_decode(
     let (mut args, lead) =
         render::segment_input(plan, cut, src_in, &input.path, &[entry::Stream::Video]);
     let picture = &input.picture;
-    let fit = match shown
+    let (fit, pad) = match shown
         .paint
         .picture_rect((w, h))
         .filter(|_| shown.paint.crop != [0.0; 4])
     {
         Some(r) => {
             let (cx, cy, cw, ch) = r.crop;
-            format!(
-                "crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},pad={w}:{h}:{}:{}:color=black",
-                r.w,
-                r.h,
-                render::convert(picture),
-                r.x,
-                r.y
+            (
+                format!(
+                    "crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{}",
+                    r.w,
+                    r.h,
+                    render::convert(picture),
+                ),
+                format!("pad={w}:{h}:{}:{}:color=black,", r.x, r.y),
             )
         }
-        None => format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
-            render::convert(picture)
+        None => (
+            format!(
+                "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{}",
+                render::convert(picture)
+            ),
+            format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,"),
         ),
     };
+    // The look grades the clip's picture, not the black around it.
     args.extend([
         "-filter_complex".into(),
         format!(
-            "[0:v:0]{}{}{fit},{}{look}setsar=1,format=yuv420p,{SDR709},trim={}end_frame={},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}[p]",
+            "[0:v:0]{}{}{},setsar=1,format=yuv420p,{SDR709},trim={}end_frame={},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}[p]",
             render::timed(plan, input.speed, input.pace.as_deref(), lead),
             render::stretch(picture),
-            render::tonemap(picture),
+            render::letterboxed(&fit, &pad, &render::tonemap(picture), look),
             if skip > lead.cut {
                 format!("start_frame={}:", skip - lead.cut)
             } else {
@@ -1345,13 +1354,33 @@ impl<'a> Painting<'a> {
     }
 }
 
-/// The picture chain of a painted segment in the render's graph: the intermediate, read from
-/// its first frame, on the timeline's clock, graded by `look` (the segment's: a drawn source
-/// without effects keeps its look there).
-pub(crate) fn segment_chain(k: usize, plan: &RenderPlan, seg: &Segment, look: &str) -> String {
+/// Whether the intermediate of a painted segment keeps its transparency: a drawn source without
+/// effects with a look, which the segment's chain grades before laying it over black, so that
+/// what the drawing leaves empty stays black (with effects the painter grades the drawing).
+pub(crate) fn segment_alpha(seg: &Segment) -> bool {
+    seg.look.is_some() && seg.paint.as_deref().is_some_and(|p| p.inputs.is_empty())
+}
+
+/// The picture chain of a painted segment in the render's graph: the intermediate of `size`, read
+/// from its first frame, on the timeline's clock, graded by `look` (the segment's: a drawn source
+/// without effects keeps its look there, painted with its transparency and laid over black after
+/// it, [`segment_alpha`]).
+pub(crate) fn segment_chain(
+    k: usize,
+    plan: &RenderPlan,
+    seg: &Segment,
+    (w, h): (u32, u32),
+    look: &str,
+) -> String {
     let fps = plan.fps.ratio();
+    let black = match segment_alpha(seg) {
+        true => format!(
+            "format=rgba[pb{k}];color=c=black:s={w}x{h}:r={fps},format=rgba[pk{k}];[pk{k}][pb{k}]overlay=format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,"
+        ),
+        false => String::new(),
+    };
     format!(
-        "[{k}:v:0]{},fps={fps}:start_time=0,{look}setsar=1,format=yuv420p,{SDR709},trim=end_frame={},setpts=PTS-STARTPTS",
+        "[{k}:v:0]{},fps={fps}:start_time=0,{look}{black}setsar=1,format=yuv420p,{SDR709},trim=end_frame={},setpts=PTS-STARTPTS",
         clock(plan),
         seg.frames
     )

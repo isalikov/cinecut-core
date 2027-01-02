@@ -154,7 +154,7 @@ effect NAME(param=default, ...) { lines }, one per line:
 - draw(svg, name=value...)   a drawing as a layer; it sees the parameters and locals
 - fill(color)   the whole frame: "#rrggbb", "#rrggbbaa", white black yellow red green blue gray
 Layers are drawn bottom first: each takes operations in the order written, then lies over those below; where none covers, transparent (black on V1). Lengths are pixels of the frame (w, h); every value may follow time.
-- | opacity(0..1) | grade(exposure=, contrast=, saturation=, temp=, tint=) | lut("x.cube", mix=)
+- | opacity(0..1) | grade(exposure=, contrast=, saturation=, temp=, tint=, lift=, gamma=, gain=, curve=...) | lut("x.cube", mix=)
 - | transform(scale=1, pos=(0.5, 0.5), rotate=0, crop=(l, t, r, b), opacity=1): crop cuts fractions of the layer first; scale (a number or (x, y); negative mirrors) about its middle, rotate in degrees clockwise, pos puts its middle (fractions of the frame); smooth, never rounded to pixels
 - | mask("""<svg ...>""", name=value..., invert=false): keeps the layer where the drawing is opaque; | mask(round=r): inside its rect, corners rounded by r
 - | blend("multiply"): normal multiply screen overlay darken lighten add soft_light hard_light difference exclusion color_dodge color_burn; once per layer
@@ -216,10 +216,12 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Sources are converted: other sizes and aspects are fitted and letterboxed (non-square pixels stretched first), other frame rates resampled, BT.601 and full-range video converted, HDR (PQ/HLG) tone-mapped where FFmpeg has zscale (HDR_TONEMAPPED), refused where it has not (HDR_UNSUPPORTED); pictures' colour profiles (Display P3, Adobe RGB, grey) to sRGB.
 - To fill the frame instead of bars (the edges cut): scale = max(a * H / W, W / (a * H)), a = the source's width / height, W x H the frame. On V1 in an effect: picture | transform(scale=3.16) for 16:9 in 9:16 (4:3 photos 2.37; pos=(x, 0.5) picks the part); on V2..V9 transform(scale=).
 - c = clip | grade(exposure=0.5, contrast=1.1, saturation=1.2, temp=0.2, tint=0): exposure in stops (-5..5); contrast around mid grey (1 unchanged, 0..4); saturation (1 unchanged, 0 grey, 0..4); temp -1 cooler .. 1 warmer; tint -1 greener .. 1 more magenta. Only the values given change; grade() resets.
+- Wheels: grade(lift=(-0.02, 0, 0.03), gamma=1.1, gain=(1.05, 1, 0.95)), one number or (r, g, b): lift is where black goes (-0.5..0.5), gain where white goes (0..4, above lift), gamma bends the middle (0.25..4, above 1 lighter): v = lift + (gain - lift) * v, then v^(1/gamma) (an ASC CDL).
+- Curves: grade(curve=[(0.25, 0.2), (0.75, 0.8)]), curve_r=, curve_g=, curve_b= likewise: up to 16 points (x, y) of BT.709 values, x rising; (0, 0) and (1, 1) are added where no point lies at 0 or 1; a monotone cubic that never overshoots. The master first, then the channel's own; curve=[] removes one.
 - c = clip | lut("looks/film.cube", mix=0.8): a .cube LUT (1D or 3D, up to 129 points) after the grade, blended by mix (0..1, default 1); lut(mix=0.5) changes the mix, lut() removes it.
 - grade(...) and lut(...) with no clip on the left grade the whole frame: after overlays, before titles.
-- Order: white balance and exposure on linear light, contrast and saturation on BT.709 values, then the LUT. On V1 clips and overlays; split() keeps the look on both halves.
-- Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
+- Order: white balance and exposure on linear light; contrast, wheels, curves and saturation on BT.709 values; then the LUT. On V1 clips and overlays; split() keeps the look on both halves.
+- Lint: BAD_GRADE (out of range, gain not above lift, curve points not rising), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_FOLLOW: &str = r##"Following a face or a thing: where it is in each frame of footage, for effects that hide it, label it or keep it in the frame
 face = follow(street, box=(0.44, 0.34, 0.08, 0.12), at=12.3s, from=10s, to=20s)

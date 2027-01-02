@@ -8,7 +8,7 @@ A **drawing** is SVG made into a clip without sound: a title card, a lower third
 
 An effect can also show other clips beside the picture (a split screen), or stand between two clips as a transition of its own (both in the examples below). Freezing a frame and changing speed smoothly are not effects but operations on the clip, `freeze` and `speed(keys=)` ([LANGUAGE.md](LANGUAGE.md#freeze)); an effect on such a clip sees its picture as the timeline shows it.
 
-Not possible: keying (chroma key: green or blue screen), stabilizing, playing backwards, curves and colour wheels (planned, [ROADMAP.md](../ROADMAP.md)). Cinecut does not find a face by itself: given a box around one on a frame, `follow()` finds it in the frames around, for an effect that hides it, labels it or keeps it in the frame (examples below).
+Not possible: keying (chroma key: green or blue screen), stabilizing, playing backwards, secondary grading by hue or brightness (a `mask` limits a grade to a place). Cinecut does not find a face by itself: given a box around one on a frame, `follow()` finds it in the frames around, for an effect that hides it, labels it or keeps it in the frame (examples below).
 
 ## The shortest drawing and effect
 
@@ -125,7 +125,7 @@ evening = talk | trim(0s, 5s) | dusk()
 timeline(evening)
 ```
 
-`grade` takes the ranges of [Colour](LANGUAGE.md#colour); its values may change on every frame.
+`grade` takes the ranges of [Colour](LANGUAGE.md#colour); its values may change on every frame, the wheels and the points of curves too: `picture | grade(lift=(0, 0, 0.03 * k), curve=[(0.5, 0.5 - 0.1 * k)])`. A layer's grade is computed per channel for every 8-bit value, so it is exact.
 
 ### A picture in a rounded frame over its blurred copy
 

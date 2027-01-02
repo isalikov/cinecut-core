@@ -66,7 +66,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `del("name")` | delete a clip (and its uses on every track), title, value, annotation, a follow no effect is given, or an unused asset |
 | `f = follow(src, box=(x, y, w, h), at=, from=, to=)` | where an object is in every frame of footage from a box given on one frame; see [Following a face or a thing](#following-a-face-or-a-thing) |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
-| `grade(exposure=, contrast=, saturation=, temp=, tint=)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=, lift=, gamma=, gain=, curve=…)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
 | `draw(svg, dur=, name=value...)` | a clip without sound over a drawing (inline SVG or an `.svg` file); see [Drawings and effects](#drawings-and-effects) |
 | `effect NAME(param=default, ...) { ... }` / `NAME(args, dur=)` | define an effect / make a clip of an effect that does not show `picture` |
 | `import("file.cine")` | read effect definitions from a pack |
@@ -92,7 +92,7 @@ Built-in names (`trim`, `timeline`, `shots`, `place`, …) cannot be assigned; t
 | `speed(factor)` / `speed(keys=[(t, v), ...])` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half: slow motion; never backwards), or change speed smoothly between keys at **source** times (a ramp into slow motion and out); see [Speed](#speed) |
 | `freeze(at=t, dur=d)` / `freeze(dur=d)` / `freeze(false)` | clip/asset | hold the frame shown at source time `t` (without `at`: the last frame) for `d` of timeline; freezes add up, `freeze(false)` removes them; see [Freeze](#freeze) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
-| `grade(exposure=, contrast=, saturation=, temp=, tint=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=, lift=, gamma=, gain=, curve=, curve_r=, curve_g=, curve_b=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
 | `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
 | `NAME(args)` | clip/asset | put the effect `NAME` on the clip's picture (after its look and crop, in the order written); see [Drawings and effects](#drawings-and-effects) |
 | `remove_effects()` / `remove_effects("NAME")` | clip | take all effects off / one |
@@ -399,6 +399,8 @@ tail   = answer | phrase("it")                          # on a clip: only its ra
 
 ```python
 c = cam | trim(2s, 6s) | grade(exposure=0.5, contrast=1.1, saturation=1.2, temp=0.2)
+c = c | grade(lift=(-0.02, 0, 0.03), gain=(1.05, 1, 0.95))   # cooler shadows, warmer highlights
+c = c | grade(curve=[(0.25, 0.2), (0.75, 0.8)])            # a gentle S
 c = c | lut("looks/film.cube", mix=0.8)     # after the grade, blended
 grade(saturation=0.9)                       # no clip on the left: the whole frame
 lut("looks/print.cube")
@@ -406,10 +408,13 @@ c = c | grade() | lut()                     # reset
 ```
 
 - Renders are SDR BT.709 (limited range); sources are converted first (fit and letterbox, non-square pixels, frame rate, BT.601 and full range, HDR tone mapping — see [PROJECT_FORMAT.md](PROJECT_FORMAT.md#pictures)).
-- `grade`: `exposure` in stops (−5..5, linear light × 2^stops); `contrast` around mid grey, the BT.709 value of 18 % grey (1 unchanged, 0 flat, 0..4); `saturation` around each pixel's luma (1 unchanged, 0 grey, 0..4); `temp` −1 (cooler) .. 1 (warmer: red up, blue down by up to 20 % of linear light); `tint` −1 (greener) .. 1 (more magenta: green down by up to 20 %). White balance and exposure act on linear light, contrast and saturation on BT.709 values, in that order; results are clipped to 0..1.
+- `grade`: `exposure` in stops (−5..5, linear light × 2^stops); `contrast` around mid grey, the BT.709 value of 18 % grey (1 unchanged, 0 flat, 0..4); `saturation` around each pixel's luma (1 unchanged, 0 grey, 0..4); `temp` −1 (cooler) .. 1 (warmer: red up, blue down by up to 20 % of linear light); `tint` −1 (greener) .. 1 (more magenta: green down by up to 20 %). White balance and exposure act on linear light, then contrast, the wheels, the curves and saturation on BT.709 values, in that order; results are clipped to 0..1.
+- Wheels, each one number or `(r, g, b)`: `lift` is where black goes (−0.5..0.5, 0 unchanged), `gain` where white goes (0..4, 1 unchanged, above `lift`), `gamma` bends the middle (0.25..4, 1 unchanged, above 1 lighter). Per channel `v = lift + (gain − lift) · v`, then `v^(1/gamma)` where `v` is above 0: exactly an ASC CDL of slope `gain − lift`, offset `lift` and power `1/gamma`.
+- Curves: `curve=[(x, y), ...]` for all three channels, `curve_r`, `curve_g`, `curve_b` for one; up to 16 points of BT.709 values within 0..1, `x` rising. `(0, 0)` is added when no point lies at 0, `(1, 1)` when none lies at 1, so `curve=[(0.5, 0.6)]` opens the middle. Between the points a monotone cubic (Fritsch–Carlson, with the slopes of SciPy's `PchipInterpolator`): it never leaves the values of the two points it joins, so rising points give a rising curve. Values below 0 or above 1 are read as 0 or 1. The master curve comes first, then the channel's own; `curve=[]` removes one.
 - `lut`: a `.cube` file (1D or 3D, 2..129 points per axis, `DOMAIN_MIN`/`DOMAIN_MAX` honoured; inside the roots, at most 32 MB) applied to the graded BT.709 values, blended with them by `mix` (0..1, default 1). The file's fingerprint is recorded: a changed file is `LUT_CHANGED`, a missing one `MISSING_LUT` (both errors) until `lut("…")` is run again.
 - On V1 clips and overlays (the overlay keeps its transparency); `grade(...)`/`lut(...)` without a clip grade the whole frame after the overlays and before titles and subtitles, which keep their colours. `split()` keeps the look on both halves.
-- Renders bake the grade, the LUT and its mix into one 33³ 3D LUT applied by FFmpeg's `lut3d` (tetrahedral interpolation, 16-bit RGB with the BT.709 matrix around it), so the arithmetic is Cinecut's and the same on every FFmpeg build. `BAD_GRADE` for values out of range.
+- Renders bake each look in stages that FFmpeg applies on 16-bit RGB with the BT.709 matrix around them: a table of 65,536 points per channel (`lut1d`) for everything before saturation, a cube of 2³ points for saturation (`lut3d`), and the LUT on its own grid with its mix; a stage that changes nothing is left out. So the arithmetic is Cinecut's, the same on every FFmpeg build, and within 1 level of 255 of it ([D69](DECISIONS.md#d69-colour-wheels-and-curves-baked-in-stages)). `BAD_GRADE` for values out of range, a `gain` not above its `lift`, or curve points that do not rise.
+- Grades that change over time are made with an effect: `picture | grade(gamma=1 + 0.3 * p)` ([EFFECTS.md](EFFECTS.md#a-gradual-change-of-colour)).
 
 ## Drawings and effects
 
@@ -479,7 +484,7 @@ Operations on a layer (every value may change over time; lengths are pixels of t
 | operation | what it does |
 |---|---|
 | `opacity(k)` | 0..1 |
-| `grade(exposure=, contrast=, saturation=, temp=, tint=)`, `lut("file.cube", mix=1)` | colour, with the ranges of [Colour](#colour) |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=, lift=, gamma=, gain=, curve=, curve_r=, curve_g=, curve_b=)`, `lut("file.cube", mix=1)` | colour, with the ranges of [Colour](#colour); every value, curve points too, may follow time |
 | `transform(scale=1, pos=(0.5, 0.5), rotate=0, crop=(0, 0, 0, 0), opacity=1)` | `crop` cuts fractions (left, top, right, bottom) of the layer's rectangle; the rest is made `scale` times larger about its middle (a number or `(x, y)`, up to 100; negative mirrors), turned `rotate` degrees clockwise, and its middle put at `pos` (fractions of the frame). Not rounded to pixels, so a slow move is smooth; a picture made smaller is filtered, not aliased |
 | `mask(svg, name=value…, invert=false)`, `mask(round=r, invert=false)` | keeps the layer where a drawing is opaque (a template like `draw`'s, in the frame's units, with the effect's values), or inside its rectangle with corners rounded by `r`; `invert` keeps the rest |
 | `blend(mode)` | how the layer meets those below: `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `add`, `soft_light`, `hard_light`, `difference`, `exclusion`, `color_dodge`, `color_burn` (the formulas of CSS); once per layer |
