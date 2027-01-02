@@ -2,7 +2,7 @@
 
 What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
 
-## Unreleased (0.12.0)
+## 0.12.0 — flicker of artificial light
 
 ### New
 
