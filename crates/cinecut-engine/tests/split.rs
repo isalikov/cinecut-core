@@ -76,7 +76,16 @@ timeline(c)
 pip = place(blue | trim(0, 1.5s) | transform(scale=[(0s, 0.3), (1s, 0.6)], pos=(0.7, 0.7)) | mute, at=0.2s)
 "#,
     );
-    export(&mut e, "whole.mp4");
+    // In one piece, where only the pictures can differ, and in parts as finals are made (D74):
+    // there the cut may start a part, whose key frame is coded anew, so a point beside a hard
+    // edge has other coding noise (the wider tolerance).
+    let both = |e: &mut Engine, name: &str| {
+        e.set_final_cache_limit(0);
+        export(e, &format!("{name}.mp4"));
+        e.set_final_cache_limit(cinecut_engine::FINAL_CACHE_BYTES);
+        export(e, &format!("{name}-parts.mp4"));
+    };
+    both(&mut e, "whole");
     let text = eval(&mut e, "split(c, at=0.9s)\nsplit(pip, at=0.4s)");
     assert!(
         text.contains("V1: c_a[00:00.000+27f 1.5x] c_b[00:00.900+33f 1.5x]"),
@@ -84,26 +93,31 @@ pip = place(blue | trim(0, 1.5s) | transform(scale=[(0s, 0.3), (1s, 0.6)], pos=(
     );
     assert!(text.contains("V2: pip_a[00:00.200+12f"), "{text}");
     assert!(text.contains("lint: clean"), "{text}");
-    export(&mut e, "split.mp4");
-    let (whole, split) = (dir.join("whole.mp4"), dir.join("split.mp4"));
-    for k in [0, 5, 13, 18, 26, 27, 28, 40, 55, 59] {
-        let (a, b) = (frame(&e, &whole, k), frame(&e, &split, k));
-        assert_eq!(
-            (common::read_framecode(&a), common::read_color(&a)),
-            (common::read_framecode(&b), common::read_color(&b)),
-            "frame {k}"
+    both(&mut e, "split");
+    for (kind, tolerance) in [("", 8), ("-parts", 16)] {
+        let (whole, split) = (
+            dir.join(format!("whole{kind}.mp4")),
+            dir.join(format!("split{kind}.mp4")),
         );
-        for (x, y) in [(224, 126), (160, 150), (300, 170)] {
-            let (pa, pb) = (a.get(x, y), b.get(x, y));
-            let same = pa.iter().zip(pb).all(|(p, q)| p.abs_diff(q) <= 8);
-            assert!(same, "frame {k} at ({x}, {y}): {pa:?} vs {pb:?}");
+        for k in [0, 5, 13, 18, 26, 27, 28, 40, 55, 59] {
+            let (a, b) = (frame(&e, &whole, k), frame(&e, &split, k));
+            assert_eq!(
+                (common::read_framecode(&a), common::read_color(&a)),
+                (common::read_framecode(&b), common::read_color(&b)),
+                "frame {k}{kind}"
+            );
+            for (x, y) in [(224, 126), (160, 150), (300, 170)] {
+                let (pa, pb) = (a.get(x, y), b.get(x, y));
+                let same = pa.iter().zip(pb).all(|(p, q)| p.abs_diff(q) <= tolerance);
+                assert!(same, "frame {k}{kind} at ({x}, {y}): {pa:?} vs {pb:?}");
+            }
         }
+        for t in [0.1, 0.5, 0.82, 0.9, 1.0, 1.5, 1.8] {
+            let (a, b) = (level(&whole, t), level(&split, t));
+            assert!((a - b).abs() < 0.2, "{t} s: {a:.2} vs {b:.2} dB");
+        }
+        // Atempo stretches each half on its own, so the window across the cut differs slightly.
+        let (a, b) = (level(&whole, 0.88), level(&split, 0.88));
+        assert!((a - b).abs() < 1.0, "across the cut: {a:.2} vs {b:.2} dB");
     }
-    for t in [0.1, 0.5, 0.82, 0.9, 1.0, 1.5, 1.8] {
-        let (a, b) = (level(&whole, t), level(&split, t));
-        assert!((a - b).abs() < 0.2, "{t} s: {a:.2} vs {b:.2} dB");
-    }
-    // Atempo stretches each half on its own, so the window across the cut differs slightly.
-    let (a, b) = (level(&whole, 0.88), level(&split, 0.88));
-    assert!((a - b).abs() < 1.0, "across the cut: {a:.2} vs {b:.2} dB");
 }
