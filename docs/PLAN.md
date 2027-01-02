@@ -1150,14 +1150,19 @@ dropped (the owner, 2026-12-28: not needed).
   `transform(scale=, pos=, crop=, opacity=)` on V1 as on V2 over black, static by FFmpeg from the source
   at no cost, keyed by the painter without rounding to pixels; `fill=true` covers the frame on every
   track; `OFF_FRAME`, `UPSCALED`, `LETTERBOX` by sides; format version 6 only for projects that use it.
-  Found on the way: BT.601 footage was 1 to 2 levels too dark in films. Left for the owner: the exact
-  way for keyed footage on V2..V9, which would change existing films.
+  Found on the way: BT.601 footage was 1 to 2 levels too dark in films. Keyed footage on V2..V9: P14.10.
 - [ ] **P14.9 Numbers to judge colour by.** Proposed in P14.2. `watch` shows exact frames, but a
   model reads small casts poorly from a picture: matching two cameras or "cooler shadows" wants
   numbers. `inspect q=colour target= times=` would give for each frame the mean R, G, B of the darkest
   tenth, the middle and the brightest tenth of luma, and the share clipped at either end, from the
   frames `watch` decodes anyway. Cost: about 20 o200k tokens of schema, of the 18 left (1,472 of 1,490):
   make room first or raise the budget with the owner. No text may suggest grading.
+- [ ] **P14.10 Exact moves of footage on V2..V9.** Agreed by the owner on 2 January 2027, the first item
+  after 0.10.0. A clip of footage with keys on scale or position is rounded to even pixels on every
+  frame there; on V1 and for photos it is placed exactly (D70). Use the painter's way (`Paint::placed`,
+  with alpha) for it. Existing films with such moves change slightly and take longer where it moves:
+  raise `RENDER_VERSION`, say so in the changelog. Accept: marks within 0.05 px of a smooth move; the same
+  picture as on V1; ranges and parts give the whole's frames; clips without such keys keep their arguments.
 
 ---
 
