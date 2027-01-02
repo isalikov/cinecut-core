@@ -464,12 +464,14 @@ pub(crate) fn stretch(p: &SourcePicture) -> String {
     }
 }
 
-/// Conversion options for a fitting `scale`: BT.601 values to the BT.709 matrix, full range
-/// to limited range.
+/// What a fitting `scale` converts on the way, directly after its `flags=bicubic`: BT.601 values to
+/// the BT.709 matrix, full range to limited range. From one matrix to another `scale` goes through
+/// RGB, and without exact rounding it comes out 1 to 2 levels of 255 too dark (measured, D70); a
+/// change of the range alone does not, nor does a size alone.
 pub(crate) fn convert(p: &SourcePicture) -> String {
     let mut o = String::new();
     if p.bt601 {
-        o.push_str(":in_color_matrix=bt601:out_color_matrix=bt709");
+        o.push_str("+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709");
     }
     if p.full_range {
         o.push_str(":in_range=pc:out_range=tv");

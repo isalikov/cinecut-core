@@ -30,7 +30,8 @@ Replies now follow two rules: data is always an object, and times are seconds (e
 ### Fixed
 
 - A clip's grade and LUT change its picture only: on the main track they coloured the black bars beside it, and the black where a photo or a drawing is transparent, too (a lifted black made the bars grey). The whole frame's look still applies to all of it.
-- Frames `watch` shows have the exact colours of their source: they were up to 3 levels of 255 too dark in greys and up to 8 off in colours. Films were always exact.
+- Frames `watch` shows have the exact colours of their source: they were up to 3 levels of 255 too dark in greys and up to 8 off in colours.
+- Footage in BT.601 (most SD video) was 1 to 2 levels of 255 too dark in exported films when it was scaled to the frame: FFmpeg's scaler rounds the conversion to BT.709 down unless told to be accurate. BT.709 and full-range footage was exact and is unchanged.
 - The info `LETTERBOX` said "with black bars" also where an effect or a zoom on the clip may fill the frame; there it now says so.
 
 ## 0.9.1 — a fix for watching single clips
