@@ -290,8 +290,9 @@ impl Composer {
                 inputs.push((None, effect.inputs().to_vec()));
                 let bound = effect.bind(&d.args, stage(frames))?;
                 // With effects, the source is cropped and fitted before them, like footage; so is
-                // a shown clip's with a crop.
-                let fitted = !paint.fx.is_empty() || (shown && paint.crop != [0.0; 4]);
+                // a shown clip's with a crop, and one's that the painter places.
+                let fitted = !paint.fx.is_empty()
+                    || ((shown || paint.placed.is_some()) && paint.crop != [0.0; 4]);
                 let (fit, seen) = if !fitted {
                     (Fit::Frame, Fit::Frame)
                 } else {
@@ -489,7 +490,10 @@ impl Composer {
         // The layers of every part of the frame, computed first: frames without footage whose
         // layers did not change are copied (never with shown clips, whose pictures move).
         let all = self.layers(n).map_err(|e| e.error)?;
-        let still_kind = footage.is_none() && self.shown.is_empty();
+        // Nor one with keys on its place: the same layers lie elsewhere on the next frame.
+        let moves = (self.placed.as_ref())
+            .is_some_and(|p| !(p.scale_keys.is_empty() && p.pos_keys.is_empty()));
+        let still_kind = footage.is_none() && self.shown.is_empty() && !moves;
         if still_kind
             && let Ok(still) = self.still.lock()
             && let Some(still) = still.as_ref()

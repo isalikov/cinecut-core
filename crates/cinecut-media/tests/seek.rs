@@ -548,16 +548,32 @@ fn overlays_of_other_rates_show_the_frames_of_the_whole_in_ranges() {
             let seek = expected_seek(&p.assets[&o.clip], fps);
             assert_eq!(o.seek, seek, "{} at {fps} fps", o.clip);
         }
-        let none = painted::PaintedFiles::new();
-        let (frames, _) = picture(&b, &whole, &none);
+        // Items with keys on position or size are the painter's: what it is given is compared.
+        let work =
+            std::env::temp_dir().join(format!("cinecut-seek-over-{fps}-{}", std::process::id()));
+        let make = |plan: &RenderPlan| {
+            let _ = std::fs::remove_dir_all(&work);
+            std::fs::create_dir_all(&work).expect("a folder");
+            let (r, none) = (Recorder::default(), CancelToken::new());
+            let looks = render::bake_looks(std::slice::from_ref(plan), &work).expect("looks");
+            let files = painted::make_pictures(&b, plan, Profile::Final, &looks, &work, &r, &none)
+                .expect("painted pictures");
+            let out = picture(&b, plan, &files);
+            (out.0, out.1, r.seen.into_inner().expect("seen"))
+        };
+        let (frames, _, given) = make(&whole);
+        assert!(given.keys().any(|k| k.0 == "v3") && given.keys().any(|k| k.0 == "v5"));
         let (w, h) = (W, H);
         let regions = [(0, 0, w, h), (w, 0, w, h), (0, h, w, h), (w, h, w, h)];
         let what = format!("overlays at {fps} fps");
         for k in starts(fps, whole.total_frames) {
             let range = plan(&p, Some((k, k + LEN))).expect("a range");
-            let (got, args) = picture(&b, &range, &none);
+            let (got, args, seen) = make(&range);
+            for (key, hashes) in &seen {
+                assert_eq!(Some(hashes), given.get(key), "{what}, {k}: {key:?}");
+            }
             same(&got, &frames, k, size, &regions, &what);
-            for o in &range.overlays {
+            for o in range.overlays.iter().filter(|o| o.paint.is_none()) {
                 let file = &files
                     .iter()
                     .find(|(id, _)| *id == o.clip)
@@ -574,6 +590,7 @@ fn overlays_of_other_rates_show_the_frames_of_the_whole_in_ranges() {
                 sought(&args, file, o.src_in.as_secs_f64(), first, &what);
             }
         }
+        let _ = std::fs::remove_dir_all(&work);
     }
 }
 

@@ -28,7 +28,7 @@ use cinecut_model::pace::Pace;
 use cinecut_model::plan::{
     Place, PlannedOverlay, RenderPlan, Seek, Segment, SegmentSource, SourcePicture,
 };
-use cinecut_model::project::{Curve, Ease, Key, PosKey};
+use cinecut_model::project::{Curve, Ease, Key};
 use cinecut_model::time::{Speed, Time, div_round};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
@@ -189,7 +189,9 @@ pub(crate) const SEEK_LEAD: Time = Time(352_800_000);
 /// 8: a join of the picture with a piece of one frame counts its frames again (D66).
 /// 9: every look baked exactly, a table per channel, then saturation and the LUT on its own
 /// grid, not one cube of 33³ points (D69).
-pub const RENDER_VERSION: u32 = 9;
+/// 10: clips with keys on size or position placed exactly on overlay tracks too (D76); moving
+/// drawings on V1 move on every frame.
+pub const RENDER_VERSION: u32 = 10;
 
 /// The seek point for a stream that must start at source time `at`, and how far before `at`
 /// it lies.
@@ -1869,27 +1871,17 @@ fn build(
         let k = input;
         input += 1;
         let (cx, cy, cw, ch) = r.crop;
-        // Keyframes: in this chain `t` counts from the graph's first frame (item frame `skip`, or
-        // the item's start when the frames before `skip` were dropped after `fps`, `lead.cut`);
-        // in `overlay`, `t` is output time.
+        // A size or position with keys is the painter's (`Paint::placed`): its frames come here in
+        // the frame's size, and only the opacity is left.
+        let scale = format!("scale={}:{}", r.w, r.h);
+        // Opacity keys count from the graph's first frame (item frame `skip`, or the item's start
+        // when the frames before `skip` were dropped after `fps`, `lead.cut`).
         let at = plan.fps.frames_to_time(skip - lead.cut).as_secs_f64();
-        let decoded = local_t("t", at);
-        let scale = if o.keys.scale.is_empty() {
-            format!("scale={}:{}", r.w, r.h)
-        } else {
-            let fit = o.transform.base((f64::from(cw), f64::from(ch)), (w, h));
-            let s = piecewise(&key_points(&o.keys.scale), &decoded);
-            format!(
-                "scale=w='max(2,2*round({cw}*{}*({s})/2))':h='max(2,2*round({ch}*{}*({s})/2))':eval=frame",
-                num(fit),
-                num(fit)
-            )
-        };
         // Opacity keys: `lut` has no time variable, so geq scales the alpha plane per frame.
-        let opacity = (!o.keys.opacity.is_empty()).then(|| {
+        let opacity = (!o.opacity.is_empty()).then(|| {
             format!(
                 "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*({})'",
-                piecewise(&key_points(&o.keys.opacity), &local_t("T", at))
+                piecewise(&key_points(&o.opacity), &local_t("T", at))
             )
         });
         // The alpha filters: fades (counted from the first decoded frame), then the opacity.
@@ -1909,52 +1901,23 @@ fn build(
         } else if o.transform.opacity < 1.0 {
             alpha.push_str(&format!(",lut=a=val*{:.4}", o.transform.opacity.max(0.0)));
         }
-        // With an animated scale they run before it, on the constant-size crop: `geq` keeps the
-        // size it started with (it froze the scale), and `fade` and `lut` copy frames into
-        // buffers of that size (FFmpeg 9 failed with "Invalid argument").
-        let early = if o.keys.scale.is_empty() || alpha.is_empty() {
-            String::new()
-        } else {
-            format!("format=yuva420p{alpha},")
-        };
-        // So does what changes the colours (tone mapping, the look): a `scale` that converts
-        // without `eval=frame` keeps the size of the first frame it gets, and the look has two.
-        // The conversion of the source then happens at the crop's size, before them.
         let look = look_filter(o.look.as_ref(), looks, true)?;
-        let colours = format!("{}{look}", tonemap(&o.picture));
-        let (before, conv, after) = if o.keys.scale.is_empty() || colours.is_empty() {
-            (String::new(), convert(&o.picture), colours)
-        } else {
-            let fit = match convert(&o.picture) {
-                c if c.is_empty() => String::new(),
-                c => format!("scale={cw}:{ch}:flags=bicubic{c},"),
-            };
-            (format!("{fit}{colours}"), String::new(), String::new())
-        };
         let mut c = match (painted, still) {
-            // A picture: cropped and converted once; scaled once too, unless keys change its
-            // size, which they do on each of its frames.
+            // A picture: cropped, converted and scaled once.
             (None, Some(st)) => {
                 let (px, py, pw, ph) = still_crop((cx, cy, cw, ch), st.upright, st.size);
-                let crop = format!("[{k}:v:0]crop={pw}:{ph}:{px}:{py},");
-                if o.keys.scale.is_empty() {
-                    format!(
-                        "{crop}{},{look}setsar=1,format=yuva420p,{SDR709},{}",
-                        still_scale(true, (r.w, r.h)),
-                        still_loop(plan, needed)
-                    )
-                } else {
-                    format!(
-                        "{crop}{},{look}setsar=1,format=yuva420p,{SDR709},{},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,{SDR709}",
-                        still_scale(true, (pw, ph)),
-                        still_loop(plan, needed)
-                    )
-                }
+                format!(
+                    "[{k}:v:0]crop={pw}:{ph}:{px}:{py},{},{look}setsar=1,format=yuva420p,{SDR709},{}",
+                    still_scale(true, (r.w, r.h)),
+                    still_loop(plan, needed)
+                )
             }
             (None, None) => format!(
-                "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{before}{early}{scale}:flags=bicubic{conv},{after}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+                "[{k}:v:0]{}{}crop={cw}:{ch}:{cx}:{cy},{scale}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
                 timed(plan, o.speed, o.pace.as_deref(), lead),
                 stretch(&o.picture),
+                convert(&o.picture),
+                tonemap(&o.picture),
             ),
             // The painted picture has the frame's size and is converted; only a drawing
             // without effects keeps its crop (in the picture's pixels) and look here.
@@ -1966,20 +1929,13 @@ fn build(
                     }
                     _ => String::new(),
                 };
-                let (before, after) = if o.keys.scale.is_empty() {
-                    (String::new(), look)
-                } else {
-                    (look, String::new())
-                };
                 format!(
-                    "[{k}:v:0]{},fps={fps}:start_time=0,{crop}{before}{early}{scale}:flags=bicubic,{after}setsar=1,format=yuva420p,{SDR709},trim=end_frame={needed}",
+                    "[{k}:v:0]{},fps={fps}:start_time=0,{crop}{scale}:flags=bicubic,{look}setsar=1,format=yuva420p,{SDR709},trim=end_frame={needed}",
                     painted::clock(plan),
                 )
             }
         };
-        if early.is_empty() {
-            c.push_str(&alpha);
-        }
+        c.push_str(&alpha);
         if o.head > skip {
             c.push_str(&format!(",trim=start_frame={}", o.head - skip));
         }
@@ -1990,37 +1946,9 @@ fn build(
         } else {
             format!("vo{j}")
         };
-        let pos = if o.keys.pos.is_empty() && o.keys.scale.is_empty() {
-            format!("x={}:y={}", r.x, r.y)
-        } else {
-            // Item-local time from output time; the centre moves, the size may change.
-            let at = local_t(
-                "t",
-                plan.fps.frames_to_time(o.head).as_secs_f64()
-                    - plan.fps.frames_to_time(o.offset).as_secs_f64(),
-            );
-            let (xs, ys) = if o.keys.pos.is_empty() {
-                (num(o.transform.x), num(o.transform.y))
-            } else {
-                let xs: Vec<Key> = o.keys.pos.iter().map(PosKey::x).collect();
-                let ys: Vec<Key> = o.keys.pos.iter().map(PosKey::y).collect();
-                (
-                    piecewise(&key_points(&xs), &at),
-                    piecewise(&key_points(&ys), &at),
-                )
-            };
-            format!("x='2*round((({xs})*W-w/2)/2)':y='2*round((({ys})*H-h/2)/2)':eval=frame")
-        };
-        // A growing picture is blended in 4:2:0, the format its frames have: in another (FFmpeg
-        // chose 4:4:4 after a dissolve), FFmpeg converts them with a `scale` of its own, which
-        // kept every frame at the size of the first.
-        let format = if o.keys.scale.is_empty() {
-            "auto"
-        } else {
-            "yuv420"
-        };
         graph.push(format!(
-            "[{base}][o{j}]overlay={pos}:eof_action=pass:format={format}[{next}]"
+            "[{base}][o{j}]overlay=x={}:y={}:eof_action=pass:format=auto[{next}]",
+            r.x, r.y
         ));
         base = next;
     }
@@ -3778,7 +3706,7 @@ mod tests {
             pace: None,
             seek: Seek::Frame,
             picture: Default::default(),
-            keys: Default::default(),
+            opacity: Vec::new(),
             look: None,
             paint: None,
         };
@@ -4041,7 +3969,7 @@ mod tests {
 
     #[test]
     fn keyframes_become_piecewise_linear_expressions() {
-        use cinecut_model::project::{Key, Keys, PosKey};
+        use cinecut_model::project::Key;
         let k = |at: i64, v: f64| Key::new(Time::from_millis(at), v);
         assert_eq!(piecewise(&key_points(&[k(500, 0.4)]), "t"), "0.400000");
         assert_eq!(
@@ -4056,7 +3984,7 @@ mod tests {
             graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
         assert!(g.contains(",asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt((t+0.500000),0.000000),-20.000000,"), "{g}");
         assert!(!g.contains("volume=-6.000dB"), "keys replace the gain: {g}");
-        // Animated scale, position and opacity on an overlay shown from item frame 10.
+        // Keyed opacity on an overlay shown from item frame 10.
         use cinecut_model::plan::PlannedOverlay;
         use cinecut_model::project::Transform;
         p.overlays = vec![PlannedOverlay {
@@ -4078,65 +4006,15 @@ mod tests {
             picture: Default::default(),
             look: None,
             paint: None,
-            keys: Keys {
-                volume: Vec::new(),
-                scale: vec![k(0, 0.2), k(1000, 0.6)],
-                pos: vec![
-                    PosKey {
-                        at: Time::ZERO,
-                        x: 0.25,
-                        y: 0.5,
-                        curve: Default::default(),
-                    },
-                    PosKey {
-                        at: Time::from_secs(1),
-                        x: 0.75,
-                        y: 0.5,
-                        curve: Default::default(),
-                    },
-                ],
-                opacity: vec![k(0, 0.2), k(1000, 1.0)],
-            },
+            opacity: vec![k(0, 0.2), k(1000, 1.0)],
         }];
         let g =
             graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
         // Seeked to frame 10 (no fades): decoded-local t + 1/3 s is item time.
-        assert!(g.contains("crop=1280:720:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+0.333333),0.000000),0.200000,"), "geq before the animated scale: {g}");
         assert!(
-            g.contains(
-                "scale=w='max(2,2*round(1280*1.000000*(if(lt((t+0.333333),0.000000),0.200000,"
-            ),
-            "{g}"
-        );
-        assert!(g.contains(":eval=frame:flags=bicubic,setsar=1"), "{g}");
-        // In overlay, t is output time: item time = t + (10 - 5) frames.
-        assert!(
-            g.contains("overlay=x='2*round(((if(lt((t+0.166667),0.000000),0.250000,"),
-            "{g}"
-        );
-        assert!(
-            g.contains("*W-w/2)/2)':y='2*round(((if(lt((t+0.166667),0.000000),0.500000,"),
-            "{g}"
-        );
-        // A growing picture is blended in 4:2:0, whatever V1 is in; one that only moves or
-        // fades keeps `auto`.
-        assert!(
-            g.contains(":eval=frame:eof_action=pass:format=yuv420[vout]"),
-            "{g}"
-        );
-        p.overlays[0].keys.scale.clear();
-        let g =
-            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
-        assert!(
-            g.contains(":eval=frame:eof_action=pass:format=auto[vout]"),
-            "{g}"
-        );
-        p.overlays[0].keys.pos.clear();
-        let g =
-            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
-        assert!(
-            g.contains("scale=1280:720:flags=bicubic,setsar=1,format=yuva420p")
-                && g.ends_with("eof_action=pass:format=auto[vout]"),
+            g.contains("crop=1280:720:0:0,scale=1280:720:flags=bicubic,setsar=1,format=yuva420p")
+                && g.contains(",geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+0.333333),0.000000),0.200000,")
+                && g.ends_with("overlay=x=0:y=0:eof_action=pass:format=auto[vout]"),
             "{g}"
         );
     }

@@ -892,3 +892,127 @@ effect same() { picture | transform(scale=1) }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keys on scale and position of a clip on V2 place it as on V1 (D76): every kind of clip, over
+/// black, gives the same frames; its marks lie where the formula says; and a drawing moves on every
+/// frame and keeps its crop.
+#[test]
+fn keys_place_a_clip_on_v2_as_on_v1() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = workdir("v2");
+    let mut e = engine(&dir);
+    let kinds = [
+        (
+            "m",
+            "",
+            "scale=[(0s, 0.3), (1s, 0.7)], pos=[(0s, (0.3, 0.4)), (1s, (0.6, 0.55))]",
+        ),
+        (
+            "m10",
+            "",
+            "scale=[(0s, 1), (1s, 1.5)], pos=[(0s, (0.5, 0.5)), (1s, (0.4, 0.55))]",
+        ),
+        ("up", "", "fill=true, scale=[(0s, 1), (1s, 1.2)]"),
+        (
+            "m",
+            " | grade(lift=0.1)",
+            "crop=(0.25, 0, 0, 0.25), scale=[(0s, 0.5), (1s, 0.9)]",
+        ),
+        ("m", " | soft()", "scale=[(0s, 0.5), (1s, 0.9)]"),
+        (
+            "card",
+            " | grade(gain=0.8)",
+            "crop=(0.5, 0, 0, 0), scale=[(0s, 0.2), (1s, 1)]",
+        ),
+        (
+            "card",
+            " | soft()",
+            "crop=(0.5, 0, 0, 0), pos=[(0s, (0.3, 0.5)), (1s, (0.7, 0.5))]",
+        ),
+    ];
+    let mut code = String::from(
+        r##"project(fps=30, size=(320,180))
+m = load("marks.mp4")
+m10 = load("marks10.mp4")
+up = load("turned.mp4")
+card = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w * 0.5}" height="{h}" fill="#c02020"/><rect x="{w * 0.5}" width="{w * 0.5}" height="{h}" fill="#20c020"/></svg>""", dur=1s)
+effect soft() { picture | blur(1) }
+"##,
+    );
+    let (mut v1, mut v2) = (Vec::new(), String::new());
+    for (k, (src, before, keys)) in kinds.iter().enumerate() {
+        code.push_str(&format!(
+            "a{k}x = {src} | trim(0, 1s){before} | transform({keys})\n"
+        ));
+        v2.push_str(&format!(
+            "b{k}x = place({src} | trim(0, 1s){before} | transform({keys}), at={}s)\n",
+            kinds.len() + k
+        ));
+        v1.push(format!("a{k}x"));
+    }
+    let gaps = vec!["gap(1s)"; kinds.len()].join(", ");
+    eval(
+        &mut e,
+        &format!("{code}timeline({}, {gaps})\n{v2}", v1.join(", ")),
+    );
+    export(&mut e, "final", "v2.mp4", None);
+    let all = frames(&dir.join("v2.mp4"));
+    assert_eq!(all.len(), 2 * kinds.len() * 30);
+    let marks = marks_of((640.0, 360.0), false);
+    for (k, (src, before, _)) in kinds.iter().enumerate() {
+        for n in [0, 1, 7, 15, 22, 29] {
+            let (a, b) = (&all[k * 30 + n], &all[(kinds.len() + k) * 30 + n]);
+            let (big, mean) = diff(a, b);
+            assert!(
+                big <= 40 && mean < 0.25,
+                "{src}{before} frame {n}: V1 and V2 differ by {big}, {mean:.3} on average"
+            );
+        }
+        // A slow move goes on: no three frames show the same (the turned one shows grey and a
+        // mark in the middle, where a zoom moves nothing).
+        for n in (3..30).filter(|_| *src != "up") {
+            for i in [k * 30 + n, (kinds.len() + k) * 30 + n] {
+                let (big, _) = diff(&all[i - 3], &all[i]);
+                assert!(big > 20, "{src}{before}: frame {i} stands still ({big})");
+            }
+        }
+    }
+    // Every frame of the first: where the formula puts it, not a pixel beside it.
+    for n in 0..30 {
+        let key = between(t(0.3, 0.3, 0.4, false), t(0.7, 0.6, 0.55, false), n);
+        let at = Place::of(&key, (640.0, 360.0));
+        check(
+            &all[kinds.len() * 30 + n],
+            at,
+            &marks,
+            0.3,
+            160,
+            &format!("V2 frame {n}"),
+        );
+    }
+    // The drawing's red half is cut off; what is left is fitted into the frame, then scaled.
+    let film = dir.join("v2.mp4");
+    for first in [5, kinds.len() + 5] {
+        let c = colours(
+            &film,
+            first * 30 + 15,
+            &[(160, 90), (130, 90), (190, 90), (100, 90)],
+        );
+        let green = |p: [i32; 3]| p[0] > 60 && p[2] < 110;
+        assert!(green(c[0]) && green(c[1]) && green(c[2]), "{c:?}");
+        assert!(c[3][0] <= 18, "{c:?}");
+    }
+    // A range from inside a move, and the film in parts, hold the whole's frames.
+    export(&mut e, "final", "v2range.mp4", Some(("220f", "260f")));
+    let part = frames(&dir.join("v2range.mp4"));
+    for (n, f) in part.iter().enumerate() {
+        let (big, mean) = diff(f, &all[220 + n]);
+        assert!(
+            big <= 40 && mean < 0.25,
+            "range frame {n}: {big}, {mean:.3}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

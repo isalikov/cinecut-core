@@ -1157,7 +1157,7 @@ dropped (the owner, 2026-12-28: not needed).
   tenth, the middle and the brightest tenth of luma, and the share clipped at either end, from the
   frames `watch` decodes anyway. Cost: about 20 o200k tokens of schema, of the 18 left (1,472 of 1,490):
   make room first or raise the budget with the owner. No text may suggest grading.
-- [ ] **P14.10 Exact moves of footage on V2..V9.** Agreed by the owner on 2 January 2027, the first item
+- [x] **P14.10 Exact moves of footage on V2..V9.** Done (D76), for drawings too. Agreed by the owner on 2 January 2027, the first item
   after 0.10.0. A clip of footage with keys on scale or position is rounded to even pixels on every
   frame there; on V1 and for photos it is placed exactly (D70). Use the painter's way (`Paint::placed`,
   with alpha) for it. Existing films with such moves change slightly and take longer where it moves:

@@ -78,12 +78,8 @@ file
 file:/film/talk.mp4
 -protocol_whitelist
 file
--ss
-0.000000000
--t
-4.003500000
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -protocol_whitelist
 file
 -ss
@@ -171,8 +167,8 @@ file:/titles/cue3.png
     [xv3][rv4]xfade=transition=slideup:duration=0.266933333:offset=17.884533333[xv4];
     [xv4]null[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [9:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,settb=expr=1001/30000,setpts=N+30[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+-1.001000),0.000000),-0.100000,if(lt((t+-1.001000),0.800000),-0.100000+(0.250000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+-1.001000),0.000000),0.150000,if(lt((t+-1.001000),0.800000),0.150000+(0.000000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [9:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=640:360:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=105,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+30[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [10:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=216:144:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,settb=expr=1001/30000,setpts=N+258[o1];
     [vo0][o1]overlay=x=372:y=18:eof_action=pass:format=auto[vo1];
     [11:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=320:180:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,settb=expr=1001/30000,setpts=N+277[o2];
@@ -296,12 +292,8 @@ file
 file:/film/talk.mp4
 -protocol_whitelist
 file
--ss
-0.000000000
--t
-4.003500000
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -protocol_whitelist
 file
 -ss
@@ -389,8 +381,8 @@ file:/titles/cue3.png
     [xv3][rv4]xfade=transition=slideup:duration=0.266933333:offset=17.884533333[xv4];
     [xv4]null[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [9:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,settb=expr=1001/30000,setpts=N+30[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+-1.001000),0.000000),-0.100000,if(lt((t+-1.001000),0.800000),-0.100000+(0.250000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+-1.001000),0.000000),0.150000,if(lt((t+-1.001000),0.800000),0.150000+(0.000000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [9:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=1920:1080:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=105,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+30[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [10:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=646:432:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,settb=expr=1001/30000,setpts=N+258[o1];
     [vo0][o1]overlay=x=1118:y=54:eof_action=pass:format=auto[vo1];
     [11:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=960:540:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,settb=expr=1001/30000,setpts=N+277[o2];
@@ -634,14 +626,8 @@ file
 file:/film/talk.mp4
 -protocol_whitelist
 file
--ss
-0.668000000
--itsoffset
-0.668000000
--t
-4.003500000
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -protocol_whitelist
 file
 -ss
@@ -716,8 +702,8 @@ file:/titles/cue2.png
     [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=13.146466667[xv3];
     [xv3]trim=start_frame=5:end_frame=399,setpts=PTS-STARTPTS[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [7:v:0]setpts=PTS,fps=30000/1001:start_time=0,tpad=stop_mode=clone:stop=-1,trim=start_frame=50,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=55,settb=expr=1001/30000,setpts=N+0[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+1.668333),0.000000),-0.100000,if(lt((t+1.668333),0.800000),-0.100000+(0.250000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+1.668333),0.000000),0.150000,if(lt((t+1.668333),0.800000),0.150000+(0.000000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [7:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=640:360:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=55,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+1.668333),0.000000),0.000000,if(lt((T+1.668333),0.400000),0.000000+(0.900000)*((T+1.668333)-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+0[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=216:144:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,settb=expr=1001/30000,setpts=N+178[o1];
     [vo0][o1]overlay=x=372:y=18:eof_action=pass:format=auto[vo1];
     [9:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=320:180:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,settb=expr=1001/30000,setpts=N+197[o2];
@@ -823,14 +809,8 @@ file
 file:/film/talk.mp4
 -protocol_whitelist
 file
--ss
-0.668000000
--itsoffset
-0.668000000
--t
-4.003500000
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -protocol_whitelist
 file
 -ss
@@ -905,8 +885,8 @@ file:/titles/cue2.png
     [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=13.146466667[xv3];
     [xv3]trim=start_frame=5:end_frame=399,setpts=PTS-STARTPTS[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [7:v:0]setpts=PTS,fps=30000/1001:start_time=0,tpad=stop_mode=clone:stop=-1,trim=start_frame=50,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=55,settb=expr=1001/30000,setpts=N+0[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+1.668333),0.000000),-0.100000,if(lt((t+1.668333),0.800000),-0.100000+(0.250000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+1.668333),0.000000),0.150000,if(lt((t+1.668333),0.800000),0.150000+(0.000000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [7:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=1920:1080:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=55,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+1.668333),0.000000),0.000000,if(lt((T+1.668333),0.400000),0.000000+(0.900000)*((T+1.668333)-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+0[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=646:432:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,settb=expr=1001/30000,setpts=N+178[o1];
     [vo0][o1]overlay=x=1118:y=54:eof_action=pass:format=auto[vo1];
     [9:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=960:540:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,settb=expr=1001/30000,setpts=N+197[o2];
@@ -1080,14 +1060,8 @@ file
 file:/film/tape.avi
 -protocol_whitelist
 file
--ss
-1.335000000
--itsoffset
-1.335000000
--t
-3.169333333
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -framerate
 30000/1001
 -loop
@@ -1100,8 +1074,8 @@ file:/titles/cue1.png
 [0:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut1d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=linear,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.1.cube':interp=tetrahedral,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.2.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=start_frame=25:end_frame=35,setpts=PTS-STARTPTS[v0];
     [v0]concat=n=1:v=1:a=0[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [1:v:0]setpts=PTS,fps=30000/1001:start_time=0,tpad=stop_mode=clone:stop=-1,trim=start_frame=70,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=10,settb=expr=1001/30000,setpts=N+0[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+2.335667),0.000000),-0.100000,if(lt((t+2.335667),0.800000),-0.100000+(0.250000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+2.335667),0.000000),0.150000,if(lt((t+2.335667),0.800000),0.150000+(0.000000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [1:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=640:360:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=10,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+2.335667),0.000000),0.000000,if(lt((T+2.335667),0.400000),0.000000+(0.900000)*((T+2.335667)-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+0[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [vo0]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut1d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=linear,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.1.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
     [2:v:0]trim=end_frame=45,format=rgba,trim=start_frame=22,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,settb=expr=1001/30000,setpts=N+0[t0];
     [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vout];
@@ -1147,14 +1121,8 @@ file
 file:/film/tape.avi
 -protocol_whitelist
 file
--ss
-1.335000000
--itsoffset
-1.335000000
--t
-3.169333333
 -i
-file:/film/logo.mov
+file:/painted/mark.mkv
 -framerate
 30000/1001
 -loop
@@ -1167,8 +1135,8 @@ file:/titles/cue1.png
 [0:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut1d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=linear,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.1.cube':interp=tetrahedral,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.2.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=start_frame=25:end_frame=35,setpts=PTS-STARTPTS[v0];
     [v0]concat=n=1:v=1:a=0[vbase];
     [vbase]settb=expr=1001/30000,setpts=N[vclock];
-    [1:v:0]setpts=PTS,fps=30000/1001:start_time=0,tpad=stop_mode=clone:stop=-1,trim=start_frame=70,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=10,settb=expr=1001/30000,setpts=N+0[o0];
-    [vclock][o0]overlay=x='2*round(((if(lt((t+2.335667),0.000000),-0.100000,if(lt((t+2.335667),0.800000),-0.100000+(0.250000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+2.335667),0.000000),0.150000,if(lt((t+2.335667),0.800000),0.150000+(0.000000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=yuv420[vo0];
+    [1:v:0]settb=expr=1001/30000,setpts=N,fps=30000/1001:start_time=0,scale=1920:1080:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,trim=end_frame=10,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+2.335667),0.000000),0.000000,if(lt((T+2.335667),0.400000),0.000000+(0.900000)*((T+2.335667)-0.000000)/0.400000,0.900000)))',settb=expr=1001/30000,setpts=N+0[o0];
+    [vclock][o0]overlay=x=0:y=0:eof_action=pass:format=auto[vo0];
     [vo0]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut1d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=linear,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.1.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
     [2:v:0]trim=end_frame=45,format=rgba,trim=start_frame=22,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,settb=expr=1001/30000,setpts=N+0[t0];
     [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vout];

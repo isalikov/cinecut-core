@@ -233,6 +233,9 @@ enum Graph<'a> {
         plan: &'a RenderPlan,
         o: &'a PlannedOverlay,
         r: OverlayRect,
+        /// The size of the frames decoded: the render's, or footage's own for the painter to
+        /// place (`Paint::placed_size`).
+        own: (u32, u32),
         look: String,
     },
     /// A clip an effect shows; frames are those of the paint that shows it.
@@ -263,8 +266,14 @@ impl Graph<'_> {
                 };
                 segment_decode(plan, cut, *src_in, path, picture, size, look, *fit)
             }
-            Graph::Overlay { plan, o, r, look } => raw_out(
-                head(overlay_decode(plan, o, first, end - first, size, r, look)),
+            Graph::Overlay {
+                plan,
+                o,
+                r,
+                own,
+                look,
+            } => raw_out(
+                head(overlay_decode(plan, o, first, end - first, *own, r, look)),
                 true,
             ),
             Graph::Shown { plan, shown, look } => {
@@ -374,12 +383,26 @@ pub(crate) fn jobs<'a>(
         };
         let skip = render::graph_skip(o);
         let count = o.head - skip + o.frames;
+        let mut own_size = size;
         let (decode, inside, graph) = if paint.inputs.is_empty() {
             (None, full(size), None)
         } else {
-            let r = paint.picture_rect(size).ok_or_else(|| {
-                MediaError::Unsupported(format!("overlay '{}' has an empty picture", o.clip))
-            })?;
+            let r = match paint.placed_size(size) {
+                // Footage the painter places: cut and scaled to a size of its own.
+                Some((crop, (w, h))) => {
+                    own_size = (w, h);
+                    OverlayRect {
+                        crop,
+                        x: 0,
+                        y: 0,
+                        w,
+                        h,
+                    }
+                }
+                None => paint.picture_rect(size).ok_or_else(|| {
+                    MediaError::Unsupported(format!("overlay '{}' has an empty picture", o.clip))
+                })?,
+            };
             let look = render::look_filter(paint.look.as_ref(), looks, true)?;
             let inside = Rect {
                 x: r.x.max(0) as u32,
@@ -392,11 +415,17 @@ pub(crate) fn jobs<'a>(
                 still_decode(plan, st, r.crop, inside, count, size, &look, true)
             } else {
                 raw_out(
-                    head(overlay_decode(plan, o, skip, count, size, &r, &look)),
+                    head(overlay_decode(plan, o, skip, count, own_size, &r, &look)),
                     true,
                 )
             };
-            let graph = (o.seek == Seek::Start).then_some(Graph::Overlay { plan, o, r, look });
+            let graph = (o.seek == Seek::Start).then_some(Graph::Overlay {
+                plan,
+                o,
+                r,
+                own: own_size,
+                look,
+            });
             (Some(args), inside, graph)
         };
         let mut streams = Vec::new();
@@ -406,7 +435,7 @@ pub(crate) fn jobs<'a>(
                 dropped: skip - render::overlay_skip(o).min(skip),
                 graph,
                 alpha: true,
-                size,
+                size: own_size,
                 inside,
                 shows: None,
                 from: skip,

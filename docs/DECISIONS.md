@@ -659,3 +659,15 @@ Lint. `LETTERBOX` comes from the rectangle drawn at every frame and names the si
 Format. Version 6, shared with D69, for projects with a transform or such keys on a V1 clip, or with `fill`; others keep their version and bytes, and films without them their FFmpeg arguments (but for BT.601 sources).
 
 Not done: keyed moves of footage on V2..V9 keep their even pixels, because the exact way would change films people have. Rotation stays with effects.
+
+## D76. Exact moves on overlay tracks
+
+A clip on V2..V9 with keys on scale or position was scaled and laid by FFmpeg (`scale` and `overlay` with `eval=frame`), which round size and place to even pixels on every frame: up to 2.25 px from a smooth move (D70). Photos there, and every clip on V1, were already placed by the painter. Now every keyed clip is (`plan.rs`, `keyed_place`), with alpha. The owner agreed that existing films with such moves change slightly (`RENDER_VERSION` 10).
+
+Footage without effects is decoded at the size its largest scale shows, as on V1, and placed plane by plane; its own alpha is resampled like luma and multiplied by the part of a pixel the picture covers, as FFmpeg scales straight alpha. Its opacity keys and fades stay with the render's graph. Clips without keys on size or position keep FFmpeg's way and their arguments.
+
+Tested: seven kinds of clips (10-bit, turned with `fill`, cropped and graded, with effects, drawings) give the same picture on V1 and on V2 over black, and marks lie within 0.3 px of the formula on every frame of an encoded film (`cinecut-engine/tests/zoom.rs`); what the painter is given is the same in ranges as in the whole (`cinecut-media/tests/seek.rs`). Cost, 90 frames of 4K60 footage as a growing picture in picture in a 1080p60 film: 16.4 s of CPU against 10.9, peak memory 1.1 against 1.4 GB.
+
+FFmpeg's way for moving overlays is removed with its workarounds (filters run early because `geq` and `lut` kept the first frame's size, blending in 4:2:0).
+
+Found on the way, in 0.10.0: a drawing on V1 with keys was copied from the frame before when its layers had not changed, though its place had, and its crop was left out.

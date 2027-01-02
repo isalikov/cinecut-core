@@ -1,5 +1,5 @@
 //! Footage laid into the frame at any size and place, not rounded to pixels: a zoom or a move
-//! with keys on V1 (`Paint::placed` of footage without effects).
+//! with keys, on V1 and on overlay tracks (`Paint::placed` of footage without effects).
 //!
 //! Each plane of the source's 4:2:0 frame is resampled by itself into the frame's, so colours
 //! stay as they are (no round trip through RGB) and the picture keeps the detail of the source
@@ -31,8 +31,8 @@ pub struct Map {
 }
 
 /// Lays `src` into `out`, a frame of `(w, h)`: yuv420p, or yuva420p with straight alpha when
-/// `alpha` (transparent where the picture is not; the source's own alpha is not read). Outside
-/// the picture: black, or transparent.
+/// `alpha`: transparent where the picture is not, and as much as the source is (its alpha plane,
+/// when it has one, is resampled like luma). Outside the picture: black, or transparent.
 pub fn place(
     src: &Planes,
     out: &mut [u8],
@@ -65,7 +65,8 @@ pub fn place(
     let (fcw, fch) = (fw.div_ceil(2), fh.div_ceil(2));
     let (y_src, rest) = src.data.split_at(sw * sh);
     let (u_src, rest) = rest.split_at(scw * sch);
-    let v_src = &rest[..scw * sch];
+    let (v_src, rest) = rest.split_at(scw * sch);
+    let a_src = src.alpha.then(|| &rest[..sw * sh]);
     let (y_out, rest) = out.split_at_mut(fw * fh);
     let (u_out, rest) = rest.split_at_mut(fcw * fch);
     let (v_out, a_out) = rest.split_at_mut(fcw * fch);
@@ -105,10 +106,16 @@ pub fn place(
         v_src, scw, v_out, fcw, &chroma_x, &chroma_y, 128, &mut tmp, alpha,
     );
     if alpha {
+        // The source's own alpha first, then the part of each pixel the picture covers.
+        match a_src {
+            Some(a) => resample(a, sw, a_out, fw, &luma_x, &luma_y, 0, &mut tmp, true),
+            None => a_out.fill(255),
+        }
         for (oy, row) in a_out.chunks_exact_mut(fw).enumerate() {
             let cy = luma_y.cover[oy];
             for (ox, a) in row.iter_mut().enumerate() {
-                *a = ((i64::from(luma_x.cover[ox]) * i64::from(cy) * 255 + (1 << 15)) >> 16) as u8;
+                let cover = i64::from(luma_x.cover[ox]) * i64::from(cy);
+                *a = ((cover * i64::from(*a) + (1 << 15)) >> 16) as u8;
             }
         }
     }

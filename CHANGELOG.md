@@ -2,6 +2,16 @@
 
 What changes from release to release, for people and applications that use Cinecut Core. [docs/API.md](docs/API.md) says what is stable and what counts as breaking.
 
+## Unreleased (0.11.0)
+
+### Changed
+
+- Clips on V2..V9 with keys on `scale` or `pos` are placed exactly on every frame, as on V1; they were rounded to even pixels, so slow moves went in steps. Films with such moves change slightly and take longer there (about 60 ms of CPU per 1080p frame); every export made before is told `stale` (D76).
+
+### Fixed
+
+- 0.10.0: a drawing (`draw()`) on the main track with keys on `scale` or `pos` stood still or moved in jumps, and lost its `crop`.
+
 ## 0.10.0 — zoom, colour wheels and curves, a stable interface
 
 ### Breaking

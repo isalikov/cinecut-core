@@ -3,7 +3,7 @@
 //! any FFmpeg version, and a difference shows which filter changed. Nothing here runs FFmpeg or
 //! opens a file, and every path is made up, so the text is the same on every machine.
 //!
-//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced six times after
+//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced eight times after
 //! 0.6.0: when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps),
 //! when the growing logo ("mark", with scale keys) was blended in 4:2:0, `format=yuv420` in its
 //! six `overlay` lines (with the transitions on V1, FFmpeg 9 blended it in 4:4:4 and held it at
@@ -16,11 +16,15 @@
 //! read from half a second before their in points as V1 is, and sound read from its source's start
 //! was no longer sought (D61): the sound runs only; and when every look was baked exactly, as a
 //! table per channel, a cube of saturation and the LUT on its own grid instead of one cube of 33³
-//! points (D69): the looks' filters only. A change that is meant to alter how existing films look
+//! points (D69): the looks' filters only; when BT.601 footage was converted exactly (D70); and when
+//! the growing logo was placed by the painter (D76), its frame read from a file like a title. A change that is meant to alter how existing films look
 //! replaces it with the file named in the failure; nothing else does.
 
 use cinecut_media::Profile;
-use cinecut_media::render::{LookFiles, TitleImage, compile_part_picture, compile_part_sound};
+use cinecut_media::painted::{At, PaintedFiles};
+use cinecut_media::render::{
+    LookFiles, TitleImage, compile_part_picture_painted, compile_part_sound,
+};
 use cinecut_model::Project;
 use cinecut_model::duck::duck_keys;
 use cinecut_model::plan::{Master, RenderPlan, plan};
@@ -137,10 +141,16 @@ fn an_old_film_gives_the_same_ffmpeg_runs() {
     ] {
         let plan = planned(&p, range);
         let (titles, looks) = made_up_files(&plan);
+        let painted: PaintedFiles = (plan.overlays.iter().enumerate())
+            .filter(|(_, o)| o.paint.is_some())
+            .map(|(j, o)| (At::Overlay(j), format!("/painted/{}.mkv", o.clip).into()))
+            .collect();
         for profile in [Profile::Preview, Profile::Final] {
             let out = Path::new("/out/part.mp4");
-            let args =
-                compile_part_picture(&plan, profile, "libx264", out, &titles, &looks).unwrap();
+            let args = compile_part_picture_painted(
+                &plan, profile, "libx264", out, &titles, &looks, &painted,
+            )
+            .unwrap();
             got.push_str(&written(&format!("picture, {profile:?}, {name}"), &args));
         }
         let args = compile_part_sound(&plan, Path::new("/out/part.wav")).unwrap();

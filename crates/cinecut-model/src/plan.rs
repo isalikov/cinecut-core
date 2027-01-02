@@ -43,8 +43,7 @@ use crate::fx::{FollowArg, FxValue, ImageFile, LutFile};
 use crate::look::Look;
 use crate::pace::Pace;
 use crate::project::{
-    Clip, Item, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind,
-    fnv1a64,
+    Clip, Item, Key, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind, fnv1a64,
 };
 use crate::text::FontFile;
 use crate::time::{Rate, Speed, Time};
@@ -228,7 +227,7 @@ pub struct Paint {
     pub crop: [f64; 4],
     /// The clips its effects (or the effect that draws it) show besides its own picture.
     pub clips: Vec<PaintClip>,
-    /// A picture file on an overlay track whose size or position has keys: placed by the
+    /// A clip whose size or position has keys (on V1 also `fill` after effects): placed by the
     /// painter, not rounded to pixels, into the frame the overlay then shows as it is.
     pub placed: Option<Box<Placed>>,
 }
@@ -653,16 +652,6 @@ fn footage_of(
         }],
         _ => Vec::new(),
     }
-}
-
-/// How the painter places clip `c` on an overlay track: only a picture file whose size or
-/// position has keys.
-fn placed_of(project: &Project, c: &Clip) -> Option<Box<Placed>> {
-    let a = project.assets.get(&c.asset)?;
-    if !a.is_picture() {
-        return None;
-    }
-    keyed_place(c)
 }
 
 /// How the painter places clip `c` when its size or position has keys.
@@ -1437,8 +1426,9 @@ pub struct PlannedOverlay {
     /// How decoding reaches an item frame (see `PaintInput::seek`).
     pub seek: Seek,
     pub picture: SourcePicture,
-    /// Scale, position and opacity keyframes at item-local times.
-    pub keys: Keys,
+    /// Opacity keyframes at item-local times (keys on size or position are the painter's,
+    /// `Paint::placed`).
+    pub opacity: Vec<Key>,
     /// The clip's grade and LUT (`None` when it has effects: then it comes before them, see
     /// `Paint::look`).
     pub look: Option<crate::look::Look>,
@@ -2015,14 +2005,19 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let fo = fps.time_to_frames_round(c.fade_out).clamp(0, x.frames);
         let paint = paint_of(project, c);
         let pace = paced(&x.pace);
-        // A picture file moved by keys is placed by the painter; the overlay shows that frame
-        // as it is, with the opacity and fades left to it.
-        let placed = placed_of(project, c);
-        if let Some(placed) = placed {
+        // A clip moved by keys is placed by the painter; the overlay shows that frame as it is,
+        // with the opacity and fades left to it.
+        if let Some(placed) = keyed_place(c) {
             let t = c.transform.unwrap_or_default();
-            let mut p = paint.unwrap_or_else(|| still_paint(project, c, a));
+            let mut p = match paint {
+                Some(p) => p,
+                None if a.is_picture() => still_paint(project, c, a),
+                None => placed_paint(project, c, a),
+            };
             p.crop = t.crop;
             p.placed = Some(placed);
+            // A paint that does not grade the picture itself leaves it to the overlay.
+            let look = (c.look.as_deref().cloned()).filter(|_| p.fx.is_empty() && p.look.is_none());
             overlays.push(PlannedOverlay {
                 track: x.track.clone(),
                 clip: x.clip.clone(),
@@ -2043,50 +2038,44 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 pace: pace.clone(),
                 seek: seek_of(project, &x.asset, c.speed, &pace),
                 picture: picture_of(project, a),
-                keys: Keys {
-                    opacity: c.keys.opacity.clone(),
-                    ..Keys::default()
-                },
-                look: None,
+                opacity: c.keys.opacity.clone(),
+                look,
                 paint: Some(p),
             });
-            continue;
-        }
-        overlays.push(PlannedOverlay {
-            track: x.track.clone(),
-            clip: x.clip.clone(),
-            path: a.path.clone(),
-            src_in: x.src_in,
-            src_size: if paint.is_some() {
-                (s.width, s.height)
-            } else {
-                project.source_size(c).unwrap_or((s.width, s.height))
-            },
-            transform: Transform {
-                crop: if c.fx.is_empty() {
-                    c.transform.unwrap_or_default().crop
+        } else {
+            overlays.push(PlannedOverlay {
+                track: x.track.clone(),
+                clip: x.clip.clone(),
+                path: a.path.clone(),
+                src_in: x.src_in,
+                src_size: if paint.is_some() {
+                    (s.width, s.height)
                 } else {
-                    [0.0; 4]
+                    project.source_size(c).unwrap_or((s.width, s.height))
                 },
-                ..c.transform.unwrap_or_default()
-            },
-            total_frames: x.frames,
-            head: lo - x.start,
-            frames: hi - lo,
-            offset: lo - from,
-            fade_in_frames: fi,
-            fade_out_frames: fo,
-            speed: c.speed,
-            pace: pace.clone(),
-            seek: seek_of(project, &x.asset, c.speed, &pace),
-            picture: picture_of(project, a),
-            keys: Keys {
-                volume: Vec::new(),
-                ..(*c.keys).clone()
-            },
-            look: (c.look.as_deref().cloned()).filter(|_| c.fx.is_empty()),
-            paint,
-        });
+                transform: Transform {
+                    crop: if c.fx.is_empty() {
+                        c.transform.unwrap_or_default().crop
+                    } else {
+                        [0.0; 4]
+                    },
+                    ..c.transform.unwrap_or_default()
+                },
+                total_frames: x.frames,
+                head: lo - x.start,
+                frames: hi - lo,
+                offset: lo - from,
+                fade_in_frames: fi,
+                fade_out_frames: fo,
+                speed: c.speed,
+                pace: pace.clone(),
+                seek: seek_of(project, &x.asset, c.speed, &pace),
+                picture: picture_of(project, a),
+                opacity: c.keys.opacity.clone(),
+                look: (c.look.as_deref().cloned()).filter(|_| c.fx.is_empty()),
+                paint,
+            });
+        }
         // Its sound: the same frames in cumulative sample positions, faded on the full item.
         if c.mute || a.media.audio.is_none() {
             continue;
@@ -2759,7 +2748,7 @@ mod tests {
         });
         let full = plan(&p, None).unwrap();
         let o = &full.overlays[0];
-        assert!(o.keys.volume.is_empty() && o.keys.opacity.len() == 1);
+        assert!(o.opacity.len() == 1);
         let l = full.audio_layers.iter().find(|l| l.clip == "pip").unwrap();
         assert_eq!((l.volume_keys.len(), l.gain_db), (2, 0.0));
     }
