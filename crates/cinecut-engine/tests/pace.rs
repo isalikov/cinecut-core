@@ -292,6 +292,9 @@ o1 = place(blue | trim(0, 0.5s) | transform(scale=0.2, pos=(0.9, 0.9)), at=1s)
 o2 = place(blue | trim(0, 0.5s) | transform(scale=0.2, pos=(0.9, 0.9)), at=5s)
 "#,
     );
+    // Cut by the input limit only, and without the cache of parts (D74), whose cuts follow the
+    // content of the sources, which each encoder makes another.
+    e.set_final_cache_limit(0);
     export(&mut e, "one.mp4", None);
     e.set_render_input_limit(3);
     let text = export(&mut e, "parts.mp4", None);
@@ -446,6 +449,7 @@ o1 = place(k | trim(0, 0.5s) | mute | transform(scale=0.2, pos=(0.9, 0.9)), at=5
 o2 = place(k | trim(0, 0.5s) | mute | transform(scale=0.2, pos=(0.9, 0.9)), at=9s)
 "#,
     );
+    e.set_final_cache_limit(0);
     e.set_render_input_limit(2);
     let text = export(&mut e, "parts.mp4", None);
     assert!(text.contains(" parts, joined and verified"), "{text}");
@@ -457,6 +461,7 @@ o2 = place(k | trim(0, 0.5s) | mute | transform(scale=0.2, pos=(0.9, 0.9)), at=9
     let max = (a.iter().zip(&b)).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
     assert!(max < 1e-3, "parts differ from the whole by {max}");
     e.set_render_input_limit(300);
+    e.set_final_cache_limit(cinecut_engine::FINAL_CACHE_BYTES);
 
     // Split inside the slow stretch and inside the hold: each half is stretched from its own
     // start along the same map, so the clicks stay on time and the hold stays silent.

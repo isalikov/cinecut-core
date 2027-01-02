@@ -968,10 +968,28 @@ effect soft() { picture | blur(1) }
         for n in [0, 1, 7, 15, 22, 29] {
             let (a, b) = (&all[k * 30 + n], &all[(kinds.len() + k) * 30 + n]);
             let (big, mean) = diff(a, b);
+            // The mean is the noise of two encodes (FFmpeg 6.1: 0.37 at a cut to a small picture,
+            // in the black around it).
             assert!(
-                big <= 40 && mean < 0.25,
+                big <= 40 && mean < 0.5,
                 "{src}{before} frame {n}: V1 and V2 differ by {big}, {mean:.3} on average"
             );
+        }
+        // The flat colour in the middle of the graded drawing, at its smallest and later: what
+        // differs above is at edges and around it, not its colour.
+        if before.contains("gain") {
+            let film = dir.join("v2.mp4");
+            for n in [0, 1, 15, 29] {
+                let at = [(160, 90), (158, 92), (162, 88)];
+                let (a, b) = (
+                    colours(&film, k * 30 + n, &at),
+                    colours(&film, (kinds.len() + k) * 30 + n, &at),
+                );
+                let far = (a.iter().flatten().zip(b.iter().flatten()))
+                    .map(|(x, y)| (x - y).abs())
+                    .max();
+                assert!(far <= Some(4), "frame {n}: {a:?} on V1, {b:?} on V2");
+            }
         }
         // A slow move goes on: no three frames show the same (the turned one shows grey and a
         // mark in the middle, where a zoom moves nothing).
