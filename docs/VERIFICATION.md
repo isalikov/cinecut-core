@@ -32,7 +32,7 @@
 - Beats: click tracks at 90, 120 and 150 BPM give their tempo within 1.5 BPM and every beat within 20 ms (also through AAC, where `beat()` of a bed placed at 1 s puts its third beat at 2.0 s); a steady tone gets no beats.
 - Transitions: dips, wipes and slides render the expected colours at a quarter and the middle of the overlap (a dip is linear and its last outgoing frame is black or white), with the same frame counts as a dissolve.
 - Easing: an eased volume ramp measures −33.75/−20/−6.25 dB of gain at a quarter, half and three quarters (within 0.7 dB), `hold` keeps its level, and a split inside the ramp keeps the same levels; an overlay on `ease_in` keys is a quarter of the way across at half the time.
-- Part cache: a second unchanged preview takes every part picture and sound from the cache; after shortening one clip only the parts around it are rendered again, and the joined preview has every frame where it belongs.
+- Part cache: a second unchanged preview takes every part picture and sound from the cache; after shortening one clip only the parts around it are rendered again, and the joined preview has every frame where it belongs. Finals likewise (D74), and a final has the same bytes whether its parts came from the cache, some did, or none; a kept part with a byte changed, or a sound cut short, is rendered again; a cancelled final leaves nothing half written; the cache keeps to its own limit (`part_cache.rs`). The footage a script loads is probed before it runs, also when the script stops on its first line (`editing_loop.rs`).
 - Field fixes: a sheet of a long timeline renders a few frames far apart one by one, many or close frames as one range, and none once a preview of all of it is cached; the audio watch of a range shows timeline times; read-only roots are read but never written and the refusal names the fix; likely hallucinated words (credit phrases, loops, over-long words) are dropped; render runs fit the machine and resource failures are recognised.
 - Anchors: music, a title and an overlay placed at start(b)+0.5s, end(a)-1s and start(b) move with a V1 trim, stay with ANCHOR_LOST when the clip leaves V1, and a whole-edit script run twice with replace gives the same timeline; a script file rebuilt with replace drops removed clips and titles and keeps annotations. A title at `end() - 1s` and drawings whose `dur=` is `end()` or `end(a) - 1s` follow later edits; a fixed `dur()`, a trimmed copy and a drawing on V1 keep their length.
 - Frames watched alone: 36 frames of a 23.5 s film (fades a range cuts into, a title's fades, a dissolve, a wipe, a transition drawn by an effect, a freeze, a picture in picture that fades and moves, subtitles), each rendered by itself, and a dense range inside a fade-out, match the same frames of the export within a mean of 0.69 levels; the sound of a range export that starts inside a fade-in has the level of the whole (within 0.5 dB). A final export in three parts, cut inside a clip's fade-in and fade-out, has every frame within 1 level and the sound within 0.5 dB of the export rendered whole.
@@ -71,5 +71,55 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | 20 s 4K 10-bit HEVC (debug build, loaded machine): proxy build; 12-frame sheet, analysis, 20 s preview without → with the proxy | 3.3 s; 2.42 → 0.44 s, 3.19 → 0.57 s, 3.59 → 0.69 s |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.
+
+### Where the time goes (P14.5, D75)
+
+`benchmarks/profile.py --sources 1000`, 2 January 2027: Apple M2 Pro (10 cores), Homebrew `ffmpeg-full` 9.1, release build, while other builds ran (the load of the machine beside each row; CPU time is the steadier number). Films of ten 3 s clips from three synthetic 20 s sources of the size named, 30 fps. "Cinecut's own CPU" is the CPU of all minus that of the FFmpeg runs; "detect" are the runs that learn what the FFmpeg build can do, at the start of every command of the CLI (once in an MCP server) and, for renders that keep parts, the two that identify the build (D74). Starting FFmpeg for nothing (`-version`) took 48 ms, FFprobe 47 ms; the program that counts the runs adds about 1 ms to each.
+
+| call | time | CPU | Cinecut's own CPU | FFmpeg runs: count, time, CPU | load |
+|---|---:|---:|---:|---|---:|
+| 1080p load: eval of 3 sources and 10 clips, cold | 0.14 s | 0.4 s | 0.01 s | probe 3, 0.18 s, 0.2 s; detect 4, 0.20 s, 0.2 s | 9.5 |
+| 1080p first watch: one frame of a source, cold | 0.27 s | 0.8 s | 0.00 s | decode 1, 0.15 s, 0.6 s; probe 1, 0.05 s, 0.1 s; detect 4, 0.20 s, 0.2 s | 9.5 |
+| 1080p sheet: 12 frames of a source, cold | 0.46 s | 2.1 s | 0.01 s | decode 1, 0.30 s, 1.8 s; probe 1; detect 4 | 9.5 |
+| 1080p preview of 30 s, cold | 3.88 s | 16.6 s | 0.06 s | render 5, 2.89 s, 15.4 s; sound 5, 0.42 s, 0.5 s; join 1, 0.28 s, 0.3 s; probe 2; detect 6 | 9.5 |
+| 1080p preview again, unchanged | 0.46 s | 0.7 s | 0.03 s | join 1, 0.27 s, 0.3 s; probe 1; detect 6 | 10.5 |
+| 1080p final of 30 s, cold | 11.76 s | 63.2 s | 0.07 s | render 5, 10.69 s, 61.9 s; sound 5, 0.46 s, 0.5 s; join 1, 0.35 s, 0.4 s; probe 1; detect 6 | 10.5 |
+| 1080p final again, unchanged | 0.54 s | 0.8 s | 0.03 s | join 1, 0.34 s, 0.4 s; probe 1; detect 6 | 12.1 |
+| 2160p load: eval of 3 sources and 10 clips, cold | 0.17 s | 0.5 s | 0.03 s | probe 3, 0.23 s, 0.2 s; detect 4, 0.22 s, 0.2 s | 12.1 |
+| 2160p first watch: one frame of a source, cold | 0.69 s | 2.8 s | 0.02 s | decode 1, 0.54 s, 2.5 s; probe 1; detect 4 | 12.1 |
+| 2160p sheet: 12 frames of a source, cold | 1.03 s | 5.3 s | 0.02 s | decode 1, 0.87 s, 5.0 s; probe 1; detect 4 | 13.0 |
+| 2160p preview of 30 s, cold | 7.79 s | 36.2 s | 0.06 s | render 3, 6.48 s, 34.8 s; sound 3, 0.62 s, 0.6 s; join 1, 0.33 s, 0.3 s; probe 2; detect 6 | 13.0 |
+| 2160p preview again, unchanged | 0.54 s | 0.7 s | 0.03 s | join 1, 0.32 s, 0.3 s; probe 1; detect 6 | 15.2 |
+| 2160p final of 30 s, cold | 32.62 s | 171.9 s | 0.07 s | render 3, 31.37 s, 170.4 s; sound 3, 0.53 s, 0.5 s; join 1, 0.43 s, 0.5 s; probe 1; detect 6 | 15.2 |
+| 2160p final again, unchanged | 0.66 s | 0.9 s | 0.03 s | join 1, 0.44 s, 0.5 s; probe 1; detect 6 | 25.9 |
+| `inspect status` (start of the program, detection) | 0.07–0.10 s | 0.2 s | 0.00–0.01 s | detect 4, about 0.2 s, 0.2 s (side by side) | 12–26 |
+
+The caches of 1,000 sources (copies of one small file with a box of their own at the end, so each has its own fingerprint; a project holds at most 500):
+
+| call | time | CPU | load |
+|---|---:|---:|---:|
+| a project of 500 sources that notes one thing in each, cold cache (25.7 s before the probes ran side by side) | 5.9 s | 27.2 s | 25.9 |
+| `probe` of all 1,000 (probes kept; learns where each one's sound starts, one after another) | 49.6 s | 47.7 s | 22.7 |
+| `probe` of all 1,000 again | 0.19 s | 0.32 s | 14.2 |
+| a project of 500 of them (probes kept) | 0.10 s | 0.23 s | 14.2 |
+| list its 500 assets | 0.07 s | 0.20 s | 14.2 |
+| search the notes of the library about its 500 sources (one hit; 50 hits by tag) | 0.06 s | 0.19 s | 13.4 |
+
+Before the fixes of P14.5, every command of the CLI spent 0.20 s on detection (`inspect status` 0.20 s, now 0.06 s on a quieter machine, the same CPU).
+
+### Finals that reuse parts (P14.4, D74)
+
+Same machine, load 20 to 45, with `cinecut-core export` of 0.10.0 ("one piece") against this build ("parts"). Synthetic 4K footage of 16.5 Mbit/s in the film.
+
+| film | from scratch | unchanged | after a one-clip edit | kept parts |
+|---|---:|---:|---:|---:|
+| demo, 13 s 720p, 1 part: one piece | 3.74 s, 24.4 s CPU | as from scratch | 3.88 s, 24.1 s CPU | – |
+| demo: parts (the same bytes) | 3.68 s, 24.1 s CPU | 0.58 s, 0.5 s CPU | 4.27 s, 24.5 s CPU (its part changed) | 24.5 MB |
+| 4K, 36 s, 12 clips, 3 parts: one piece | 41.9 s, 211 s CPU | as from scratch | 42.8 s, 211 s CPU | – |
+| 4K, 36 s: parts | 30.5 s, 204 s CPU | 0.87 s, 0.9 s CPU | 31.4 s, 135 s CPU (2 of 3 reused) | 87 MB |
+| 4K, 72 s, 24 clips, 6 parts: parts | 88.6 s, 418 s CPU | – | 19.9 s, 88.5 s CPU (5 of 7 reused) | 176 MB |
+| 4K, 10 min (extrapolated, not rendered) | about 58 min of CPU | about 13 s of CPU (the join) | about 1.5 min of CPU | about 1.5 GB |
+
+Against a lossless render of the same plan, the 36 s 4K film: parts 74.40 MB, PSNR 52.908 dB, SSIM 0.99857, worst frame 47.85 dB; one piece 74.56 MB, 52.917 dB, 0.99857, 47.80 dB.
 
 No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).

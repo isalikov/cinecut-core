@@ -93,6 +93,8 @@ fn long_timelines_render_in_parts_like_in_one() {
     }
     let dir = common::workdir("parts");
     let mut one = engine(&dir);
+    // In one piece: finals otherwise go in parts that are kept (D74).
+    one.set_final_cache_limit(0);
     let text = export(&mut one, "one.mp4");
     assert!(!text.contains(" parts"), "{text}");
     let mut split = engine(&dir);

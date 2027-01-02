@@ -639,3 +639,38 @@ fn project_persists_and_reopens() {
     assert!(r.ok, "{}", r.text);
     assert_eq!(r.data["frames"], json!(45));
 }
+
+/// The footage a script loads by name is probed side by side before the script runs (P14.5):
+/// here the script stops on its first line, and the three files inside the roots are kept all
+/// the same; the loads of the next script find them, with the fingerprints of the files.
+#[test]
+fn footage_a_script_loads_is_probed_before_it_runs() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("probe-ahead");
+    let mut e = engine(&dir, None);
+    let probes = || {
+        std::fs::read_dir(dir.join(".cache/v1/probe"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    let r = e.eval(
+        "x = nothing_of_that_name()\na = load(\"red.mp4\")\nb = load(\"blue.mp4\")\nc = load(\"shots.mp4\")\nd = load(\"/nowhere/else.mp4\")\nf = load(\"missing.mp4\")",
+        &EvalOpts::default(),
+        &CancelToken::new(),
+    );
+    assert!(!r.ok, "{}", r.text);
+    assert_eq!(probes(), 3, "{}", r.text);
+    let r = e.eval(
+        "a = load(\"red.mp4\")\nb = load(\"blue.mp4\")\nc = load(\"shots.mp4\")",
+        &EvalOpts::default(),
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+    for (id, file) in [("a", "red.mp4"), ("b", "blue.mp4"), ("c", "shots.mp4")] {
+        let fp = cinecut_media::probe::fingerprint(&dir.join(file)).unwrap();
+        assert_eq!(e.project().assets[id].fingerprint, fp);
+    }
+    assert_eq!(probes(), 3);
+}

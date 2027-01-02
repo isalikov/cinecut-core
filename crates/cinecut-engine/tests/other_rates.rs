@@ -194,7 +194,10 @@ fn ranges_parts_and_single_frames_of_other_rates_show_the_whole() {
     let c = CancelToken::new();
     let r = e.eval(FILM, &EvalOpts::default(), &c);
     assert!(r.ok, "{}", r.text);
+    // The film in one piece to compare with; finals otherwise go in kept parts (D74).
+    e.set_final_cache_limit(0);
     let whole_reply = export(&mut e, "whole.mp4", None);
+    e.set_final_cache_limit(cinecut_engine::FINAL_CACHE_BYTES);
     assert_eq!(whole_reply.data["parts"], json!(1), "{}", whole_reply.data);
     let whole = frames(&dir.join("whole.mp4"));
     assert_eq!(whole.len(), 705);

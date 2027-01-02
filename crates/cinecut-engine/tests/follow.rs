@@ -560,10 +560,13 @@ fn marks_drawn_at_follows_lie_on_their_objects_in_every_frame() {
     assert_eq!(whole.len(), 291);
     export(&mut e, "range.mp4", Some(("190f", "291f")));
     same_marks(&measure(&dir.join("range.mp4")), &whole[190..291], "range");
+    // Split by the number of inputs, not taken from the parts kept of the finals before (D74).
+    e.set_final_cache_limit(0);
     e.set_render_input_limit(3);
     let text = export(&mut e, "parts.mp4", None);
     assert!(text.contains(" parts, joined and verified"), "{text}");
     same_marks(&measure(&dir.join("parts.mp4")), &whole, "parts");
+    e.set_final_cache_limit(cinecut_engine::FINAL_CACHE_BYTES);
 
     // inspect q=effects lists the follows with what they are given to.
     let r = e.inspect(

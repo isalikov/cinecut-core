@@ -1105,7 +1105,12 @@ dropped (the owner, 2026-12-28: not needed).
   - Accept: synthetic patterns in 4/4 and 3/4, pick-up bars, tempo 70 to 180, accents on 2 and 4
     (the usual trap: snare louder than the kick), noise and speech give none. Without licensed music
     the result on real music is not measured: say so.
-- [ ] **P14.4 Finals that reuse parts.**
+- [x] **P14.4 Finals that reuse parts.** Done (D74): finals are rendered in the content-defined parts
+  of previews and keep them in `<cache>/finals` (own limit 4 GiB; painted pictures not kept); keys
+  gain `RENDER_VERSION` and the FFmpeg build (libraries, libx264, cores), every kept file a sum that
+  is checked before use. Bytes the same from the cache or not (`part_cache.rs`); against one piece
+  on 36 s of 4K: 0.2 % smaller, PSNR 0.01 dB lower; after a one-clip edit 135 s of CPU instead of
+  211 (72 s of 4K: 88 s instead of about 420); a 10 min film extrapolated, not rendered.
   - A final export after a small edit renders everything again. Previews already reuse
     content-defined parts (`PartCache`). Measure on the demo film and on a 10 min film of 4K
     footage: time of a final from scratch, of one after a one-clip edit now, and with cached parts;
@@ -1113,7 +1118,11 @@ dropped (the owner, 2026-12-28: not needed).
     frame: keys cover arguments, input files and FFmpeg; the joined file verified as now) or write
     down why not.
   - Accept: bytes of a final are the same whether its parts came from the cache or not.
-- [ ] **P14.5 Profiling and the decisions left open.**
+- [x] **P14.5 Profiling and the decisions left open.** Done (D75): `benchmarks/profile.py`, the table
+  in docs/VERIFICATION.md; Cinecut's own CPU is under 0.1 s in every call. Fixed: detection of the
+  FFmpeg build side by side (0.20 s to 0.06 s per command of the CLI), the footage a script loads
+  probed side by side before it runs (500 sources 25.7 s to 7.1 s). Native bindings (a start of
+  about 50 ms per run) and SQLite (500 sources listed and searched in 0.06 s) not worth it: closed.
   - Where time goes in the usual calls (load, first watch, sheet, preview, final) on 1080p and 4K: a
     table in docs/VERIFICATION.md, made by a script in `benchmarks/`. Fix what is cheap. Decide with
     the numbers: native FFmpeg bindings (process start against decode time) and SQLite (time to list

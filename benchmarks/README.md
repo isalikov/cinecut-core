@@ -4,6 +4,8 @@
 
 `benchmarks/run.py` measures probing, analysis, contact sheets, evaluation and rendering on the synthetic demo media (`scripts/make_demo_media.sh`). Every figure is measured; medians of 3 runs where noted.
 
+`benchmarks/profile.py` tells where the time of the usual calls goes (load, first watch, sheet, preview, final, each cold and the renders again unchanged) on footage of 1080p and 4K that it makes, splitting it by the FFmpeg runs each call starts, and times the caches of many sources (`--sources 1000`). Its results and what was decided from them are in [docs/VERIFICATION.md](../docs/VERIFICATION.md#where-the-time-goes-p145-d75) and D75.
+
 Results, 2026-12-15 — Apple M3 Pro (12 logical CPUs), macOS 27.0, FFmpeg 9.0.2 (Homebrew), Rust 1.100.1, release build:
 
 | measurement | result |

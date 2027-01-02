@@ -2522,25 +2522,45 @@ fn concat_list(files: &[(PathBuf, i64)], (num, den): (u32, u32)) -> String {
     list
 }
 
-/// Rendered part pictures and sounds kept between renders (previews), keyed by their FFmpeg
-/// arguments: the same arguments, the same FFmpeg build and the same input files give the same
-/// output, so a part whose plan did not change is joined from the cache instead of rendered.
+/// Rendered part pictures and sounds kept between renders (previews and finals, each in a
+/// cache of its own), keyed by their FFmpeg arguments: the same arguments, the same FFmpeg
+/// build, the same renderer and the same input files give the same output, so a part whose plan
+/// did not change is joined from the cache instead of rendered. Each kept file has a sum beside
+/// it (`<file>.sum`); a file that does not match it is never used (D74).
 #[derive(Debug, Clone)]
 pub struct PartCache {
     pub dir: PathBuf,
     /// Size above which the least recently used entries are removed.
     pub cap_bytes: u64,
+    /// Whether painted pictures are kept too (previews). A final's are made beside the output
+    /// and deleted after their part, as without a cache: at the film's size they would fill
+    /// the cache with what only a changed effect reuses.
+    pub painted: bool,
 }
 
 impl PartCache {
     pub fn new(dir: PathBuf, cap_bytes: u64) -> PartCache {
-        PartCache { dir, cap_bytes }
+        PartCache {
+            dir,
+            cap_bytes,
+            painted: true,
+        }
+    }
+
+    /// A cache of parts that keeps no painted pictures (finals).
+    pub fn parts_only(dir: PathBuf, cap_bytes: u64) -> PartCache {
+        PartCache {
+            dir,
+            cap_bytes,
+            painted: false,
+        }
     }
 
     /// The key of a run: its arguments with the output path left out, files written for this
     /// render (title images, baked looks, under `temp`) replaced by their content, files in
     /// `named` by the name given (painted pictures, by their own keys), and other input files
-    /// identified by size and modification time as well as path.
+    /// identified by size and modification time as well as path; with the renderer's version
+    /// and the FFmpeg build (`Backend::build`).
     pub(crate) fn key(
         &self,
         backend: &Backend,
@@ -2564,7 +2584,11 @@ impl PartCache {
             }
         }
         let out = out.display().to_string();
-        let mut data = format!("cinecut-part-1\n{}\n", backend.caps.version);
+        let mut data = format!(
+            "cinecut-part-2 {RENDER_VERSION}\n{}\n{}\n",
+            backend.caps.version,
+            backend.build()
+        );
         for a in args {
             let mut a = a.to_string_lossy().into_owned();
             if a == out {
@@ -2592,13 +2616,42 @@ impl PartCache {
         format!("{:016x}{:016x}", h(""), h("second half "))
     }
 
-    /// Whether `file` is in the cache; marks it as recently used.
+    /// Whether `file` is in the cache and whole: its length and content match the sum kept
+    /// beside it. Marks it as recently used; a file that does not match is removed, so it is
+    /// made again.
     fn take(&self, file: &Path) -> bool {
         let Ok(f) = std::fs::File::options().append(true).open(file) else {
             return false;
         };
+        let whole = std::fs::read_to_string(sum_of(file))
+            .ok()
+            .is_some_and(|kept| sum(file).is_some_and(|now| now == kept.trim()));
+        if !whole {
+            drop(f);
+            let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(sum_of(file));
+            return false;
+        }
         let _ = f.set_modified(std::time::SystemTime::now());
         true
+    }
+
+    /// Put `tmp`, a finished run's output, into the cache as `file`, with its sum beside it.
+    fn keep(&self, tmp: &Path, file: &Path) -> Result<(), MediaError> {
+        let kept = (|| {
+            let s = sum(tmp).ok_or_else(|| std::io::Error::other("cannot read a part"))?;
+            let pending = self.pending(&sum_of(file));
+            std::fs::write(&pending, s)?;
+            std::fs::rename(&pending, sum_of(file))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&pending);
+                })
+                .and_then(|()| std::fs::rename(tmp, file))
+        })();
+        kept.map_err(|e| {
+            let _ = std::fs::remove_file(tmp);
+            MediaError::Io(e.to_string())
+        })
     }
 
     /// A temporary name in the cache for a run that will become `file`.
@@ -2624,6 +2677,7 @@ impl PartCache {
         };
         let now = std::time::SystemTime::now();
         let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+        let mut sums = Vec::new();
         for e in entries.flatten() {
             let Ok(m) = e.metadata() else { continue };
             let t = m.modified().unwrap_or(now);
@@ -2634,9 +2688,16 @@ impl PartCache {
                 }
                 continue;
             }
+            // Sums go with their files.
+            if path.extension().is_some_and(|x| x == "sum") {
+                sums.push((path, m.len()));
+                continue;
+            }
             files.push((t, m.len(), path));
         }
-        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        let mut total: u64 = (files.iter().map(|f| f.1))
+            .chain(sums.iter().map(|s| s.1))
+            .sum();
         files.sort();
         for (_, len, path) in files {
             if total <= self.cap_bytes {
@@ -2646,7 +2707,65 @@ impl PartCache {
                 total -= len;
             }
         }
+        // Sums whose file is gone (removed now, or by hand).
+        for (s, _) in sums {
+            if !s.with_extension("").exists() {
+                let _ = std::fs::remove_file(s);
+            }
+        }
     }
+}
+
+/// Where the sum of kept `file` is.
+fn sum_of(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".sum");
+    PathBuf::from(name)
+}
+
+/// The length and a hash of the content of `file`, to tell a kept file that was damaged. Words
+/// of 8 bytes go to four lanes in turn, each `(lane ^ word) * odd` (as FNV-1a, a word at a time):
+/// a step is one-to-one for a given word, so a file that differs in any one word, or in its
+/// length, never has the same sum. Fast enough to read a part at the speed of the disk.
+fn sum(file: &Path) -> Option<String> {
+    use std::io::Read;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut f = std::fs::File::open(file).ok()?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut lanes: [u64; 4] = [
+        0xcbf2_9ce4_8422_2325,
+        0x6c62_272e_07bb_0142,
+        0x9e37_79b9_7f4a_7c15,
+        0x2545_f491_4f6c_dd1d,
+    ];
+    let mut len = 0u64;
+    loop {
+        // A whole block, unless the file ends in it.
+        let mut n = 0;
+        while n < buf.len() {
+            match f.read(&mut buf[n..]).ok()? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        if n == 0 {
+            break;
+        }
+        // The last block's tail is padded with zeros (the length tells it apart).
+        let padded = n.div_ceil(32) * 32;
+        buf[n..padded].fill(0);
+        for row in buf[..padded].as_chunks::<32>().0 {
+            for (lane, w) in lanes.iter_mut().zip(row.as_chunks::<8>().0) {
+                *lane = (*lane ^ u64::from_le_bytes(*w)).wrapping_mul(PRIME);
+            }
+        }
+        len += n as u64;
+        if n < buf.len() {
+            break;
+        }
+    }
+    let [a, b, c, d] = lanes;
+    Some(format!("{len} {a:016x}{b:016x}{c:016x}{d:016x}"))
 }
 
 /// Parts shorter than this may be encoded with less reordering delay than longer ones: x264
@@ -2749,11 +2868,9 @@ fn make_painted(
         return Ok(false);
     }
     let tmp = c.pending(file);
+    let _listed = process::keeper::Listed::path(&tmp);
     match painting.make(at, backend, &tmp, painters, cancel, needs) {
-        Ok(()) => std::fs::rename(&tmp, file).map(|()| true).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            MediaError::Io(e.to_string())
-        }),
+        Ok(()) => c.keep(&tmp, file).map(|()| true),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
@@ -2831,69 +2948,70 @@ pub fn render_parts_painted(
     // where the same run left its result; and where each of its painted pictures goes.
     type Runs = Vec<(Vec<OsString>, PathBuf, Option<PathBuf>)>;
     type Sounds<'p> = Vec<(stretched::Job<'p>, PathBuf)>;
-    let prepare =
-        |i: usize, jobs: &[painted::Job]| -> Result<(Vec<PathBuf>, Runs, Sounds), MediaError> {
-            let part = &parts[i];
-            let titles_dir = dir.path().join(format!("titles{i}"));
-            std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
-            let titles = title_images(part, size, &titles_dir)?;
-            let video = dir.path().join(format!("part{i}.mp4"));
-            let audio = dir.path().join(format!("part{i}.wav"));
-            // Painted pictures: where each is (or will be), and the names the part's key uses for
-            // them instead of their files.
-            let mut files = PaintedFiles::new();
-            let mut named = Vec::new();
-            let mut made = Vec::new();
-            for (n, job) in jobs.iter().enumerate() {
-                let (file, key) = match cache {
-                    Some(c) => {
-                        let key = painted::key(c, backend, job, painters, &[look_dir.path()]);
-                        (c.dir.join(format!("{key}.mkv")), Some(key))
-                    }
-                    None => (dir.path().join(format!("paint{i}-{n}.mkv")), None),
-                };
-                if let Some(k) = &key {
-                    named.push((file.display().to_string(), format!("#paint-{k}")));
-                }
-                files.insert(job.at, file.clone());
-                made.push(file);
+    let prepare = |i: usize,
+                   jobs: &[painted::Job]|
+     -> Result<(Vec<PathBuf>, Runs, Sounds), MediaError> {
+        let part = &parts[i];
+        let titles_dir = dir.path().join(format!("titles{i}"));
+        std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
+        let titles = title_images(part, size, &titles_dir)?;
+        let video = dir.path().join(format!("part{i}.mp4"));
+        let audio = dir.path().join(format!("part{i}.wav"));
+        // Painted pictures: where each is (or will be), and the names the part's key uses for
+        // them instead of their files.
+        let mut files = PaintedFiles::new();
+        let mut named = Vec::new();
+        let mut made = Vec::new();
+        for (n, job) in jobs.iter().enumerate() {
+            // Kept in the cache when it keeps painted pictures; named by its key whenever
+            // the part's key needs one.
+            let key = cache.map(|c| painted::key(c, backend, job, painters, &[look_dir.path()]));
+            let file = match (cache, &key) {
+                (Some(c), Some(key)) if c.painted => c.dir.join(format!("{key}.mkv")),
+                _ => dir.path().join(format!("paint{i}-{n}.mkv")),
+            };
+            if let Some(k) = &key {
+                named.push((file.display().to_string(), format!("#paint-{k}")));
             }
-            // Stretched sounds likewise, made before the sound run unless it is cached.
-            let mut heard = StretchedFiles::new();
-            let mut sounds = Vec::new();
-            for (n, job) in stretched::jobs(part).into_iter().enumerate() {
-                let file = dir.path().join(format!("sound{i}-{n}.wav"));
-                if let Some(c) = cache {
-                    let key = stretched::key(c, backend, &job, part.sample_rate);
-                    named.push((file.display().to_string(), format!("#sound-{key}")));
-                }
-                heard.insert(job.of, file.clone());
-                sounds.push((job, file));
+            files.insert(job.at, file.clone());
+            made.push(file);
+        }
+        // Stretched sounds likewise, made before the sound run unless it is cached.
+        let mut heard = StretchedFiles::new();
+        let mut sounds = Vec::new();
+        for (n, job) in stretched::jobs(part).into_iter().enumerate() {
+            let file = dir.path().join(format!("sound{i}-{n}.wav"));
+            if let Some(c) = cache {
+                let key = stretched::key(c, backend, &job, part.sample_rate);
+                named.push((file.display().to_string(), format!("#sound-{key}")));
             }
-            let runs = [
-                (
-                    compile_part_picture_painted(
-                        part, profile, &encoder, &video, &titles, &looks, &files,
-                    )?,
-                    video,
-                ),
-                (compile_part_sound_stretched(part, &audio, &heard)?, audio),
-            ];
-            // With a cache, a run writes into it under a key of its arguments, unless an identical
-            // run already did.
-            let runs = (runs.into_iter().enumerate())
-                .map(|(n, (args, file))| {
-                    let hit = cache.map(|c| {
-                        let ext = if n == 0 { "mp4" } else { "wav" };
-                        let temp = [titles_dir.as_path(), look_dir.path()];
-                        let key = c.key(backend, &args, &file, &temp, &named);
-                        c.dir.join(format!("{key}.{ext}"))
-                    });
-                    (args, file, hit)
-                })
-                .collect();
-            Ok((made, runs, sounds))
-        };
+            heard.insert(job.of, file.clone());
+            sounds.push((job, file));
+        }
+        let runs = [
+            (
+                compile_part_picture_painted(
+                    part, profile, &encoder, &video, &titles, &looks, &files,
+                )?,
+                video,
+            ),
+            (compile_part_sound_stretched(part, &audio, &heard)?, audio),
+        ];
+        // With a cache, a run writes into it under a key of its arguments, unless an identical
+        // run already did.
+        let runs = (runs.into_iter().enumerate())
+            .map(|(n, (args, file))| {
+                let hit = cache.map(|c| {
+                    let ext = if n == 0 { "mp4" } else { "wav" };
+                    let temp = [titles_dir.as_path(), look_dir.path()];
+                    let key = c.key(backend, &args, &file, &temp, &named);
+                    c.dir.join(format!("{key}.{ext}"))
+                });
+                (args, file, hit)
+            })
+            .collect();
+        Ok((made, runs, sounds))
+    };
     // A decoder that goes on from part to part asks whether later parts read its frames, so with
     // a cache such a render prepares every part first; otherwise each part when it runs.
     let ahead = cache.is_some() && painting.goes_on();
@@ -2944,18 +3062,19 @@ pub fn render_parts_painted(
                 _ => None,
             };
             if n == 0 {
+                let kept = cache.filter(|c| c.painted);
                 for (j, file) in made.iter().enumerate() {
                     let new = make_painted(
                         backend,
                         &mut painting,
                         (i, j),
                         file,
-                        cache,
+                        kept,
                         painters,
                         &steps.painted(cancel, (i, j)),
                         &needs,
                     )?;
-                    if let (true, Some(c)) = (new, cache) {
+                    if let (true, Some(c)) = (new, kept) {
                         wrote = true;
                         let mut keep = finished.clone();
                         keep.extend(made.iter().cloned());
@@ -2972,6 +3091,9 @@ pub fn render_parts_painted(
                 *last = tmp.as_os_str().to_os_string();
             }
             let into = target.as_ref().map_or(&file, |(tmp, _)| tmp);
+            let _listed = target
+                .as_ref()
+                .map(|(tmp, _)| process::keeper::Listed::path(tmp));
             let count = match n {
                 0 => Count::Frames(part.total_frames),
                 _ => Count::Micros(
@@ -2992,9 +3114,9 @@ pub fn render_parts_painted(
                 let what = format!("render of part {} of {}", i + 1, parts.len());
                 process::writing(process::check(&fin, &what), into)
             });
-            // Without a cache a part's painted pictures go as soon as it is done; its stretched
+            // Painted pictures not kept in a cache go as soon as their part is done; its stretched
             // sounds always.
-            if n == 0 && cache.is_none() {
+            if n == 0 && !cache.is_some_and(|c| c.painted) {
                 for file in &made {
                     let _ = std::fs::remove_file(file);
                 }
@@ -3004,14 +3126,14 @@ pub fn render_parts_painted(
                     let _ = std::fs::remove_file(file);
                 }
             }
-            let written = match (ran, target) {
-                (Ok(()), Some((tmp, hit))) => {
-                    std::fs::rename(&tmp, &hit).map_err(|e| MediaError::Io(e.to_string()))?;
+            let written = match (ran, target, cache) {
+                (Ok(()), Some((tmp, hit)), Some(c)) => {
+                    c.keep(&tmp, &hit)?;
                     wrote = true;
                     hit
                 }
-                (Ok(()), None) => file,
-                (Err(e), target) => {
+                (Ok(()), _, _) => file,
+                (Err(e), target, _) => {
                     if let Some((tmp, _)) = target {
                         let _ = std::fs::remove_file(tmp);
                     }
@@ -4252,6 +4374,80 @@ mod tests {
             );
             assert_ne!(key(&before, &dir), now[0], "look {i}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A kept part is taken only for the same run: keyed by arguments, input files and FFmpeg
+    /// (and the renderer's version and the build, D74); and only whole: its sum tells a changed
+    /// byte or length.
+    #[test]
+    fn kept_parts_are_taken_only_for_the_same_run_and_whole() {
+        let root = std::env::temp_dir().join(format!("cinecut-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("in.mp4");
+        std::fs::write(&input, b"footage").unwrap();
+        let backend = |version: &str| Backend {
+            ffmpeg: root.join("no-ffmpeg"),
+            ffprobe: root.join("no-ffprobe"),
+            caps: crate::backend::Capabilities {
+                ffmpeg: "ffmpeg".into(),
+                ffprobe: "ffprobe".into(),
+                version: version.into(),
+                video_encoder: Some("libx264".into()),
+                aac: true,
+                missing_filters: Vec::new(),
+                hwaccels: Vec::new(),
+                tonemap: false,
+            },
+        };
+        let cache = PartCache::parts_only(root.join("finals"), 1 << 30);
+        let out = root.join("out.mp4");
+        let key = |b: &Backend, filter: &str| {
+            let args: Vec<OsString> = [
+                OsString::from("-i"),
+                Backend::input(&input),
+                "-filter_complex".into(),
+                filter.into(),
+                out.clone().into_os_string(),
+            ]
+            .into();
+            cache.key(b, &args, &out, &[], &[])
+        };
+        let first = key(&backend("9.1"), "scale=320:180");
+        assert_eq!(first, key(&backend("9.1"), "scale=320:180"));
+        assert_ne!(first, key(&backend("9.1"), "scale=320:182"), "arguments");
+        assert_ne!(first, key(&backend("8.0.1"), "scale=320:180"), "FFmpeg");
+        // Another input file at the same path: other length, then another time.
+        std::fs::write(&input, b"footage, longer").unwrap();
+        assert_ne!(first, key(&backend("9.1"), "scale=320:180"), "input file");
+
+        // Kept with its sum, taken while whole; a changed byte or length makes it go.
+        let file = cache.dir.join(format!("{first}.mp4"));
+        for damage in [0usize, 1, 2] {
+            let tmp = cache.pending(&file);
+            std::fs::write(&tmp, vec![7u8; 100_003]).unwrap();
+            cache.keep(&tmp, &file).unwrap();
+            assert!(!tmp.exists());
+            assert!(cache.take(&file));
+            match damage {
+                0 => {
+                    let mut b = std::fs::read(&file).unwrap();
+                    b[50_001] = 8;
+                    std::fs::write(&file, b).unwrap();
+                }
+                1 => std::fs::write(&file, vec![7u8; 100_002]).unwrap(),
+                _ => std::fs::remove_file(sum_of(&file)).unwrap(),
+            }
+            assert!(!cache.take(&file), "damage {damage}");
+            assert!(!file.exists() && !sum_of(&file).exists());
+        }
+        // Sums go with their files when the cache is trimmed.
+        let tmp = cache.pending(&file);
+        std::fs::write(&tmp, vec![1u8; 10]).unwrap();
+        cache.keep(&tmp, &file).unwrap();
+        PartCache::parts_only(cache.dir.clone(), 0).trim();
+        assert_eq!(std::fs::read_dir(&cache.dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

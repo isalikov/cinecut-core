@@ -1531,7 +1531,9 @@ fn a_cached_part_passes_the_frames_of_a_decoder_on_or_ends_it() {
         .expect("cache")
         .filter_map(Result::ok)
     {
-        if f.path().extension().is_some_and(|x| x != "mkv") {
+        // The painted pictures (.mkv) and their sums stay.
+        let name = f.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".mkv") && !name.ends_with(".mkv.sum") {
             std::fs::remove_file(f.path()).expect("a part");
         }
     }

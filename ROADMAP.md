@@ -30,7 +30,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Dissolve and fade detection in source footage (shots split at their middle)
 - ✅ Sharpness per shot (Laplacian variance at 320 px), `BLURRY_SHOT` lint
 - ✅ Cross-project annotation library keyed by fingerprint (`source=library` in `inspect q=annotations`)
-- ⬜ SQLite index when needed
+- ✅ Caches of many sources measured: no SQLite index needed (1,000 sources probed from the cache in 0.19 s, the notes of 500 searched in 0.06 s, D75)
 
 ## Milestone 3 — Nonlinear editing 🟡
 - ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
@@ -59,7 +59,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 
 ## Milestone 4 — Professional workflow ⬜
 - ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`); on a Mac H.264 and HEVC decoded with VideoToolbox, the same proxy
-- ✅ Segment render cache (previews: content-defined parts, keyed by their FFmpeg runs)
+- ✅ Segment render cache (previews and finals: content-defined parts, keyed by their FFmpeg runs; a final has the same bytes with or without it, D74)
 - ✅ Colour management for SDR BT.709 output: renders tagged BT.709, BT.601 and full-range sources converted, HDR (PQ/HLG) tone-mapped with `zscale`, non-square pixels honoured; `watch` shows sources the same way
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
 - ✅ Grades that change over time (keyframed grades), in effects ([docs/EFFECTS.md](docs/EFFECTS.md#a-gradual-change-of-colour)): every value of `grade`, wheels and curve points too, may follow time
@@ -83,7 +83,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
 - ✅ `watch` of the timeline renders the frames shown by the faster route, measured: one range, or frame by frame when they lie far apart; a preview of the whole revision already made serves them (40 frames of a 26 s film: 2.1 s instead of 17.6 s)
 - ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
-- ⬜ Profiling; native bindings evaluation
+- ✅ Profiling (`benchmarks/profile.py`, docs/VERIFICATION.md) and native bindings evaluated: not worth it, a start of FFmpeg is about 50 ms per run against seconds of decoding (D75); detection and the probes of a script's loads run side by side
 - ✅ One-command install (`install.sh`: FFmpeg, the release binary or a source build, MCP server + skill for Claude Code and Codex)
 - ✅ Release binaries on tags (macOS arm64/x86_64, Linux x86_64/aarch64 musl, Windows x86_64) with SHA256SUMS
 - ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs

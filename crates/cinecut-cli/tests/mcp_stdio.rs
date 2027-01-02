@@ -571,9 +571,13 @@ fn progress_is_notified_for_a_token_in_both_eras() {
         assert!(values[..values.len() - 1].iter().all(|v| *v < 1.0));
         assert!(notes.iter().all(|n| n["total"] == json!(1.0)), "{notes:?}");
         assert!(
-            notes.iter().any(|n| n["message"] == "picture"),
+            notes.iter().any(|n| n["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("picture"))),
             "stages named: {notes:?}"
         );
+        // The next one rendered again, not joined from the parts this one kept (D74).
+        std::fs::remove_dir_all(dir.join(".cache/v1/finals")).expect("the finals kept");
     }
     // Without a token nothing is sent but the response.
     c.send(

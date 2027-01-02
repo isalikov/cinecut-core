@@ -20,6 +20,11 @@
 //!                                                        kind, transparency, colour profile)
 //! <cache>/v1/stills/<fingerprint>-<w>x<h>-p<N>.png       a picture prepared for renders: upright,
 //!                                                        sRGB, within w x h, up to a total size
+//! <cache>/v1/parts/<key>.{mp4,wav,mkv}[.sum]            parts of previews and their painted
+//!                                                        pictures, by their FFmpeg run, each
+//!                                                        with its sum (D36, D74)
+//! <cache>/v1/finals/<key>.{mp4,wav}[.sum]               parts of finals, up to a size of their
+//!                                                        own (D74)
 //! ```
 //! Analysis keys include the source fingerprint, the analysis algorithm version and the FFmpeg
 //! major version, so a changed file, algorithm or decoder never reuses stale results.

@@ -152,11 +152,16 @@ fn an_export_is_the_same_with_and_without_a_listener() {
     film(&mut e, None);
     let r = export(&mut e, "final", "plain.mp4", &CancelToken::new());
     assert!(r.ok, "{}", r.text);
+    // Rendered again, not joined from the parts the first one kept (D74).
+    std::fs::remove_dir_all(dir.join(".cache/v1/finals")).unwrap();
     let (token, heard) = listening();
     let r = export(&mut e, "final", "heard.mp4", &token);
     assert!(r.ok, "{}", r.text);
     let stages = steady(&heard);
-    assert!(stages.contains(&"picture".to_string()), "{stages:?}");
+    assert!(
+        stages.iter().any(|s| s.starts_with("picture")),
+        "{stages:?}"
+    );
     let (a, b) = (
         std::fs::read(dir.join("plain.mp4")).unwrap(),
         std::fs::read(dir.join("heard.mp4")).unwrap(),
@@ -176,11 +181,18 @@ fn painted_pictures_are_a_step_of_their_own() {
     let r = export(&mut e, "final", "painted.mp4", &token);
     assert!(r.ok, "{}", r.text);
     let stages = steady(&heard);
+    // Before the picture it is painted for ("painting (part 3 of 4)", then "picture (part 3
+    // of 4)": finals go in parts, D74).
     let at = |s: &str| stages.iter().position(|x| x == s);
-    assert!(
-        at("painting") < at("picture") && at("painting").is_some(),
-        "{stages:?}"
-    );
+    let painted: Vec<&String> = stages
+        .iter()
+        .filter(|s| s.starts_with("painting"))
+        .collect();
+    assert!(!painted.is_empty(), "{stages:?}");
+    for p in painted {
+        let picture = format!("picture{}", &p["painting".len()..]);
+        assert!(at(p) < at(&picture) && at(&picture).is_some(), "{stages:?}");
+    }
 }
 
 #[test]
@@ -291,7 +303,10 @@ fn pictures_are_prepared_first_and_only_once() {
     assert!(r.ok, "{}", r.text);
     let stages = steady(&heard);
     assert_eq!(stages[0], "preparing pictures", "{stages:?}");
-    assert!(stages.contains(&"painting".to_string()), "{stages:?}");
+    assert!(
+        stages.iter().any(|s| s.starts_with("painting")),
+        "{stages:?}"
+    );
     let (a, b) = (
         std::fs::read(dir.join("plain.mp4")).unwrap(),
         std::fs::read(dir.join("heard.mp4")).unwrap(),

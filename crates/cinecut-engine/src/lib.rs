@@ -234,6 +234,8 @@ pub struct Engine {
     render_inputs: usize,
     /// Size cap of the preview part cache (`PART_CACHE_BYTES` unless a test lowers it).
     part_cache_bytes: u64,
+    /// Size cap of the final part cache (`FINAL_CACHE_BYTES`; 0: finals in one piece, uncached).
+    final_cache_bytes: u64,
     /// Size cap of the previews folder (`PREVIEW_CACHE_BYTES` unless a test lowers it).
     preview_cache_bytes: u64,
     /// Room the painted pictures of one part may take at once (`MAX_PAINTED_BYTES` unless a
@@ -555,6 +557,10 @@ fn png_size(path: &Path) -> Option<(u32, u32)> {
 /// are removed.
 pub const PART_CACHE_BYTES: u64 = 2 << 30;
 
+/// Size of the final part cache (`<cache>/finals`) above which the least recently used parts
+/// are removed (D74).
+pub const FINAL_CACHE_BYTES: u64 = 4 << 30;
+
 /// Size of the previews folder (`<cache>/previews`) above which the least recently used previews
 /// are removed: never one of the current state, nor one used within the last hour.
 pub const PREVIEW_CACHE_BYTES: u64 = 2 << 30;
@@ -624,6 +630,7 @@ impl Engine {
             history_cap: history::HISTORY_MAX_BYTES,
             render_inputs: default_render_inputs(),
             part_cache_bytes: PART_CACHE_BYTES,
+            final_cache_bytes: FINAL_CACHE_BYTES,
             preview_cache_bytes: PREVIEW_CACHE_BYTES,
             painted_part_bytes: cinecut_media::painted::MAX_PAINTED_BYTES,
             shelf,
@@ -693,6 +700,7 @@ impl Engine {
             history_cap: self.history_cap,
             render_inputs: self.render_inputs,
             part_cache_bytes: self.part_cache_bytes,
+            final_cache_bytes: self.final_cache_bytes,
             preview_cache_bytes: self.preview_cache_bytes,
             painted_part_bytes: self.painted_part_bytes,
             shelf: self.shelf.clone(),
@@ -713,6 +721,12 @@ impl Engine {
     /// removed (tests lower it).
     pub fn set_part_cache_limit(&mut self, bytes: u64) {
         self.part_cache_bytes = bytes;
+    }
+
+    /// Size cap of the final part cache, above which the least recently used parts are removed;
+    /// 0 renders finals in one piece without it, as before 0.11.0.
+    pub fn set_final_cache_limit(&mut self, bytes: u64) {
+        self.final_cache_bytes = bytes;
     }
 
     /// Size cap of the previews folder, above which the least recently used previews are removed
@@ -746,7 +760,7 @@ impl Engine {
                 .join("\n")
         };
         let whole = plan::plan(p, range).map_err(joined)?;
-        // Cached renders (previews) are cut into content-defined parts so that unchanged
+        // Cached renders (previews, finals) are cut into content-defined parts so that unchanged
         // parts keep their plans across edits.
         let room = |pl: &plan::RenderPlan| match painted {
             Some(profile) => {
@@ -999,6 +1013,54 @@ impl Engine {
 
     /// `eval` of a script file (inside the allowed roots), so a long script is not sent
     /// through every call.
+    /// Probes the footage a script names in `load("...")` side by side before it runs, so that
+    /// its loads find them kept. A probe is mostly the start of FFprobe (about 55 ms of the
+    /// 57 ms of a probe on an M2 Pro, P14.5) and the language loads one file after another: 1,000
+    /// sources took 99 s. Only footage not kept already, inside the roots; whatever fails is
+    /// left for the script to meet, with its own message.
+    fn probe_ahead(&self, code: &str, cancel: &CancelToken) {
+        use cinecut_lang::lexer::Tok;
+        let Some(backend) = self.backend.as_ref() else {
+            return;
+        };
+        let Ok(tokens) = cinecut_lang::lexer::tokenize(code) else {
+            return;
+        };
+        let mut paths = std::collections::BTreeSet::new();
+        for w in tokens.windows(3) {
+            if let (Tok::Ident(f), Tok::LParen, Tok::Str(name)) = (&w[0].tok, &w[1].tok, &w[2].tok)
+                && f == "load"
+                && let Ok(p) = self.fs.input(&self.base_dir, name)
+                && !cinecut_media::still::is_still(&p)
+                && self.cache.probe_get(&p).is_none()
+            {
+                paths.insert(p);
+            }
+        }
+        if paths.len() < 2 {
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get() / 2)
+            .clamp(2, 8);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(paths.len()) {
+                s.spawn(|| {
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if k >= paths.len() || cancel.is_cancelled() {
+                            break;
+                        }
+                        let _ =
+                            host::import_path(Some(backend), "", &self.cache, &paths[k], cancel);
+                    }
+                });
+            }
+        });
+    }
+
     pub fn eval_file(&mut self, path: &str, opts: &EvalOpts, cancel: &CancelToken) -> Reply {
         let file = match self.fs.input(&self.base_dir, path) {
             Ok(f) => f,
@@ -1018,6 +1080,7 @@ impl Engine {
     }
 
     pub fn eval(&mut self, code: &str, opts: &EvalOpts, cancel: &CancelToken) -> Reply {
+        self.probe_ahead(code, cancel);
         let before = std::sync::Arc::clone(self.session.project());
         let base = if opts.replace {
             self.session.working_copy().without_edit()
@@ -1900,9 +1963,19 @@ impl Engine {
             self.stopped = Some(diags);
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let cache = (profile == Profile::Preview).then(|| {
-            render::PartCache::new(self.cache.root().join("parts"), self.part_cache_bytes)
-        });
+        // Previews and finals keep their parts, each in a cache of its own (D36, D74).
+        let root = self.cache.root();
+        let cache = match profile {
+            Profile::Preview => Some(render::PartCache::new(
+                root.join("parts"),
+                self.part_cache_bytes,
+            )),
+            Profile::Final if self.final_cache_bytes > 0 => Some(render::PartCache::parts_only(
+                root.join("finals"),
+                self.final_cache_bytes,
+            )),
+            Profile::Final => None,
+        };
         let backend = self.need_backend()?.clone();
         let backend = &backend;
         let target = snapshot.settings.loudness;

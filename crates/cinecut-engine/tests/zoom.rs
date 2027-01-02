@@ -564,11 +564,14 @@ timeline(a, dissolve(10f), b, c)
     same(&frames(&dir.join("split.mp4")), &whole, "split");
     assert!(e.tx("undo", None, None).ok);
     assert_eq!(e.project().clips, before.clips);
+    // Split by the number of inputs, not taken from the parts kept of the finals before (D74).
+    e.set_final_cache_limit(0);
     e.set_render_input_limit(2);
     let text = export(&mut e, "final", "parts.mp4", None);
     assert!(text.contains(" parts, joined and verified"), "{text}");
     same(&frames(&dir.join("parts.mp4")), &whole, "parts");
     e.set_render_input_limit(64);
+    e.set_final_cache_limit(cinecut_engine::FINAL_CACHE_BYTES);
 
     // A preview from proxies (big.mp4 has one of 960x540): the marks where the original's are.
     let r = e.inspect(

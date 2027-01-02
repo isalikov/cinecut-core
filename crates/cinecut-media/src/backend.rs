@@ -191,7 +191,84 @@ fn text_of(program: &Path, list: &[&str]) -> Result<String, MediaError> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// What decides the bytes an FFmpeg build writes for the same arguments, as a text to key kept
+/// output by (`Backend::build`).
+fn build_of(ffmpeg: &Path, encoder: Option<&str>) -> String {
+    let stat = std::fs::metadata(ffmpeg).ok().map(|m| {
+        let mtime = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        (m.len(), mtime)
+    });
+    let hash = |b: &[u8]| format!("{:016x}", cinecut_model::project::fnv1a64(b));
+    let quiet = |list: &[&str]| {
+        process::run(ffmpeg, &args(list), Limits::secs(20), &CancelToken::new())
+            .ok()
+            .filter(|(_, fin)| process::check(fin, "").is_ok())
+            .map_or_else(|| "?".to_string(), |(out, _)| hash(&out))
+    };
+    // The versions of its libraries and how it was built (beside the next run).
+    let (version, encoder) = std::thread::scope(|s| {
+        let version = s.spawn(|| quiet(&["-hide_banner", "-version"]));
+        let encoder = encoder_of(&quiet, encoder);
+        (version.join().unwrap_or_else(|_| "?".into()), encoder)
+    });
+    let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+    format!("{version} {encoder} cores={cores} exe={stat:?}")
+}
+
+/// The encoder's part of `build_of`. libx264 is a library of its own, which can change under
+/// the same FFmpeg: a frame of it holds its version and settings. Its output also depends on
+/// the number of its threads, which follows the cores (measured: automatic threads and 4 give
+/// other bytes), so `build_of` adds those.
+fn encoder_of(quiet: &dyn Fn(&[&str]) -> String, encoder: Option<&str>) -> String {
+    match encoder {
+        Some("libx264") => quiet(&[
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:r=1:d=1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-f",
+            "h264",
+            "pipe:1",
+        ]),
+        Some(other) => other.to_string(),
+        None => "-".to_string(),
+    }
+}
+
 impl Backend {
+    /// What decides the bytes this FFmpeg writes for given arguments, beyond its version: its
+    /// libraries and build, the library of libx264 and the cores its threads follow. Learnt
+    /// once per FFmpeg executable (two short runs) and kept for the process; an executable
+    /// replaced on disk is learnt again.
+    pub fn build(&self) -> String {
+        use std::collections::BTreeMap;
+        use std::sync::Mutex;
+        type Known = BTreeMap<(PathBuf, String, Option<String>), String>;
+        static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+        let stat = std::fs::metadata(&self.ffmpeg)
+            .ok()
+            .map(|m| format!("{} {:?}", m.len(), m.modified().ok()))
+            .unwrap_or_default();
+        let at = (self.ffmpeg.clone(), stat, self.caps.video_encoder.clone());
+        if let Some(b) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&at) {
+            return b.clone();
+        }
+        let b = build_of(&self.ffmpeg, self.caps.video_encoder.as_deref());
+        (KNOWN.lock().unwrap_or_else(|e| e.into_inner())).insert(at, b.clone());
+        b
+    }
+
     pub fn detect() -> Result<Backend, MediaError> {
         let ffmpeg = find_tool("ffmpeg", "CINECUT_FFMPEG").ok_or_else(|| {
             MediaError::Missing(
@@ -203,19 +280,34 @@ impl Backend {
                 "ffprobe not found on PATH (install FFmpeg or set CINECUT_FFPROBE)".into(),
             )
         })?;
-        let version_text = text_of(&ffmpeg, &["-hide_banner", "-version"])?;
+        // Four short runs, side by side: each is mostly the start of FFmpeg (about 50 ms), and
+        // every command of the CLI begins with them.
+        let asks: [&[&str]; 4] = [
+            &["-hide_banner", "-version"],
+            &["-hide_banner", "-encoders"],
+            &["-hide_banner", "-filters"],
+            &["-hide_banner", "-hwaccels"],
+        ];
+        let [version_text, encoders, filters, hwaccels] = std::thread::scope(|s| {
+            asks.map(|list| s.spawn(|| text_of(&ffmpeg, list)))
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(MediaError::Io("a detection run panicked".into())))
+                })
+        });
+        let version_text = version_text?;
         let version = version_text
             .lines()
             .next()
             .and_then(|l| l.strip_prefix("ffmpeg version "))
             .map(|v| v.split_whitespace().next().unwrap_or(v).to_string())
             .unwrap_or_else(|| "unknown".into());
-        let encoders = text_of(&ffmpeg, &["-hide_banner", "-encoders"])?;
+        let encoders = encoders?;
         let enc_names: BTreeSet<&str> = encoders
             .lines()
             .filter_map(|l| l.split_whitespace().nth(1))
             .collect();
-        let filters = text_of(&ffmpeg, &["-hide_banner", "-filters"])?;
+        let filters = filters?;
         let filter_names: BTreeSet<&str> = filters
             .lines()
             .filter_map(|l| l.split_whitespace().nth(1))
@@ -229,7 +321,7 @@ impl Backend {
             .filter(|f| !filter_names.contains(**f))
             .map(|s| s.to_string())
             .collect();
-        let hwaccels = text_of(&ffmpeg, &["-hide_banner", "-hwaccels"])
+        let hwaccels = hwaccels
             .map(|t| {
                 t.lines()
                     .skip(1)

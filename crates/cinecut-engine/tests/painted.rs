@@ -568,10 +568,23 @@ timeline(card)"#,
     t.join().unwrap();
     assert!(!r.ok && r.text.contains("cancel"), "{}", r.text);
     assert_eq!(
-        leftovers(&dir, &[]),
+        leftovers(&dir, &[".cache"]),
         before,
         "no output and no working folder"
     );
+    // Nor a part half written in the cache of finals (D74): folders at most.
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.join(".cache")];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if f.path().is_dir() {
+                dirs.push(f.path());
+            } else {
+                files.push(f.path());
+            }
+        }
+    }
+    assert_eq!(files, Vec::<std::path::PathBuf>::new());
     let _ = std::fs::remove_dir_all(dir);
 }
 
